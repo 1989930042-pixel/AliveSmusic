@@ -3,6 +3,7 @@ package btm.m.auraplayer
 import android.app.Application
 import android.content.Context
 import android.content.res.Configuration
+import androidx.media3.common.MediaItem
 import btm.m.auraplayer.data.*
 import btm.m.auraplayer.ui.I18n
 import coil3.ImageLoader
@@ -29,6 +30,16 @@ interface NotificationControlsBridge {
     /** 与播放界面底部按钮同一口径：0 列表循环 / 1 随机 / 2 单曲 / 3 心动模式 / 4 漫游模式。 */
     fun playbackMode(): Int
     fun cyclePlaybackMode()
+    fun selectPlaybackMode(mode: Int)
+
+    /** vivo 原子岛「我喜欢的音乐 / 本地音乐」列表入口；不支持的 listId 返回 null。 */
+    fun vivoIslandListItems(listId: String): List<MediaItem>?
+
+    /**
+     * 原子岛收藏/本地列表点歌：用这套歌曲替换原生播放队列，返回整条可播放队列。
+     * 由 MediaLibraryService.onSetMediaItems 的主线程回调调用；未命中时返回 null。
+     */
+    fun prepareVivoIslandListPlayback(listId: String, index: Int): List<MediaItem>?
 }
 
 class AuraApplication : Application(), SingletonImageLoader.Factory {

@@ -21,9 +21,12 @@ import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.HeartRating
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Rating
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
@@ -37,8 +40,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import btm.m.auraplayer.AuraApplication
@@ -55,6 +59,7 @@ import btm.m.auraplayer.data.PROVIDER_QQ
 import btm.m.auraplayer.data.Song
 import btm.m.auraplayer.data.decodeSongArtists
 import btm.m.auraplayer.data.encodeSongArtists
+import btm.m.auraplayer.lyrics.LyricLine
 import btm.m.auraplayer.ui.tr
 import btm.m.auraplayer.widget.WidgetActionReceiver
 import btm.m.auraplayer.widget.WidgetPlaybackSnapshot
@@ -65,6 +70,7 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -92,8 +98,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 @UnstableApi
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
     companion object {
+        private const val VIVO_BROWSER_ACTION = "com.vivo.musicwidgetmix.support.service"
+        private const val LIBRARY_ROOT_ID = "alivesmusic_root"
+
         @Volatile
         internal var activeInstance: PlaybackService? = null
             private set
@@ -116,12 +125,17 @@ class PlaybackService : MediaSessionService() {
         private val PLAYBACK_MODE_COMMAND = SessionCommand(ACTION_NOTIFICATION_PLAYBACK_MODE, android.os.Bundle.EMPTY)
         private val SLEEP_TIMER_COMMAND = SessionCommand(ACTION_NOTIFICATION_SLEEP_TIMER, android.os.Bundle.EMPTY)
         private val SHARE_COMMAND = SessionCommand(ACTION_NOTIFICATION_SHARE, android.os.Bundle.EMPTY)
+        private val VIVO_LOOP_COMMAND = SessionCommand(
+            VivoIslandProtocol.LOOP_COMMAND_ACTION,
+            android.os.Bundle.EMPTY,
+        )
         private val NOTIFICATION_COMMANDS = listOf(
             FLOATING_LYRICS_COMMAND,
             FAVORITE_COMMAND,
             PLAYBACK_MODE_COMMAND,
             SLEEP_TIMER_COMMAND,
             SHARE_COMMAND,
+            VIVO_LOOP_COMMAND,
         )
         private const val MAX_ERROR_RETRIES = 1
         private const val MAX_CONSECUTIVE_FAILURES = 3
@@ -218,7 +232,7 @@ class PlaybackService : MediaSessionService() {
         private const val RESUME_TAIL_GUARD_MS = 30_000L
     }
 
-    private var session: MediaSession? = null
+    private var session: MediaLibraryService.MediaLibrarySession? = null
     // ===== ColorOS 锁屏逐字歌词（lyricInfo）=====
     /** 当前已发布的 lyricInfo JSON 与所属曲目标识（title|artist）；宿主替换 metadata 丢字段时据此补回 */
     private var colorOsLyricJson: String? = null
@@ -1101,7 +1115,165 @@ class PlaybackService : MediaSessionService() {
         bluetoothLyricPlayer = lyricPlayer
         val bitmapLoader = CacheBitmapLoader(AuraMediaBitmapLoader(this, DataSourceBitmapLoader(this)))
         lastAppliedButtonsSignature = currentNotificationButtonSignature()
-        val sessionCallback = object : MediaSession.Callback {
+        val sessionCallback = object : MediaLibraryService.MediaLibrarySession.Callback {
+            override fun onGetLibraryRoot(
+                session: MediaLibraryService.MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                params: MediaLibraryService.LibraryParams?,
+            ): ListenableFuture<LibraryResult<MediaItem>> {
+                val root = MediaItem.Builder()
+                    .setMediaId(LIBRARY_ROOT_ID)
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle("AliveSmusic")
+                            .setIsBrowsable(true)
+                            .setIsPlayable(false)
+                            .build(),
+                    )
+                    .build()
+                return Futures.immediateFuture(LibraryResult.ofItem(root, params))
+            }
+
+            override fun onSubscribe(
+                session: MediaLibraryService.MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                parentId: String,
+                params: MediaLibraryService.LibraryParams?,
+            ): ListenableFuture<LibraryResult<Void>> {
+                if (
+                    parentId != VivoIslandProtocol.CURRENT_LIST_ID &&
+                    parentId != VivoIslandProtocol.FAVORITE_LIST_ID &&
+                    parentId != VivoIslandProtocol.LOCAL_LIST_ID &&
+                    parentId != LIBRARY_ROOT_ID
+                ) {
+                    return Futures.immediateFuture(
+                        LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE, params),
+                    )
+                }
+                // MediaLibrarySession's default onSubscribe asks onGetItem() for a browsable
+                // parent. Our playable items are not browsable, so accept the subscription
+                // explicitly and let the legacy stub call onGetChildren() for the queue.
+                return Futures.immediateFuture(LibraryResult.ofVoid(params))
+            }
+
+            override fun onGetChildren(
+                session: MediaLibraryService.MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                parentId: String,
+                page: Int,
+                pageSize: Int,
+                params: MediaLibraryService.LibraryParams?,
+            ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+                val isCurrent = parentId == VivoIslandProtocol.CURRENT_LIST_ID
+                val isExternal =
+                    parentId == VivoIslandProtocol.FAVORITE_LIST_ID ||
+                        parentId == VivoIslandProtocol.LOCAL_LIST_ID
+                if (!isCurrent && !isExternal) {
+                    return Futures.immediateFuture(
+                        LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE, params),
+                    )
+                }
+                val player = playerInstance
+                val externalItems = if (isExternal) {
+                    app.notificationControlsBridge?.vivoIslandListItems(parentId)
+                } else {
+                    null
+                }
+                val total = if (isCurrent) {
+                    player?.mediaItemCount ?: 0
+                } else {
+                    externalItems?.size ?: 0
+                }
+                val requestedPage = (params?.extras?.getInt(VivoIslandProtocol.PAGE_KEY, page) ?: page)
+                    .coerceAtLeast(0)
+                val start = requestedPage * VivoIslandProtocol.PAGE_SIZE
+                val end = minOf(start + VivoIslandProtocol.PAGE_SIZE, total)
+                if (start >= total) {
+                    return Futures.immediateFuture(
+                        LibraryResult.ofItemList(emptyList<MediaItem>(), params),
+                    )
+                }
+                val itemPrefix = when (parentId) {
+                    VivoIslandProtocol.FAVORITE_LIST_ID -> VivoIslandProtocol.FAVORITE_ITEM_PREFIX
+                    VivoIslandProtocol.LOCAL_LIST_ID -> VivoIslandProtocol.LOCAL_ITEM_PREFIX
+                    else -> VivoIslandProtocol.CURRENT_ITEM_PREFIX
+                }
+                val items = ArrayList<MediaItem>(end - start)
+                for (index in start until end) {
+                    val source = if (isCurrent) {
+                        player!!.getMediaItemAt(index)
+                    } else {
+                        externalItems!![index]
+                    }
+                    val metadata = MediaMetadata.Builder()
+                        .setTitle(source.mediaMetadata.title ?: "")
+                        .setArtist(source.mediaMetadata.artist ?: "")
+                        .setIsBrowsable(false)
+                        .setIsPlayable(true)
+                        .setExtras(
+                            android.os.Bundle().apply {
+                                if (index == end - 1) {
+                                    // vivo both advances the page number and decides whether
+                                    // to subscribe the next page from the final list item.
+                                    putInt(VivoIslandProtocol.PAGE_KEY, requestedPage + 1)
+                                    putBoolean(VivoIslandProtocol.HAS_MORE_KEY, end < total)
+                                }
+                            },
+                        )
+                        .build()
+                    items += MediaItem.Builder()
+                        .setMediaId("$itemPrefix$index")
+                        .setMediaMetadata(metadata)
+                        .build()
+                }
+                return Futures.immediateFuture(LibraryResult.ofItemList(items, params))
+            }
+
+            // AndroidX Media3 has no legacy onPlayFromMediaId callback. The legacy stub maps
+            // playFromMediaId() onto onSetMediaItems() with a one-element list.
+            override fun onSetMediaItems(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaItems: List<MediaItem>,
+                startIndex: Int,
+                startPositionMs: Long,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                if (mediaItems.size == 1) {
+                    val mediaId = mediaItems[0].mediaId
+                    val externalListId = when {
+                        mediaId.startsWith(VivoIslandProtocol.FAVORITE_ITEM_PREFIX) ->
+                            VivoIslandProtocol.FAVORITE_LIST_ID
+                        mediaId.startsWith(VivoIslandProtocol.LOCAL_ITEM_PREFIX) ->
+                            VivoIslandProtocol.LOCAL_LIST_ID
+                        else -> null
+                    }
+                    if (externalListId != null) {
+                        val index = mediaId.substringAfterLast(':').toIntOrNull() ?: -1
+                        val queue = app.notificationControlsBridge?.prepareVivoIslandListPlayback(
+                            externalListId,
+                            index,
+                        )
+                        if (queue != null && index in queue.indices) {
+                            return Futures.immediateFuture(
+                                MediaSession.MediaItemsWithStartPosition(queue, index, startPositionMs),
+                            )
+                        }
+                    }
+                    if (mediaId.startsWith(VivoIslandProtocol.CURRENT_ITEM_PREFIX)) {
+                        val index = mediaId.removePrefix(VivoIslandProtocol.CURRENT_ITEM_PREFIX)
+                            .toIntOrNull() ?: -1
+                        val player = playerInstance
+                        if (player != null && index in 0 until player.mediaItemCount) {
+                            val queue = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+                            return Futures.immediateFuture(
+                                MediaSession.MediaItemsWithStartPosition(queue, index, startPositionMs),
+                            )
+                        }
+                    }
+                }
+                return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+            }
+
             override fun onConnect(
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
@@ -1112,7 +1284,7 @@ class PlaybackService : MediaSessionService() {
                     "connect pkg=${controller.packageName} version=${controller.controllerVersion} " +
                         "trusted=${controller.isTrusted} iface=${controller.interfaceVersion} buttons=${buildMediaButtonPreferences().map { b -> b.sessionCommand?.let { sc -> sc.customAction ?: sc.commandCode.toString() } }}",
                 )
-                val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                     .buildUpon()
                     .apply { NOTIFICATION_COMMANDS.forEach { add(it) } }
                     .build()
@@ -1120,6 +1292,18 @@ class PlaybackService : MediaSessionService() {
                     .setAvailableSessionCommands(sessionCommands)
                     .setMediaButtonPreferences(buildMediaButtonPreferences())
                     .build()
+                    .also {
+                        if (controller.packageName == "com.vivo.musicwidgetmix") {
+                            // The legacy controller registers its callbacks just after onConnect()
+                            // returns. Lyrics published before this point (notably while restoring
+                            // the saved queue after a process restart) are not replayed by vivo, so
+                            // publish the current extras once more after the connection is live.
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                                { applyVivoIslandLyrics() },
+                                800L,
+                            )
+                        }
+                    }
             }
 
             override fun onMediaButtonEvent(
@@ -1179,18 +1363,56 @@ class PlaybackService : MediaSessionService() {
                         handleNotificationShare()
                         true
                     }
+                    VivoIslandProtocol.LOOP_COMMAND_ACTION -> {
+                        val requested = runCatching {
+                            args.getInt(VivoIslandProtocol.LOOP_MODE_KEY)
+                        }.getOrNull()
+                        if (requested != null && requested in 1..3) {
+                            // Media3 会忽略在 onCustomCommand 回调内同步提交的
+                            // replaceMediaItem 元数据更新；等本次控制器命令返回后再切换，
+                            // 让 vivo 的 MediaControllerCompat 真正收到 onMetadataChanged。
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                handleVivoIslandLoopMode(VivoIslandProtocol.playbackMode(requested))
+                            }
+                        }
+                        true
+                    }
                     else -> false
                 }
                 if (handled) return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 return super.onCustomCommand(session, controller, customCommand, args)
             }
+
+            // vivo 原子岛的收藏按钮走 MediaControllerCompat.setRating，不是 Alive 原有自定义命令。
+            override fun onSetRating(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaId: String,
+                rating: Rating,
+            ): ListenableFuture<SessionResult> {
+                if (rating !is HeartRating) {
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
+                }
+                val app = application as? AuraApplication
+                val item = playerInstance?.currentMediaItem
+                if (app == null || item == null || item.mediaId != mediaId) {
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
+                }
+                val song = mediaItemToSong(item)
+                val bridge = app.notificationControlsBridge
+                val current = bridge?.isFavorite(song) ?: (song.key in app.history.favorites())
+                if (current != rating.isHeart) {
+                    if (bridge != null) bridge.toggleFavorite(song) else if (!song.cloud) app.history.toggle(song)
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
         }
-        session = MediaSession.Builder(this, lyricPlayer)
+        session = MediaLibraryService.MediaLibrarySession.Builder(this, lyricPlayer, sessionCallback)
             .setSessionActivity(activity)
             .setBitmapLoader(bitmapLoader)
-            .setCallback(sessionCallback)
             .setMediaButtonPreferences(buildMediaButtonPreferences())
             .build()
+        applyVivoIslandLyrics()
         // media3 1.9 的通知 Provider 注入点在 MediaSessionService 上（Builder 尚无该 setter）。
         setMediaNotificationProvider(
             IslandShareMediaNotificationProvider(this) { playerInstance?.currentMediaItem },
@@ -1512,6 +1734,7 @@ class PlaybackService : MediaSessionService() {
     internal fun syncMediaButtonPreferences(force: Boolean = false) {
         val activeSession = session ?: return
         val signature = currentNotificationButtonSignature()
+        syncVivoIslandMetadata(signature.favorite, signature.playbackMode)
         if (!force && lastAppliedButtonsSignature == signature) return
         lastAppliedButtonsSignature = signature
         serviceScope.launch {
@@ -1519,6 +1742,76 @@ class PlaybackService : MediaSessionService() {
                 activeSession.setMediaButtonPreferences(buildMediaButtonPreferences(signature))
             }
         }
+    }
+
+    /**
+     * vivo 原子岛只从当前 MediaItem 的 rating / extras 判断收藏与循环状态。
+     * 收藏表或播放模式变化后同步更新当前 MediaItem；replaceMediaItem 不换 URI，
+     * 只会产生元数据变更事件，不会重新加载音频。
+     */
+    private fun syncVivoIslandMetadata(favorite: Boolean, playbackMode: Int) {
+        val player = playerInstance ?: return
+        val item = player.currentMediaItem ?: return
+        val metadata = item.mediaMetadata
+        val currentRating = metadata.overallRating as? HeartRating
+        val extras = metadata.extras
+        val loopMode = VivoIslandProtocol.vivoLoopMode(playbackMode)
+        val currentLoopMode = extras?.getLong(VivoIslandProtocol.LOOP_MODE_KEY, -1L) ?: -1L
+        val currentSupport = extras?.getLong(VivoIslandProtocol.SUPPORT_EVENT_KEY, -1L) ?: -1L
+        if (currentRating?.isHeart == favorite &&
+            currentLoopMode == loopMode.toLong() &&
+            currentSupport == VivoIslandProtocol.SUPPORT_EVENT
+        ) {
+            return
+        }
+        val updatedMetadata = metadata.buildUpon()
+            .setOverallRating(HeartRating(favorite))
+            // MediaMetadata.equals compares extras only by nullness. Vary a field that is
+            // actually compared so changing LOOP_MODE produces a real metadata event and a
+            // new MediaSession PlayerInfo snapshot for the vivo widget.
+            .setWriter("aliveisland-loop:$loopMode")
+            .setExtras(android.os.Bundle(extras ?: android.os.Bundle()).apply {
+                putLong(VivoIslandProtocol.SUPPORT_EVENT_KEY, VivoIslandProtocol.SUPPORT_EVENT)
+                putLong(VivoIslandProtocol.LOOP_MODE_KEY, loopMode.toLong())
+            })
+            .build()
+        val updatedItem = item.buildUpon()
+            .setMediaMetadata(updatedMetadata)
+            .build()
+        val index = player.currentMediaItemIndex
+        if (index == C.INDEX_UNSET) return
+        if (runCatching { player.replaceMediaItem(index, updatedItem) }.isSuccess) {
+            // ExoPlayer 内部的 replaceMediaItem 可能只替换 Timeline 快照而不向 MediaSession 派发
+            // 新一轮 metadata 回调，导致 vivo 读不到新的循环/收藏值。这里在状态落定后主动
+            // 重播当前元数据，让 MediaSession 的 PlayerWrapper 重新抓取整个 PlayerInfo。
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                {
+                    runCatching { bluetoothLyricPlayer?.announceCurrentState() }
+                },
+                100L,
+            )
+        }
+    }
+
+    /**
+     * vivo's widget listens for onExtrasChanged on the legacy MediaSessionCompat and treats the
+     * whole LRC timeline as one string. Media3's public setSessionExtras reaches that callback.
+     */
+    internal fun updateVivoIslandLyrics(mediaId: String?, lines: List<LyricLine>?) {
+        VivoIslandLyrics.update(mediaId, lines)
+        applyVivoIslandLyrics()
+    }
+
+    private fun applyVivoIslandLyrics() {
+        val activeSession = session ?: return
+        val trackId = VivoIslandLyrics.mediaId.orEmpty()
+        val lrc = VivoIslandLyrics.lrc
+        val extras = android.os.Bundle().apply {
+            putString("vivomusicmix.meida.extra.key.action", "vivomusicmix.extra.lrc_change")
+            putString("vivomusicmix.extra.key.meidia_id", trackId)
+            putString("vivomusicmix.extra.key.lyric", lrc)
+        }
+        runCatching { activeSession.setSessionExtras(extras) }
     }
 
     /**
@@ -1727,6 +2020,26 @@ class PlaybackService : MediaSessionService() {
         WidgetUpdateCoordinator.requestUpdate(this)
     }
 
+    /** vivo's top-left mode button sends PLAY_MODE with one of its three media loop values. */
+    private fun handleVivoIslandLoopMode(mode: Int) {
+        val bridge = (application as? AuraApplication)?.notificationControlsBridge
+        if (bridge != null) {
+            bridge.selectPlaybackMode(mode)
+            syncMediaButtonPreferences(force = true)
+            WidgetUpdateCoordinator.requestUpdate(this)
+            return
+        }
+        val player = playerInstance ?: return
+        when (mode) {
+            1 -> { player.shuffleModeEnabled = true; player.repeatMode = Player.REPEAT_MODE_ALL }
+            2 -> { player.shuffleModeEnabled = false; player.repeatMode = Player.REPEAT_MODE_ONE }
+            else -> { player.shuffleModeEnabled = false; player.repeatMode = Player.REPEAT_MODE_ALL }
+        }
+        saveState(player)
+        syncMediaButtonPreferences(force = true)
+        WidgetUpdateCoordinator.requestUpdate(this)
+    }
+
     private fun handleNotificationSleepTimer() {
         val minutesActive = playbackPreferences.sleepDeadline > android.os.SystemClock.elapsedRealtime()
         val next: SleepTimerEnd? = when {
@@ -1897,7 +2210,26 @@ class PlaybackService : MediaSessionService() {
         stopSelf()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(
+        controllerInfo: MediaSession.ControllerInfo,
+    ): MediaLibraryService.MediaLibrarySession? {
+        return session
+    }
+
+    /**
+     * vivo 音乐组件通过自定义 action 查询并绑定导出服务，之后再使用旧版
+     * MediaBrowserCompat。这里把该 intent 映射到 MediaBrowserService 的 action，
+     * 交给 Media3 的兼容层处理；其它 action 保持原生行为。
+     */
+    override fun onBind(intent: Intent?): android.os.IBinder? {
+        if (intent?.action == VIVO_BROWSER_ACTION) {
+            val legacyIntent = Intent(intent).setAction(
+                android.service.media.MediaBrowserService.SERVICE_INTERFACE,
+            )
+            return super.onBind(legacyIntent)
+        }
+        return super.onBind(intent)
+    }
 
     /**
      * 发布 ColorOS 锁屏逐字歌词（lyricInfo JSON）。只在歌词加载/翻译变化/开关切换时由界面调用，
@@ -3349,6 +3681,10 @@ class PlaybackService : MediaSessionService() {
         }
         val newUri = baseUri.buildUpon().appendQueryParameter("quality", quality).build()
         val originalMeta = original.mediaMetadata
+        val inheritedLoopMode = originalMeta.extras
+            ?.getLong(VivoIslandProtocol.LOOP_MODE_KEY, -1L)
+            ?.takeIf { it in 1L..3L }
+            ?: VivoIslandProtocol.vivoLoopMode(fallbackPlaybackMode(playerInstance)).toLong()
         // 换源后的元数据必须以新音源候选为准：artists / artistId / albumId / albumRemoteId 全部换成新音源的，
         // 否则「更多 → 艺术家 / 专辑」会拿旧音源的 id 去新音源请求（对唱/合唱歌曲多位歌手时直接跳错或跳不动），
         // 歌曲信息展示也可能残留旧音源的歌手拼写。
@@ -3356,6 +3692,9 @@ class PlaybackService : MediaSessionService() {
             originalMeta.extras?.getLong("sourceId")?.takeIf { it > 0L }?.let { putLong("sourceId", it) }
             putLong("albumId", song.albumId)
             putLong("artistId", song.artistId)
+            // Keep all vivo island capabilities on the smart-replacement path too.
+            putLong(VivoIslandProtocol.SUPPORT_EVENT_KEY, VivoIslandProtocol.SUPPORT_EVENT)
+            putLong(VivoIslandProtocol.LOOP_MODE_KEY, inheritedLoopMode)
             // 始终写入（空串也写），清掉旧音源的歌手列表。
             putString("artists", encodeSongArtists(song.artists))
             putString("artwork", song.artwork.ifBlank { originalMeta.artworkUri?.toString().orEmpty() })
@@ -4100,6 +4439,12 @@ class PlaybackService : MediaSessionService() {
     private fun restoreState(player: androidx.media3.exoplayer.ExoPlayer) {
         val count = state.getInt("count", 0)
         if (count <= 0) return
+        val savedRepeatMode = state.getInt("repeatMode", Player.REPEAT_MODE_ALL)
+        val restoredLoopMode = when {
+            savedRepeatMode == Player.REPEAT_MODE_ONE -> VivoIslandProtocol.LOOP_SINGLE
+            state.getBoolean("shuffle", false) -> VivoIslandProtocol.LOOP_RANDOM
+            else -> VivoIslandProtocol.LOOP_LIST
+        }
         val items = buildList<MediaItem> {
             repeat(count) { index ->
                 val raw = state.getString("item.$index", null) ?: return@repeat
@@ -4117,8 +4462,14 @@ class PlaybackService : MediaSessionService() {
                                 putLong("sourceId", item.optLong("sourceId"))
                                 putString("artists", item.optString("artists", "[]"))
                                 item.optString("albumRemoteId").takeIf(String::isNotEmpty)?.let { putString("albumRemoteId", it) }
+                                // Restored items bypass AuraViewModel.mediaItem(); publish the vivo
+                                // metadata capabilities here as well so seek/progress/favorite/lyrics
+                                // keep working after a process restart or an APK update.
+                                putLong(VivoIslandProtocol.SUPPORT_EVENT_KEY, VivoIslandProtocol.SUPPORT_EVENT)
+                                putLong(VivoIslandProtocol.LOOP_MODE_KEY, restoredLoopMode.toLong())
                             })
                             .setDurationMs(item.optLong("duration", 0L))
+                            .setOverallRating(HeartRating(false))
                             .setArtworkUri(item.optString("artwork").takeIf(String::isNotBlank)?.let(Uri::parse))
                             .build())
                         .build())
