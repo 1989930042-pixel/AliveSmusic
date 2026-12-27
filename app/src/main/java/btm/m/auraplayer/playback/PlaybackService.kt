@@ -44,6 +44,7 @@ import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import btm.m.auraplayer.AuraApplication
 import btm.m.auraplayer.MainActivity
@@ -1147,7 +1148,7 @@ class PlaybackService : MediaLibraryService() {
                     parentId != LIBRARY_ROOT_ID
                 ) {
                     return Futures.immediateFuture(
-                        LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE, params),
+                        LibraryResult.ofError(SessionError.ERROR_BAD_VALUE, params),
                     )
                 }
                 // MediaLibrarySession's default onSubscribe asks onGetItem() for a browsable
@@ -1170,7 +1171,7 @@ class PlaybackService : MediaLibraryService() {
                         parentId == VivoIslandProtocol.LOCAL_LIST_ID
                 if (!isCurrent && !isExternal) {
                     return Futures.immediateFuture(
-                        LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE, params),
+                        LibraryResult.ofError(SessionError.ERROR_BAD_VALUE, params),
                     )
                 }
                 val player = playerInstance
@@ -1284,22 +1285,38 @@ class PlaybackService : MediaLibraryService() {
                     "connect pkg=${controller.packageName} version=${controller.controllerVersion} " +
                         "trusted=${controller.isTrusted} iface=${controller.interfaceVersion} buttons=${buildMediaButtonPreferences().map { b -> b.sessionCommand?.let { sc -> sc.customAction ?: sc.commandCode.toString() } }}",
                 )
-                val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                val vivoIslandController =
+                    controller.packageName == VivoIslandProtocol.VIVO_WIDGET_PACKAGE
+                val baseCommands = if (vivoIslandController) {
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                } else {
+                    // 非 vivo 控制器维持原有 MediaSession 命令集，不加媒体库命令。
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                }
+                val sessionCommands = baseCommands
                     .buildUpon()
-                    .apply { NOTIFICATION_COMMANDS.forEach { add(it) } }
+                    .apply {
+                        NOTIFICATION_COMMANDS.forEach { command ->
+                            if (command != VIVO_LOOP_COMMAND || vivoIslandController) add(command)
+                        }
+                    }
                     .build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(sessionCommands)
                     .setMediaButtonPreferences(buildMediaButtonPreferences())
                     .build()
                     .also {
-                        if (controller.packageName == "com.vivo.musicwidgetmix") {
+                        if (vivoIslandController) {
                             // The legacy controller registers its callbacks just after onConnect()
                             // returns. Lyrics published before this point (notably while restoring
                             // the saved queue after a process restart) are not replayed by vivo, so
                             // publish the current extras once more after the connection is live.
                             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
-                                { applyVivoIslandLyrics() },
+                                {
+                                    applyVivoIslandLyrics()
+                                    // 控制器连上后再同步一次收藏/循环等元数据（仅 vivo 原子岛会走到这里）。
+                                    syncMediaButtonPreferences(force = true)
+                                },
                                 800L,
                             )
                         }
@@ -1391,12 +1408,12 @@ class PlaybackService : MediaLibraryService() {
                 rating: Rating,
             ): ListenableFuture<SessionResult> {
                 if (rating !is HeartRating) {
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
                 }
                 val app = application as? AuraApplication
                 val item = playerInstance?.currentMediaItem
                 if (app == null || item == null || item.mediaId != mediaId) {
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
                 }
                 val song = mediaItemToSong(item)
                 val bridge = app.notificationControlsBridge
@@ -1744,12 +1761,23 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun hasVivoIslandController(): Boolean {
+        if (!VivoIslandProtocol.isVivoDevice()) return false
+        val activeSession = session ?: return false
+        return activeSession.connectedControllers.any {
+            it.packageName == VivoIslandProtocol.VIVO_WIDGET_PACKAGE
+        }
+    }
+
     /**
      * vivo 原子岛只从当前 MediaItem 的 rating / extras 判断收藏与循环状态。
      * 收藏表或播放模式变化后同步更新当前 MediaItem；replaceMediaItem 不换 URI，
      * 只会产生元数据变更事件，不会重新加载音频。
+     *
+     * 仅当 vivo 原子岛控制器已连接时才执行，避免改写其他系统的当前媒体项。
      */
     private fun syncVivoIslandMetadata(favorite: Boolean, playbackMode: Int) {
+        if (!hasVivoIslandController()) return
         val player = playerInstance ?: return
         val item = player.currentMediaItem ?: return
         val metadata = item.mediaMetadata
@@ -1798,11 +1826,13 @@ class PlaybackService : MediaLibraryService() {
      * whole LRC timeline as one string. Media3's public setSessionExtras reaches that callback.
      */
     internal fun updateVivoIslandLyrics(mediaId: String?, lines: List<LyricLine>?) {
+        if (!VivoIslandProtocol.isVivoDevice()) return
         VivoIslandLyrics.update(mediaId, lines)
         applyVivoIslandLyrics()
     }
 
     private fun applyVivoIslandLyrics() {
+        if (!VivoIslandProtocol.isVivoDevice()) return
         val activeSession = session ?: return
         val trackId = VivoIslandLyrics.mediaId.orEmpty()
         val lrc = VivoIslandLyrics.lrc
@@ -3681,10 +3711,15 @@ class PlaybackService : MediaLibraryService() {
         }
         val newUri = baseUri.buildUpon().appendQueryParameter("quality", quality).build()
         val originalMeta = original.mediaMetadata
-        val inheritedLoopMode = originalMeta.extras
-            ?.getLong(VivoIslandProtocol.LOOP_MODE_KEY, -1L)
-            ?.takeIf { it in 1L..3L }
-            ?: VivoIslandProtocol.vivoLoopMode(fallbackPlaybackMode(playerInstance)).toLong()
+        val vivoIsland = VivoIslandProtocol.isVivoDevice()
+        val inheritedLoopMode = if (vivoIsland) {
+            originalMeta.extras
+                ?.getLong(VivoIslandProtocol.LOOP_MODE_KEY, -1L)
+                ?.takeIf { it in 1L..3L }
+                ?: VivoIslandProtocol.vivoLoopMode(fallbackPlaybackMode(playerInstance)).toLong()
+        } else {
+            VivoIslandProtocol.LOOP_LIST.toLong()
+        }
         // 换源后的元数据必须以新音源候选为准：artists / artistId / albumId / albumRemoteId 全部换成新音源的，
         // 否则「更多 → 艺术家 / 专辑」会拿旧音源的 id 去新音源请求（对唱/合唱歌曲多位歌手时直接跳错或跳不动），
         // 歌曲信息展示也可能残留旧音源的歌手拼写。
@@ -3692,9 +3727,11 @@ class PlaybackService : MediaLibraryService() {
             originalMeta.extras?.getLong("sourceId")?.takeIf { it > 0L }?.let { putLong("sourceId", it) }
             putLong("albumId", song.albumId)
             putLong("artistId", song.artistId)
-            // Keep all vivo island capabilities on the smart-replacement path too.
-            putLong(VivoIslandProtocol.SUPPORT_EVENT_KEY, VivoIslandProtocol.SUPPORT_EVENT)
-            putLong(VivoIslandProtocol.LOOP_MODE_KEY, inheritedLoopMode)
+            if (vivoIsland) {
+                // Keep all vivo island capabilities on the smart-replacement path too.
+                putLong(VivoIslandProtocol.SUPPORT_EVENT_KEY, VivoIslandProtocol.SUPPORT_EVENT)
+                putLong(VivoIslandProtocol.LOOP_MODE_KEY, inheritedLoopMode)
+            }
             // 始终写入（空串也写），清掉旧音源的歌手列表。
             putString("artists", encodeSongArtists(song.artists))
             putString("artwork", song.artwork.ifBlank { originalMeta.artworkUri?.toString().orEmpty() })
@@ -4439,11 +4476,16 @@ class PlaybackService : MediaLibraryService() {
     private fun restoreState(player: androidx.media3.exoplayer.ExoPlayer) {
         val count = state.getInt("count", 0)
         if (count <= 0) return
+        val vivoIsland = VivoIslandProtocol.isVivoDevice()
         val savedRepeatMode = state.getInt("repeatMode", Player.REPEAT_MODE_ALL)
-        val restoredLoopMode = when {
-            savedRepeatMode == Player.REPEAT_MODE_ONE -> VivoIslandProtocol.LOOP_SINGLE
-            state.getBoolean("shuffle", false) -> VivoIslandProtocol.LOOP_RANDOM
-            else -> VivoIslandProtocol.LOOP_LIST
+        val restoredLoopMode = if (vivoIsland) {
+            when {
+                savedRepeatMode == Player.REPEAT_MODE_ONE -> VivoIslandProtocol.LOOP_SINGLE
+                state.getBoolean("shuffle", false) -> VivoIslandProtocol.LOOP_RANDOM
+                else -> VivoIslandProtocol.LOOP_LIST
+            }
+        } else {
+            VivoIslandProtocol.LOOP_LIST
         }
         val items = buildList<MediaItem> {
             repeat(count) { index ->
@@ -4451,25 +4493,28 @@ class PlaybackService : MediaLibraryService() {
                 runCatching {
                     val item = JSONObject(raw)
                     val uri = item.optString("uri").takeIf(String::isNotBlank) ?: return@runCatching
-                    add(MediaItem.Builder().setMediaId(item.optString("id"))
-                        .setUri(uri)
-                        .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
-                            .setTitle(item.optString("title"))
-                            .setArtist(item.optString("artist"))
-                            .setAlbumTitle(item.optString("album"))
-                            .setExtras(android.os.Bundle().apply {
-                                putLong("albumId", item.optLong("albumId")); putLong("artistId", item.optLong("artistId"))
-                                putLong("sourceId", item.optLong("sourceId"))
-                                putString("artists", item.optString("artists", "[]"))
-                                item.optString("albumRemoteId").takeIf(String::isNotEmpty)?.let { putString("albumRemoteId", it) }
+                    val metadataBuilder = androidx.media3.common.MediaMetadata.Builder()
+                        .setTitle(item.optString("title"))
+                        .setArtist(item.optString("artist"))
+                        .setAlbumTitle(item.optString("album"))
+                        .setExtras(android.os.Bundle().apply {
+                            putLong("albumId", item.optLong("albumId")); putLong("artistId", item.optLong("artistId"))
+                            putLong("sourceId", item.optLong("sourceId"))
+                            putString("artists", item.optString("artists", "[]"))
+                            item.optString("albumRemoteId").takeIf(String::isNotEmpty)?.let { putString("albumRemoteId", it) }
+                            if (vivoIsland) {
                                 // Restored items bypass AuraViewModel.mediaItem(); publish the vivo
                                 // metadata capabilities here as well so seek/progress/favorite/lyrics
                                 // keep working after a process restart or an APK update.
                                 putLong(VivoIslandProtocol.SUPPORT_EVENT_KEY, VivoIslandProtocol.SUPPORT_EVENT)
                                 putLong(VivoIslandProtocol.LOOP_MODE_KEY, restoredLoopMode.toLong())
-                            })
-                            .setDurationMs(item.optLong("duration", 0L))
-                            .setOverallRating(HeartRating(false))
+                            }
+                        })
+                        .setDurationMs(item.optLong("duration", 0L))
+                    if (vivoIsland) metadataBuilder.setOverallRating(HeartRating(false))
+                    add(MediaItem.Builder().setMediaId(item.optString("id"))
+                        .setUri(uri)
+                        .setMediaMetadata(metadataBuilder
                             .setArtworkUri(item.optString("artwork").takeIf(String::isNotBlank)?.let(Uri::parse))
                             .build())
                         .build())

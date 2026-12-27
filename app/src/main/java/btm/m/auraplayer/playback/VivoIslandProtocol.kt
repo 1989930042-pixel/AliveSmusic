@@ -1,5 +1,7 @@
 package btm.m.auraplayer.playback
 
+import android.os.Build
+
 /**
  * Strings shared with vivo's MusicWidgetMix controller.
  *
@@ -7,6 +9,13 @@ package btm.m.auraplayer.playback
  * place because the typo in "meida" is part of vivo's public legacy protocol.
  */
 internal object VivoIslandProtocol {
+    const val VIVO_WIDGET_PACKAGE = "com.vivo.musicwidgetmix"
+
+    /** 仅在 vivo 设备上启用原子岛协议适配，避免影响 ColorOS / HyperOS 等其他系统。 */
+    fun isVivoDevice(): Boolean =
+        "vivo".equals(Build.MANUFACTURER, ignoreCase = true) ||
+            "vivo".equals(Build.BRAND, ignoreCase = true)
+
     const val SUPPORT_EVENT_KEY = "vivomusicmix.media.metadata.support_event"
     const val LOOP_MODE_KEY = "vivomusicmix.media.metadata.LOOP_MODE"
 

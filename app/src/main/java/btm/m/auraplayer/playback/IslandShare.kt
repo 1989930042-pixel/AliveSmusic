@@ -5,7 +5,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
-import android.os.Build
 import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.session.CommandButton
@@ -89,9 +88,7 @@ internal class IslandShareMediaNotificationProvider(
         // OriginOS 会把 Alive 的 Metadata/歌词/收藏能力通过 MediaSession 投影到原子岛。
         // 同时在通知栏再展示一份 media3 的 MediaStyle 卡片会形成双播放控件（锁屏也重复）。
         // 保留一个无媒体操作、锁屏隐藏的低优先级前台服务通知以满足 FGS 要求，不再发布第二张播放卡片。
-        if (Build.MANUFACTURER.equals("vivo", ignoreCase = true) ||
-            Build.BRAND.equals("vivo", ignoreCase = true)
-        ) {
+        if (VivoIslandProtocol.isVivoDevice()) {
             return createVivoBackgroundNotification(mediaSession)
         }
         val created = delegate.createNotification(

@@ -2821,26 +2821,37 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 if (manualQuality) appendQueryParameter("manual", "1")
             }.build().toString()
         } else song.uri
-        return MediaItem.Builder().setMediaId(song.key).setUri(uri)
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist).setAlbumTitle(song.album)
+        val vivoIsland = VivoIslandProtocol.isVivoDevice()
+        val metadataBuilder = MediaMetadata.Builder()
+            .setTitle(song.title).setArtist(song.artist).setAlbumTitle(song.album)
+        if (vivoIsland) {
             // vivo 原子岛从 MediaMetadataCompat 心形评分读取收藏状态；不支持 rating 时心形恒为空心。
-            .setOverallRating(androidx.media3.common.HeartRating(isFavorite(song)))
-            .setExtras(android.os.Bundle().apply {
-                putLong("albumId", song.albumId); putLong("artistId", song.artistId)
-                putLong("sourceId", if (sourceId > 0L) sourceId else song.albumId)
+            metadataBuilder.setOverallRating(androidx.media3.common.HeartRating(isFavorite(song)))
+        }
+        metadataBuilder.setExtras(android.os.Bundle().apply {
+            putLong("albumId", song.albumId); putLong("artistId", song.artistId)
+            putLong("sourceId", if (sourceId > 0L) sourceId else song.albumId)
+            if (vivoIsland) {
                 // vivo superX music widget bits: lyrics=8, seek=16, favorite=64,
                 // loop=128, current queue=256. The protocol object is the single source of truth.
                 putLong(VivoIslandProtocol.SUPPORT_EVENT_KEY, VivoIslandProtocol.SUPPORT_EVENT)
-                putString("artists", encodeSongArtists(song.artists))
-                putString("artwork", song.artwork)
-                if (song.albumRemoteId.isNotEmpty()) putString("albumRemoteId", song.albumRemoteId)
-                if (song.isKugou) {
-                    runCatching { android.net.Uri.parse(song.uri).getQueryParameter("albumAudioId") }
-                        .getOrNull()?.takeIf { it.isNotBlank() }
-                        ?.let { putString("kugouAlbumAudioId", it) }
-                }
-            })
-            .setDurationMs(song.duration).setArtworkUri(song.artwork.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse)).build()).build()
+            }
+            putString("artists", encodeSongArtists(song.artists))
+            putString("artwork", song.artwork)
+            if (song.albumRemoteId.isNotEmpty()) putString("albumRemoteId", song.albumRemoteId)
+            if (song.isKugou) {
+                runCatching { android.net.Uri.parse(song.uri).getQueryParameter("albumAudioId") }
+                    .getOrNull()?.takeIf { it.isNotBlank() }
+                    ?.let { putString("kugouAlbumAudioId", it) }
+            }
+        })
+        return MediaItem.Builder().setMediaId(song.key).setUri(uri)
+            .setMediaMetadata(
+                metadataBuilder
+                    .setDurationMs(song.duration)
+                    .setArtworkUri(song.artwork.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse))
+                    .build()
+            ).build()
     }
 
     /** Retro home suggestions queue immediately after the current song. */
