@@ -29,6 +29,7 @@ import btm.m.auraplayer.lyrics.LlmTranslator
 import btm.m.auraplayer.lyrics.loadOnlineLyricForCredits
 import btm.m.auraplayer.playback.PlaybackService
 import btm.m.auraplayer.playback.SleepTimerEnd
+import btm.m.auraplayer.playback.VivoIslandProtocol
 import btm.m.auraplayer.ui.tr
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -2284,6 +2285,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         override fun toggleFavorite(song: Song) = this@AuraViewModel.toggleFavorite(song)
         override fun playbackMode(): Int = this@AuraViewModel.playbackMode
         override fun cyclePlaybackMode() = this@AuraViewModel.cyclePlaybackMode()
+        override fun selectPlaybackMode(mode: Int) = this@AuraViewModel.selectPlaybackMode(mode)
+        override fun vivoIslandListItems(listId: String): List<MediaItem>? =
+            vivoIslandListSongs(listId)?.map { mediaItem(it) }
+        override fun prepareVivoIslandListPlayback(listId: String, index: Int): List<MediaItem>? =
+            this@AuraViewModel.prepareVivoIslandListPlayback(listId, index)
     }
     private fun notifyNotificationControlsChanged() {
         btm.m.auraplayer.playback.PlaybackService.activeInstance?.syncMediaButtonPreferences()
@@ -2737,6 +2743,60 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         player.prepare()
         player.play()
     }
+
+    /**
+     * vivo 原子岛喜欢/本地音乐标签的数据源。
+     *
+     * 收藏统一收口所有来源：本地红心、酷狗喜欢、网易云喜欢，以及已经登记过的其他来源。
+     * 同一首云歌曲可能同时出现在云喜欢缓存与已知歌曲表中，一律按 key 去重并保持首次出现顺序。
+     */
+    private fun vivoIslandListSongs(listId: String): List<Song>? = when (listId) {
+        VivoIslandProtocol.FAVORITE_LIST_ID -> {
+            val merged = LinkedHashMap<String, Song>()
+            songs.forEach { if (isFavorite(it)) merged[it.key] = it }
+            kugouLikedSongs.forEach { merged[it.key] = it }
+            neteaseLikedCache.forEach { merged[it.key] = it }
+            knownSongs.values.forEach { if (isFavorite(it)) merged.putIfAbsent(it.key, it) }
+            merged.values.toList()
+        }
+        VivoIslandProtocol.LOCAL_LIST_ID -> songs.toList()
+        else -> null
+    }
+
+    /**
+     * 原子岛从「喜欢 / 本地」列表挑了一首，交给 MediaLibraryService 返回给 Media3 使用。
+     *
+     * 不走 [play] 是因为 onSetMediaItems 的返回值本身才是新的播放队列：这里只负责把
+     * 与 [play] 相同的上下文清干净（漫游、心动、旧歌单续载），并生成完整、可播放的
+     * MediaItem 队列。实际起播由 Media3 在同一回调返回后完成。
+     */
+    private fun prepareVivoIslandListPlayback(listId: String, index: Int): List<MediaItem>? {
+        val queue = vivoIslandListSongs(listId) ?: return null
+        if (index !in queue.indices) return null
+        if (controller == null) return null
+
+        spotlightPlayingKey = consumeSpotlightKey()
+        cancelHeartbeat()
+        originalHeartbeatQueue = null
+        markRoaming(false, "")
+        lastExitedRoamingAtMs = 0L
+        roamingRefreshJob?.cancel()
+        roamingLoadMoreJob?.cancel()
+        if (playbackMode == HEARTBEAT_PLAYBACK_MODE || playbackMode == ROAMING_PLAYBACK_MODE) {
+            playbackMode = 0
+        }
+        cloudQueue = null
+        shufflePrefetchJob?.cancel()
+        shufflePrefetchJob = null
+        registerSongs(queue)
+
+        val items = queue.map { mediaItem(it) }
+        activeSongKey = queue[index].key
+        recordQueueHistory(queue[index])
+        pendingPlayKey = activeSongKey
+        return items
+    }
+
     private fun mediaItem(song: Song): MediaItem = mediaItem(song, 0L, false, null)
     private fun mediaItem(
         song: Song,
@@ -2763,9 +2823,14 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         } else song.uri
         return MediaItem.Builder().setMediaId(song.key).setUri(uri)
         .setMediaMetadata(MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist).setAlbumTitle(song.album)
+            // vivo 原子岛从 MediaMetadataCompat 心形评分读取收藏状态；不支持 rating 时心形恒为空心。
+            .setOverallRating(androidx.media3.common.HeartRating(isFavorite(song)))
             .setExtras(android.os.Bundle().apply {
                 putLong("albumId", song.albumId); putLong("artistId", song.artistId)
                 putLong("sourceId", if (sourceId > 0L) sourceId else song.albumId)
+                // vivo superX music widget bits: lyrics=8, seek=16, favorite=64,
+                // loop=128, current queue=256. The protocol object is the single source of truth.
+                putLong(VivoIslandProtocol.SUPPORT_EVENT_KEY, VivoIslandProtocol.SUPPORT_EVENT)
                 putString("artists", encodeSongArtists(song.artists))
                 putString("artwork", song.artwork)
                 if (song.albumRemoteId.isNotEmpty()) putString("albumRemoteId", song.albumRemoteId)
@@ -2850,6 +2915,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         btm.m.auraplayer.playback.BluetoothLyricsBridge.clear()
         // 切歌先清掉上一首的 ColorOS 锁屏歌词，等新歌词解析后再发布，避免串歌词。
         PlaybackService.activeInstance?.updateColorOsLyrics(null, "")
+        // vivo 原子岛同样按完整时间轴消费歌词，切歌时先清空上一首，再发布新时间轴。
+        PlaybackService.activeInstance?.updateVivoIslandLyrics(null, null)
         if (song == null) return
         lyricJob = viewModelScope.launch {
             try {
@@ -2859,6 +2926,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     lyrics = resolved.select(lyricTranslationSource)
                     publishBluetoothLyrics(song.key)
                     publishColorOsLyrics(song)
+                    PlaybackService.activeInstance?.updateVivoIslandLyrics(song.key, lyrics)
                     if (lyrics.isNotEmpty()) lyricsLoading = false
                 }
             } catch (e: CancellationException) { throw e }
@@ -2932,6 +3000,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         resolvedLyricsVariant?.let { lyrics = it.select(source) }
         publishBluetoothLyrics(lyricKey.orEmpty())
         current?.let { publishColorOsLyrics(it) }
+        PlaybackService.activeInstance?.updateVivoIslandLyrics(lyricKey, lyrics)
         app.floatingLyricsController.notifyTranslationSourceChanged()
         app.hyperIslandLyricsController.notifyTranslationSourceChanged()
     }
@@ -2962,6 +3031,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             lyrics = updated.select(lyricTranslationSource)
             publishBluetoothLyrics(song.key)
             publishColorOsLyrics(song)
+            PlaybackService.activeInstance?.updateVivoIslandLyrics(song.key, lyrics)
             lyricsLoading = false
         }
         app.floatingLyricsController.updateResolvedLyrics(song.key, updated)
@@ -3031,6 +3101,29 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         player.shuffleModeEnabled = false
         player.repeatMode = Player.REPEAT_MODE_ALL
     }
+
+    /**
+     * vivo's loop icon only exposes three media states. Set the requested state explicitly
+     * instead of cycling through Alive's heartbeat/roaming modes.
+     */
+    fun selectPlaybackMode(mode: Int) {
+        val player = controller ?: return
+        if (mode !in 0..2) return
+        when {
+            originalHeartbeatQueue != null -> leaveHeartbeat()
+            heartbeatLoading -> cancelHeartbeat()
+            roamingModeActive -> markRoaming(false)
+        }
+        lastExitedRoamingAtMs = 0L
+        when (mode) {
+            1 -> { player.shuffleModeEnabled = true; player.repeatMode = Player.REPEAT_MODE_ALL }
+            2 -> { player.shuffleModeEnabled = false; player.repeatMode = Player.REPEAT_MODE_ONE }
+            else -> setListRepeat(player)
+        }
+        playbackMode = mode
+        notifyNotificationControlsChanged()
+    }
+
     fun refreshQualities() {
         val song = current?.takeIf { it.cloud } ?: return
         qualityJob?.cancel()

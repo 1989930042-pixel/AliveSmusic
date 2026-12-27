@@ -2,7 +2,10 @@
 package btm.m.auraplayer.playback
 
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.session.CommandButton
@@ -66,9 +69,11 @@ internal object IslandShare {
  * 其余行为完全委托默认实现。
  */
 internal class IslandShareMediaNotificationProvider(
-    context: Context,
+    private val context: Context,
     private val currentItem: () -> MediaItem?,
 ) : MediaNotification.Provider {
+    private val vivoBackgroundChannelId = "aliveisland_hidden_v1"
+
     private val delegate = DefaultMediaNotificationProvider(context).apply {
         // 角标是系统直接把小图标原样画在封面右下角，没有系统背景；
         // 换成全透明图标后角标整体不可见（状态栏也就不再显示该通知小图标）。
@@ -81,6 +86,14 @@ internal class IslandShareMediaNotificationProvider(
         actionFactory: MediaNotification.ActionFactory,
         onNotificationChangedCallback: MediaNotification.Provider.Callback,
     ): MediaNotification {
+        // OriginOS 会把 Alive 的 Metadata/歌词/收藏能力通过 MediaSession 投影到原子岛。
+        // 同时在通知栏再展示一份 media3 的 MediaStyle 卡片会形成双播放控件（锁屏也重复）。
+        // 保留一个无媒体操作、锁屏隐藏的低优先级前台服务通知以满足 FGS 要求，不再发布第二张播放卡片。
+        if (Build.MANUFACTURER.equals("vivo", ignoreCase = true) ||
+            Build.BRAND.equals("vivo", ignoreCase = true)
+        ) {
+            return createVivoBackgroundNotification(mediaSession)
+        }
         val created = delegate.createNotification(
             mediaSession,
             customLayout,
@@ -96,4 +109,39 @@ internal class IslandShareMediaNotificationProvider(
         action: String,
         extras: Bundle,
     ): Boolean = delegate.handleCustomCommand(mediaSession, action, extras)
+
+    private fun createVivoBackgroundNotification(mediaSession: MediaSession): MediaNotification {
+        ensureVivoBackgroundChannel()
+        val notification = Notification.Builder(context, vivoBackgroundChannelId)
+            .setSmallIcon(R.drawable.ic_media_notification_transparent)
+            .setContentTitle("AliveSmusic 后台服务")
+            .setContentText("正在通过原子岛提供播放控制")
+            .setContentIntent(mediaSession.sessionActivity)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_SECRET)
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            .build()
+        return MediaNotification(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification)
+    }
+
+    private fun ensureVivoBackgroundChannel() {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        // OriginOS 会把 FGS 通道的 IMPORTANCE_NONE 自动提升为 LOW，应用侧无法只靠
+        // 通道隐藏它；实测还需在系统设置中拒绝 AliveSmusic 的通知权限（前台服务仍运行）。
+        // 此通道只保留一条无播放操作、锁屏隐藏的通用服务通知，避免出现第二张媒体卡片。
+        val channel = NotificationChannel(
+            vivoBackgroundChannelId,
+            "AliveSmusic 后台服务",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "满足前台播放服务要求；原子岛由 vivo 音乐组件提供控制"
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
+            setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
 }

@@ -65,7 +65,12 @@
         </activity>
         <service android:name=".playback.PlaybackService" android:exported="true"
             android:foregroundServiceType="mediaPlayback">
-            <intent-filter><action android:name="androidx.media3.session.MediaSessionService" /></intent-filter>
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+                <action android:name="com.vivo.musicwidgetmix.support.service" />
+            </intent-filter>
         </service>
         <!-- 系统媒体键/车机/耳机与部分厂商系统岛通过广播 ACTION_MEDIA_BUTTON 下发按键，声明后交给 PlaybackService 处理。 -->
         <receiver android:name="androidx.media3.session.MediaButtonReceiver" android:exported="true">
