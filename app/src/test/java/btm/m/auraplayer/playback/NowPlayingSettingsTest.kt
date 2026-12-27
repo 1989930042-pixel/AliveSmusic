@@ -33,6 +33,15 @@ class NowPlayingSettingsTest {
         assertFalse(expected.vocalSepInMoreSheet)
     }
 
+    @Test fun colorOsLyricsDefaultFollowsRuntimePackageForRepackedBuilds() {
+        assertFalse(isColorOsLyricsDefaultOn("btm.m.alivesmusic", buildDefault = false))
+        assertFalse(isColorOsLyricsDefaultOn("com.tencent.qqmusic", buildDefault = false))
+        assertTrue(isColorOsLyricsDefaultOn("com.apple.android.music", buildDefault = false))
+        assertTrue(isColorOsLyricsDefaultOn("com.kugou.android", buildDefault = false))
+        assertTrue(isColorOsLyricsDefaultOn("cmccwm.mobilemusic", buildDefault = false))
+        assertTrue(isColorOsLyricsDefaultOn("btm.m.alivesmusic", buildDefault = true))
+    }
+
     @Test fun translationAndVocalSeparationMoreSheetSwitchesAreIndependent() {
         val translationOnly = NowPlayingCodec.decode("""{"singAndTranslationInMoreSheet":true,"vocalSepInMoreSheet":false}""")
         assertTrue(translationOnly.singAndTranslationInMoreSheet)

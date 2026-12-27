@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.lyrics
 
-import btm.m.auraplayer.BuildConfig
 import org.json.JSONObject
 
 /**
@@ -20,8 +19,6 @@ import org.json.JSONObject
 internal object ColorOsLyricPayload {
     /** payload 上限 256KiB（协议建议），超限放弃注入，避免撑爆 Binder/Parcel */
     private const val MAX_JSON_BYTES = 256 * 1024
-    /** 跟随各 flavor 的实际包名，避免伪装支线发布 lyricInfo 时 provider 与安装包不一致。 */
-    private val PROVIDER = BuildConfig.APPLICATION_ID
 
     /**
      * 构造 lyricInfo JSON。
@@ -31,6 +28,8 @@ internal object ColorOsLyricPayload {
      * @param songId     稳定歌曲 ID（本 App 用 song.key）
      * @param album      专辑名
      * @param generation 换曲单调递增代次，用于拒绝迟到的旧 payload
+     * @param provider   运行时安装包名（context.packageName）；不能读 BuildConfig.APPLICATION_ID，
+     *                   否则重打包伪装包里的 provider 仍是主线包名，ColorOS 会拒绝该 lyricInfo。
      * @return JSON 字符串；无有效歌词行或超限时返回 null
      */
     fun build(
@@ -40,6 +39,7 @@ internal object ColorOsLyricPayload {
         songId: String,
         album: String,
         generation: Int,
+        provider: String,
     ): String? {
         val valid = lines.filter { it.text.isNotBlank() && it.start >= 0 }.sortedBy { it.start }
         if (valid.isEmpty()) return null
@@ -108,7 +108,7 @@ internal object ColorOsLyricPayload {
             put("lyric", lyricSb.toString())
             if (hasWordTiming) put("rawLyric", rawSb.toString())
             if (hasTranslation) put("translationLyric", transSb.toString())
-            put("provider", PROVIDER)
+            put("provider", provider)
             put("source", "alivesmusic-v3")
             put("trackKey", "$songId|$name|$artist|${valid.size}")
             put("sessionGeneration", generation)

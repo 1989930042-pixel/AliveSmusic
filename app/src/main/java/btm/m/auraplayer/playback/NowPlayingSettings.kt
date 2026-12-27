@@ -200,10 +200,26 @@ data class NowPlayingConfig(
     }
 }
 
+/**
+ * 这些安装包名沿用各伪装支线的首次启动默认开启行为：
+ * 旧 vivo/Apple Music、kugou、universal(咪咕) flavor 通过 BuildConfig 开关开启，
+ * 主线 APK 后处理重打包出的伪装包则靠这里的运行时包名判断生效。
+ */
+private val COLOR_OS_LYRICS_DEFAULT_ON_PACKAGES = setOf(
+    "com.apple.android.music",
+    "com.kugou.android",
+    "cmccwm.mobilemusic",
+)
+
+/** 首次启动是否默认打开 ColorOS 锁屏歌词：兼容旧 flavor 编译开关与重打包伪装包的运行时包名。 */
+internal fun isColorOsLyricsDefaultOn(packageName: String, buildDefault: Boolean): Boolean =
+    buildDefault || packageName in COLOR_OS_LYRICS_DEFAULT_ON_PACKAGES
+
 /** Dedicated appearance/interaction storage, shared by settings, activity and player. */
 class NowPlayingSettings(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("aura.now-playing.v1", Context.MODE_PRIVATE)
+    private val colorOsLyricsDefaultOn = isColorOsLyricsDefaultOn(appContext.packageName, BuildConfig.DEFAULT_COLOR_OS_LYRICS)
     private val mutable = MutableStateFlow(loadInitial())
     val state = mutable.asStateFlow()
 
@@ -217,8 +233,8 @@ class NowPlayingSettings(context: Context) {
                 .remove("migration.single_tap_default_on")
                 .apply()
         }
-        // ColorOS 锁屏歌词支线（酷狗/Apple 等 flavor）首次启动/升级后默认打开 ColorOS 锁屏歌词，只迁移一次，之后尊重用户开关。
-        if (BuildConfig.DEFAULT_COLOR_OS_LYRICS && !prefs.getBoolean("migration.coloros_lyrics_branch_on", false)) {
+        // ColorOS 锁屏歌词支线（酷狗/Apple/咪咕等 flavor 与重打包伪装包）首次启动/升级后默认打开 ColorOS 锁屏歌词，只迁移一次，之后尊重用户开关。
+        if (colorOsLyricsDefaultOn && !prefs.getBoolean("migration.coloros_lyrics_branch_on", false)) {
             current = current.copy(colorOsLyrics = true)
             prefs.edit()
                 .putString("config", NowPlayingCodec.encode(current))

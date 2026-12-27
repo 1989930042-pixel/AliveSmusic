@@ -2961,6 +2961,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val json = runCatching {
             btm.m.auraplayer.lyrics.ColorOsLyricPayload.build(
                 lyrics, song.title, song.artist, song.key, song.album, ++colorOsLyricsGeneration,
+                provider = app.packageName,
             )
         }.getOrNull()
         if (json == null) service?.updateColorOsLyrics(null, "")
