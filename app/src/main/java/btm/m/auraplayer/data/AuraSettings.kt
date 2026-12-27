@@ -16,6 +16,13 @@ internal fun normalizeHomeContent(value: String?) = when (value) {
     else -> "local"
 }
 
+/** 读取持久化的导航材质：必须完整保留所有可选材质（含「流畅材质」），未知值才回退 Alive 材质。 */
+internal fun decodeNavigationPreference(raw: String?): String = when (raw) {
+    "liquid_glass" -> "liquid_glass"
+    "smooth" -> "smooth"
+    else -> "hyper_os"
+}
+
 internal val NAVIGATION_OFFSET_DP_RANGE = -64..96
 internal val UI_SCALE_PERCENT_HUNDREDTHS_RANGE = 4_000..20_000
 internal val SEAMLESS_SPEED_RANGE = 0.5f..2.0f
@@ -271,6 +278,7 @@ enum class NotificationButtonAction(val prefValue: String) {
 
 internal val NETEASE_HOME_SECTION_IDS = listOf(
     "daily_radar",
+    "liked",
     "personal_fm",
     "shuffle_pick",
     "singles",
@@ -284,6 +292,7 @@ internal val NETEASE_HOME_SECTION_IDS = listOf(
 
 internal val QQ_HOME_SECTION_IDS = listOf(
     "daily_radar",
+    "liked",
     "shuffle_pick",
     "singles",
     "playlists",
@@ -293,6 +302,7 @@ internal val QQ_HOME_SECTION_IDS = listOf(
 
 internal val KUGOU_HOME_SECTION_IDS = listOf(
     "daily_radar",
+    "liked",
     "today_pick",
     "personal_fm",
     "shuffle_pick",
@@ -474,6 +484,8 @@ data class Appearance(
     val seamlessBackdropBlur: Boolean = true,
     /** 仅一镜转场期间使用高刷，其余时间把窗口刷新率限制为 60Hz（省电）。 */
     val limitIdleRefresh60: Boolean = false,
+    /** 应用内「减少动效」：关闭或简化非必要转场、列表揭示与视差。 */
+    val reduceMotion: Boolean = false,
     val theme: String = "system",
     val uiStyle: String = "hyper",
     val colorExtractionMode: ColorExtractionMode = ColorExtractionMode.OFF,
@@ -677,10 +689,7 @@ class AuraSettings(context: Context) {
         )
         val navigationTabKeys = prefs.getStringSet("bottomNavigationTabs", null).orEmpty()
         return Appearance(
-            navigation = when (prefs.getString("navigation", "hyper_os")) {
-                "liquid_glass" -> "liquid_glass"
-                else -> "hyper_os"
-            },
+            navigation = decodeNavigationPreference(prefs.getString("navigation", "hyper_os")),
             liquidGlassVersion = LiquidGlassVersion.fromPreference(prefs.getInt("liquidGlassVersion", 26)),
             settingsIconStyle = SettingsIconStyle.fromPreference(prefs.getString("settingsIconStyle", null)),
             navigationOffsetDp = prefs.getInt("navigationOffsetDp", 0).coerceIn(NAVIGATION_OFFSET_DP_RANGE),
@@ -696,6 +705,7 @@ class AuraSettings(context: Context) {
             seamlessTilt = prefs.getBoolean("seamlessTilt", true),
             seamlessBackdropBlur = prefs.getBoolean("seamlessBackdropBlur", true),
             limitIdleRefresh60 = prefs.getBoolean("limitIdleRefresh60", false),
+            reduceMotion = prefs.getBoolean("reduceMotion", false),
             theme = prefs.getString("theme", "system")!!,
             uiStyle = normalizeUiStyle(prefs.getString("uiStyle", "hyper")),
             colorExtractionMode = ColorExtractionMode.fromPref(
@@ -858,6 +868,7 @@ class AuraSettings(context: Context) {
             .putBoolean("seamlessTilt", v.seamlessTilt)
             .putBoolean("seamlessBackdropBlur", v.seamlessBackdropBlur)
             .putBoolean("limitIdleRefresh60", v.limitIdleRefresh60)
+            .putBoolean("reduceMotion", v.reduceMotion)
             .putString("theme", v.theme).putString("uiStyle", v.uiStyle)
             .putString("colorExtractionMode", v.colorExtractionMode.prefValue)
             .putBoolean("monet", v.colorExtractionMode == ColorExtractionMode.MONET)
@@ -1189,23 +1200,107 @@ class AuraSettings(context: Context) {
     }
 }
 
+data class PlaybackHistorySnapshot(
+    val recent: Map<String, Long>,
+    val counts: Map<String, Int>,
+)
+
+internal fun parsePlaybackHistorySnapshot(values: Map<String, *>): PlaybackHistorySnapshot {
+    val recent = HashMap<String, Long>()
+    val counts = HashMap<String, Int>()
+    for ((key, value) in values) {
+        when {
+            key.startsWith("recent.") -> (value as? Number)?.let { recent[key.removePrefix("recent.")] = it.toLong() }
+            key.startsWith("count.") -> (value as? Number)?.let { counts[key.removePrefix("count.")] = it.toInt() }
+        }
+    }
+    return PlaybackHistorySnapshot(recent, counts)
+}
+
 class LibraryHistory(context: Context) {
     private val prefs = context.getSharedPreferences("aura.library", Context.MODE_PRIVATE)
+    private val lock = Any()
     var revision by mutableStateOf(0); private set
-    fun favorites(): Set<String> = prefs.getStringSet("favorites", emptySet())!!.toSet()
+    private var favoritesSnapshot: Set<String>? = null
+    private var favoriteAlbumsSnapshot: Set<String>? = null
+    private var favoriteAlbumRecordMap: LinkedHashMap<String, CatalogAlbum>? = null
+    private var playlistsSnapshot: List<LocalPlaylist>? = null
+    private var searchHistorySnapshot: List<String>? = null
+    private var playbackStatsCache: PlaybackStatsCache? = null
+
+    private class PlaybackStatsCache(
+        val recent: HashMap<String, Long>,
+        val counts: HashMap<String, Int>,
+    )
+
+    fun favorites(): Set<String> = synchronized(lock) { favoritesLocked() }
+
+    private fun favoritesLocked(): Set<String> =
+        favoritesSnapshot ?: prefs.getStringSet("favorites", emptySet()).orEmpty().toSet().also { favoritesSnapshot = it }
+
     fun toggle(song: Song) {
-        val old = favorites()
-        prefs.edit().putStringSet("favorites", if (song.key in old) old - song.key else old + song.key).apply()
+        val key = song.key
+        synchronized(lock) {
+            val old = favoritesLocked()
+            val updated = if (key in old) old - key else old + key
+            prefs.edit().putStringSet("favorites", updated).apply()
+            favoritesSnapshot = updated
+        }
         revision++
     }
-    fun favoriteAlbums(): Set<String> = prefs.getStringSet("favorite_albums", emptySet())!!.toSet()
+
+    fun favoriteAlbums(): Set<String> = synchronized(lock) { favoriteAlbumsLocked() }
+
+    private fun favoriteAlbumsLocked(): Set<String> =
+        favoriteAlbumsSnapshot ?: prefs.getStringSet("favorite_albums", emptySet()).orEmpty().toSet().also { favoriteAlbumsSnapshot = it }
+
     fun setFavoriteAlbum(key: String, favorite: Boolean, album: CatalogAlbum? = null) {
-        val old = favoriteAlbums()
-        val updated = if (favorite) old + key else old - key
-        val editor = prefs.edit().putStringSet("favorite_albums", updated)
-        val records = runCatching { JSONObject(prefs.getString("favorite_album_records", "{}") ?: "{}") }.getOrElse { JSONObject() }
-        if (favorite && album != null) {
-            records.put(key, JSONObject()
+        synchronized(lock) {
+            val old = favoriteAlbumsLocked()
+            val updated = if (favorite) old + key else old - key
+            val records = favoriteAlbumRecordMapLocked()
+            if (favorite && album != null) records[key] = album
+            else if (!favorite) records.remove(key)
+            val editor = prefs.edit().putStringSet("favorite_albums", updated)
+            editor.putString("favorite_album_records", recordsToJson(records)).apply()
+            favoriteAlbumsSnapshot = updated
+        }
+        revision++
+    }
+
+    fun favoriteAlbumRecords(): List<CatalogAlbum> = synchronized(lock) {
+        favoriteAlbumRecordMapLocked().values.toList()
+    }
+
+    private fun favoriteAlbumRecordMapLocked(): LinkedHashMap<String, CatalogAlbum> {
+        favoriteAlbumRecordMap?.let { return it }
+        val result = LinkedHashMap<String, CatalogAlbum>()
+        runCatching {
+            val records = JSONObject(prefs.getString("favorite_album_records", "{}") ?: "{}")
+            records.keys().forEach { key ->
+                records.optJSONObject(key)?.let { o ->
+                    result[key] = CatalogAlbum(
+                        id = o.optLong("id", 0L),
+                        title = o.optString("title", ""),
+                        artwork = o.optString("artwork", ""),
+                        artistId = o.optLong("artistId", 0L),
+                        artist = o.optString("artist", ""),
+                        published = o.optLong("published", 0L),
+                        count = o.optInt("count", 0),
+                        provider = o.optString("provider", ""),
+                        remoteId = o.optString("remoteId", ""),
+                    )
+                }
+            }
+        }
+        favoriteAlbumRecordMap = result
+        return result
+    }
+
+    private fun recordsToJson(records: Map<String, CatalogAlbum>): String {
+        val json = JSONObject()
+        records.forEach { (key, album) ->
+            json.put(key, JSONObject()
                 .put("id", album.id)
                 .put("title", album.title)
                 .put("artwork", album.artwork)
@@ -1215,63 +1310,82 @@ class LibraryHistory(context: Context) {
                 .put("count", album.count)
                 .put("provider", album.provider)
                 .put("remoteId", album.remoteId))
-        } else if (!favorite) {
-            records.remove(key)
         }
-        editor.putString("favorite_album_records", records.toString()).apply()
-        revision++
+        return json.toString()
     }
-    fun favoriteAlbumRecords(): List<CatalogAlbum> = runCatching {
-        val records = JSONObject(prefs.getString("favorite_album_records", "{}") ?: "{}")
-        records.keys().asSequence().mapNotNull { key ->
-            records.optJSONObject(key)?.let { o ->
-                CatalogAlbum(
-                    id = o.optLong("id", 0L),
-                    title = o.optString("title", ""),
-                    artwork = o.optString("artwork", ""),
-                    artistId = o.optLong("artistId", 0L),
-                    artist = o.optString("artist", ""),
-                    published = o.optLong("published", 0L),
-                    count = o.optInt("count", 0),
-                    provider = o.optString("provider", ""),
-                    remoteId = o.optString("remoteId", ""),
-                )
-            }
-        }.toList()
-    }.getOrDefault(emptyList())
+
+    private fun playbackStatsLocked(): PlaybackStatsCache {
+        playbackStatsCache?.let { return it }
+        val snapshot = parsePlaybackHistorySnapshot(prefs.all)
+        return PlaybackStatsCache(HashMap(snapshot.recent), HashMap(snapshot.counts)).also { playbackStatsCache = it }
+    }
+
+    /** 最近播放/播放次数一次性快照：避免逐首查 SharedPreferences，也供首页重建与最近播放页共用。 */
+    fun playbackHistorySnapshot(): PlaybackHistorySnapshot = synchronized(lock) {
+        val stats = playbackStatsLocked()
+        PlaybackHistorySnapshot(stats.recent.toMap(), stats.counts.toMap())
+    }
+
     fun record(song: Song) {
-        prefs.edit().putLong("recent.${song.key}", System.currentTimeMillis())
-            .putInt("count.${song.key}", count(song) + 1).apply()
-        revision++
-    }
-    fun recent(song: Song) = prefs.getLong("recent.${song.key}", 0)
-    fun count(song: Song) = prefs.getInt("count.${song.key}", 0)
-    fun playlists(): List<LocalPlaylist> = runCatching {
-        val array = JSONArray(prefs.getString("playlists", "[]"))
-        List(array.length()) { i -> array.getJSONObject(i).let { o ->
-            val ids = o.getJSONArray("songs")
-            LocalPlaylist(o.getString("id"), o.getString("name"), List(ids.length()) { ids.getString(it) })
-        } }
-    }.getOrDefault(emptyList())
-    fun savePlaylists(playlists: List<LocalPlaylist>) {
-        val data = JSONArray()
-        playlists.forEach { data.put(JSONObject().put("id", it.id).put("name", it.name).put("songs", JSONArray(it.songKeys))) }
-        prefs.edit().putString("playlists", data.toString()).apply()
-        revision++
-    }
-    fun searchHistory(): List<String> = runCatching {
-        val array = JSONArray(prefs.getString("search_history", "[]"))
-        buildList {
-            for (i in 0 until array.length()) {
-                val item = array.optString(i).trim()
-                if (item.isNotEmpty() && item !in this) add(item)
-            }
+        val key = song.key
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            val stats = playbackStatsLocked()
+            val nextCount = (stats.counts[key] ?: 0) + 1
+            stats.recent[key] = now
+            stats.counts[key] = nextCount
+            prefs.edit().putLong("recent.$key", now).putInt("count.$key", nextCount).apply()
         }
-    }.getOrDefault(emptyList())
-    fun saveSearchHistory(entries: List<String>) {
+        revision++
+    }
+
+    fun recent(song: Song): Long = synchronized(lock) { playbackStatsLocked().recent[song.key] ?: 0L }
+
+    fun count(song: Song): Int = synchronized(lock) { playbackStatsLocked().counts[song.key] ?: 0 }
+
+    fun playlists(): List<LocalPlaylist> = synchronized(lock) { playlistsLocked() }
+
+    private fun playlistsLocked(): List<LocalPlaylist> =
+        playlistsSnapshot ?: runCatching {
+            val array = JSONArray(prefs.getString("playlists", "[]"))
+            List(array.length()) { i -> array.getJSONObject(i).let { o ->
+                val ids = o.getJSONArray("songs")
+                LocalPlaylist(o.getString("id"), o.getString("name"), List(ids.length()) { ids.getString(it) })
+            } }
+        }.getOrDefault(emptyList()).also { playlistsSnapshot = it }
+
+    fun savePlaylists(playlists: List<LocalPlaylist>) {
+        val snapshot = playlists.map { it.copy(songKeys = it.songKeys.toList()) }
         val data = JSONArray()
-        entries.forEach { data.put(it) }
-        prefs.edit().putString("search_history", data.toString()).apply()
+        snapshot.forEach { data.put(JSONObject().put("id", it.id).put("name", it.name).put("songs", JSONArray(it.songKeys))) }
+        synchronized(lock) {
+            prefs.edit().putString("playlists", data.toString()).apply()
+            playlistsSnapshot = snapshot
+        }
+        revision++
+    }
+
+    fun searchHistory(): List<String> = synchronized(lock) { searchHistoryLocked() }
+
+    private fun searchHistoryLocked(): List<String> =
+        searchHistorySnapshot ?: runCatching {
+            val array = JSONArray(prefs.getString("search_history", "[]"))
+            buildList {
+                for (i in 0 until array.length()) {
+                    val item = array.optString(i).trim()
+                    if (item.isNotEmpty() && item !in this) add(item)
+                }
+            }
+        }.getOrDefault(emptyList()).also { searchHistorySnapshot = it }
+
+    fun saveSearchHistory(entries: List<String>) {
+        val snapshot = entries.toList()
+        val data = JSONArray()
+        snapshot.forEach { data.put(it) }
+        synchronized(lock) {
+            prefs.edit().putString("search_history", data.toString()).apply()
+            searchHistorySnapshot = snapshot
+        }
         revision++
     }
 }

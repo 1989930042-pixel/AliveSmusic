@@ -773,7 +773,7 @@ internal fun OneUiSegmentedTabs(
                     val interaction = remember { MutableInteractionSource() }
                     val bg by animateColorAsState(
                         targetValue = if (isSelected) Color(palette.segmentThumb) else Color.Transparent,
-                        animationSpec = tween(180),
+                        animationSpec = AuraMotion.scaledTween(180),
                         label = "oneTabItemBg",
                     )
                     Box(

@@ -36,3 +36,10 @@
 -dontwarn javax.imageio.stream.ImageOutputStream
 -dontwarn javax.swing.filechooser.FileFilter
 -dontwarn sun.security.action.GetPropertyAction
+
+# 实时 MSS 人声/伴奏分离：TFLite Java 层通过 JNI 绑定 native Interpreter/Delegate，
+# GPU/NNAPI Delegate 还可能按类名反射加载。R8 不得重命名或裁剪这些入口。
+-keep class org.tensorflow.lite.** { *; }
+-keep class org.tensorflow.lite.gpu.** { *; }
+-keep class org.tensorflow.lite.nnapi.** { *; }
+-dontwarn org.tensorflow.lite.**

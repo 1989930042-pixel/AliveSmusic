@@ -36,6 +36,20 @@ class QqMusicApiTest {
     }
 
     @Test
+    fun dailyPlaylistIdIsFoundOutsideTheFirstForYouBlock() {
+        val html = """
+            <section class="mod_part mod_for_u"><ul>
+              <li class="playlist__item"><a data-rid="111">官方歌单</a></li>
+            </ul></section>
+            <section class="mod_part mod_for_u"><ul>
+              <li class="playlist__item"><a href="javascript:;" data-type="10014" data-rid="222">今日私享</a></li>
+            </ul></section>
+        """.trimIndent()
+        assertEquals(222L, parseQqDailyPlaylistId(html))
+        assertNull(parseQqDailyPlaylistId("<ul><li><a data-rid=\"333\">官方歌单</a></li></ul>"))
+    }
+
+    @Test
     fun customSearchAndResolveMapSongsToQqProvider() = runBlocking {
         reply("""{"result":100,"data":{"list":[{"songid":77,"songmid":"001Mid","songname":"七里香","singer":[{"name":"周杰伦"}],"albummid":"002Alb","albumname":"七里香","interval":299}],"total":1}}""")
         val page = customApi.search("七里香")

@@ -476,11 +476,12 @@ public final class WebLyrics {
         }
         long started = android.os.SystemClock.uptimeMillis();
         String artist = NcmLyrics.firstArtist(q.artist);
-        Http.Reply got = ask.get(String.format(LL_GET, enc(q.title), enc(artist),
+        String title = TrackName.untranslated(q.title);
+        Http.Reply got = ask.get(String.format(LL_GET, enc(title), enc(artist),
                 enc(q.album), Math.round(q.durationMs / 1000.0)));
         Found f = got.ok() ? synced(got.body, "exact") : null;
         if (f == null) {
-            Http.Reply found = ask.get(String.format(LL_SEARCH, enc(q.title), enc(artist)));
+            Http.Reply found = ask.get(String.format(LL_SEARCH, enc(title), enc(artist)));
             f = found.ok() ? search(found.body, q) : null;
         }
         if (f != null) {

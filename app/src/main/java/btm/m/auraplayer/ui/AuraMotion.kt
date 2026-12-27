@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
@@ -15,7 +17,27 @@ import androidx.compose.animation.core.tween
  * 使用泛型工厂而不是常量，是为了让 Compose 按调用点期望类型（Float / Dp / IntSize / IntOffset…）
  * 自动推断出 SpringSpec<T> 或 TweenSpec<T>，避免为每种类型各写一份常量。
  */
+internal val LocalReduceMotion = compositionLocalOf { false }
+
 internal object AuraMotion {
+    @Volatile private var reducedMotion = false
+    internal fun setReducedMotion(value: Boolean) { reducedMotion = value }
+    internal val reduced: Boolean get() = reducedMotion
+
+    /** 通用时长、缓动与入场位移常量：字面值沿用旧实现，避免统一参数时改变手感。 */
+    const val MicroMs = 120
+    const val ShortMs = 180
+    const val QuickFadeMs = 220
+    const val MediumMs = 240
+    const val StandardMs = 280
+    const val RevealMs = 300
+    const val TrackChangeMs = 300
+    const val SheetMs = 320
+    const val PressScale = 0.94f
+    const val StaggerStepMs = 26L
+    const val RevealRiseDp = 14f
+    val StandardEasing = FastOutSlowInEasing
+
     /** 面板 / 侧栏内容的进出手感：轻微回弹，适合容器尺寸与滑入动画。 */
     fun <T> standard(): SpringSpec<T> = spring(dampingRatio = StandardDamping, stiffness = StandardStiffness)
 
@@ -28,8 +50,31 @@ internal object AuraMotion {
     /** 底部面板 / 弹出条的入场弹簧。 */
     fun <T> sheet(): SpringSpec<T> = spring(dampingRatio = SheetDamping, stiffness = SheetStiffness)
 
-    /** 通用短补间淡入：220ms，标准减速曲线。 */
-    fun <T> quickFade(): TweenSpec<T> = tween(durationMillis = QuickFadeMs, easing = FastOutSlowInEasing)
+    /** 通用短补间淡入：默认 220ms，开启「减少动效」时立即完成。 */
+    fun <T> quickFade(durationMs: Int = QuickFadeMs): TweenSpec<T> = tween(
+        durationMillis = if (reducedMotion) 0 else durationMs,
+        easing = FastOutSlowInEasing,
+    )
+
+    /** 通用标准补间：默认 280ms，开启「减少动效」时立即完成。 */
+    fun <T> standardTween(durationMs: Int = StandardMs): TweenSpec<T> = tween(
+        durationMillis = if (reducedMotion) 0 else durationMs,
+        easing = FastOutSlowInEasing,
+    )
+
+    /** 按压回弹：与 pressBounce 统一的 0.94 → 1 手感。 */
+    fun <T> press(): SpringSpec<T> = spring(dampingRatio = .8f, stiffness = 600f)
+
+    /** 按「减少动效」开关缩放补间时长（0 表示直接到位）。 */
+    fun <T> scaledTween(
+        durationMs: Int,
+        delayMillis: Int = 0,
+        easing: Easing = FastOutSlowInEasing,
+    ): TweenSpec<T> = tween(
+        durationMillis = if (reducedMotion) 0 else durationMs,
+        delayMillis = if (reducedMotion) 0 else delayMillis,
+        easing = easing,
+    )
 
     const val StandardDamping = 0.86f
     const val StandardStiffness = 280f
@@ -39,5 +84,4 @@ internal object AuraMotion {
     const val SnappyStiffness = 420f
     const val SheetDamping = 0.82f
     const val SheetStiffness = 460f
-    const val QuickFadeMs = 220
 }

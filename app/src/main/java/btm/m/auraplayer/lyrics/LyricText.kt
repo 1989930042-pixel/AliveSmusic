@@ -38,17 +38,29 @@ internal object LyricText {
     fun titleTagMatches(raw: String, title: String): Boolean {
         val tagged = titleTag(raw) ?: return true
         if (titlesAgree(tagged, title)) return true
-        // 歌词站常见 [ti:歌名 - 歌手] / [ti:歌名 (Live)] / 译名括注，去掉括注与分隔后再比对。
+        // 歌词站常见 [ti:歌名 - 歌手] / [ti:歌名 (Live)] / 译名括注，去掉括注与分隔后再比对；
+        // 同时把括号里的中文译名也当作候选标题（双向），避免外语原名与中文译名互斥。
         val taggedVariants = variants(tagged)
         val titleVariants = variants(title)
-        return taggedVariants.any { a -> titleVariants.any { b -> titlesAgree(a, b) } }
+        if (taggedVariants.any { a -> titleVariants.any { b -> titlesAgree(a, b) } }) return true
+        // 只有纯中文译名、或只有外文原名时，两边都没有括注可拆，按“一边全中文、另一边不含中文”视为译名候选。
+        return looksLikeTranslationPair(tagged, title)
     }
 
     private fun variants(value: String): List<String> {
         val out = ArrayList<String>()
         out += value.trim()
-        val stripped = value.replace(Regex("[(（\\[【].*?[)）\\]】]"), " ").trim()
+        val stripped = value.replace(BRACKET_ALL, " ").trim()
         if (stripped.isNotEmpty()) out += stripped
+        for (match in BRACKET_GROUPS.findAll(value)) {
+            val inner = match.groupValues[1].trim()
+            if (inner.isEmpty() || VERSION_SUFFIX.containsMatchIn(inner)) continue
+            out += inner
+            for (part in inner.split(" - ", " – ", " — ", "/", "、", "|")) {
+                val piece = part.trim()
+                if (piece.isNotEmpty()) out += piece
+            }
+        }
         for (part in value.split(" - ", " – ", " — ", "/", "、", "|")) {
             val piece = part.trim()
             if (piece.isNotEmpty()) out += piece
@@ -58,6 +70,35 @@ internal object LyricText {
             if (piece.isNotEmpty()) out += piece
         }
         return out.distinct()
+    }
+
+    private data class ScriptProfile(val hasLetter: Boolean, val allHan: Boolean, val hasHan: Boolean)
+
+    private fun scriptProfile(value: String): ScriptProfile {
+        var hasLetter = false
+        var allHan = true
+        var hasHan = false
+        var i = 0
+        while (i < value.length) {
+            val cp = value.codePointAt(i)
+            i += Character.charCount(cp)
+            if (Character.isLetter(cp)) {
+                hasLetter = true
+                if (Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN) {
+                    hasHan = true
+                } else {
+                    allHan = false
+                }
+            }
+        }
+        return ScriptProfile(hasLetter, hasLetter && allHan, hasHan)
+    }
+
+    private fun looksLikeTranslationPair(first: String, second: String): Boolean {
+        val a = scriptProfile(first)
+        val b = scriptProfile(second)
+        if (!a.hasLetter || !b.hasLetter) return false
+        return (a.allHan && !b.hasHan) || (b.allHan && !a.hasHan)
     }
 
     fun titlesAgree(first: String, second: String): Boolean {
@@ -73,4 +114,7 @@ internal object LyricText {
         value.lowercase(Locale.ROOT).replace(Regex("[\\s\\p{Punct}\\p{IsPunctuation}]"), "")
 
     private val TITLE_TAG = Regex("(?m)^\\s*\\[ti\\s*:\\s*([^\\]]+)]")
+    private val BRACKET_ALL = Regex("[(（\\[【].*?[)）\\]】]")
+    private val BRACKET_GROUPS = Regex("[(（\\[【]([^()（）\\[\\]【】]+)[)）\\]】]")
+    private val VERSION_SUFFIX = Regex("(?i)(?:^|[\\s/])(live|remix|acoustic|instrumental|demo|ver\\.?|version)(?:$|[\\s/])")
 }

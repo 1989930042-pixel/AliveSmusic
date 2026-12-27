@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.iconSwapTransition
+
 import btm.m.auraplayer.ui.AuraMoreHorizontalIcon
 import android.media.AudioManager
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -314,12 +317,18 @@ internal fun MaterialExpressivePlayPauseButton(
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(if (playing) R.drawable.ic_player_pause else R.drawable.ic_player_play),
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
-            colorFilter = ColorFilter.tint(contentColor)
-        )
+        AnimatedContent(
+            targetState = playing,
+            transitionSpec = { iconSwapTransition() },
+            label = "m3ePlayPauseIconSwap",
+        ) { isPlaying ->
+            Image(
+                painter = painterResource(if (isPlaying) R.drawable.ic_player_pause else R.drawable.ic_player_play),
+                contentDescription = null,
+                modifier = Modifier.size(iconSize),
+                colorFilter = ColorFilter.tint(contentColor)
+            )
+        }
     }
 }
 
@@ -353,12 +362,18 @@ internal fun MaterialExpressiveTransportButton(
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(icon),
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
-            colorFilter = ColorFilter.tint(contentColor)
-        )
+        AnimatedContent(
+            targetState = icon,
+            transitionSpec = { iconSwapTransition() },
+            label = "m3eTransportIconSwap",
+        ) { iconRes ->
+            Image(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                modifier = Modifier.size(iconSize),
+                colorFilter = ColorFilter.tint(contentColor)
+            )
+        }
     }
 }
 
@@ -410,12 +425,18 @@ internal fun MaterialExpressiveBottomButton(
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(icon),
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
-            colorFilter = ColorFilter.tint(contentColor)
-        )
+        AnimatedContent(
+            targetState = icon,
+            transitionSpec = { iconSwapTransition() },
+            label = "m3eTransportIconSwap",
+        ) { iconRes ->
+            Image(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                modifier = Modifier.size(iconSize),
+                colorFilter = ColorFilter.tint(contentColor)
+            )
+        }
     }
 }
 
@@ -431,6 +452,7 @@ internal fun MaterialExpressiveMoreButton(
     val interactionSource = remember { MutableInteractionSource() }
     val aodStatic = LocalStaticAod.current
     val pressed by interactionSource.collectIsPressedAsState()
+    rememberPressHaptic(interactionSource, enabled)
     val corner by animateDpAsState(
         targetValue = if (pressed && !aodStatic) 11.dp else buttonSize / 2f,
         animationSpec = if (aodStatic) snap() else expressiveSpatialSpring(),

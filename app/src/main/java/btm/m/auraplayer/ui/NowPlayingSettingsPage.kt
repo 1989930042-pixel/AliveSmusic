@@ -30,13 +30,13 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
     var smartSourceSwitch by remember(context) { mutableStateOf(playbackPreferences.smartSourceSwitch) }
     var previousRestartsCurrent by remember(context) { mutableStateOf(playbackPreferences.previousRestartsCurrent) }
     val transition = updateTransition(state.hasBlurControl, label = "player-blur-setting")
-    val blur by transition.animateFloat(transitionSpec = { tween(220) }, label = "blur") { if (it) 0f else 8f }
+    val blur by transition.animateFloat(transitionSpec = { AuraMotion.scaledTween(220) }, label = "blur") { if (it) 0f else 8f }
     val immersion = updateTransition(state.immersiveLyrics, label = "player-immersive-setting")
-    val immersionBlur by immersion.animateFloat(transitionSpec = { tween(220) }, label = "blur") { if (it) 0f else 8f }
+    val immersionBlur by immersion.animateFloat(transitionSpec = { AuraMotion.scaledTween(220) }, label = "blur") { if (it) 0f else 8f }
     val fullScreen = updateTransition(state.theme == PlayerTheme.FULLSCREEN, label = "player-glass-setting")
-    val glassBlur by fullScreen.animateFloat(transitionSpec = { tween(220) }, label = "blur") { if (it) 0f else 8f }
+    val glassBlur by fullScreen.animateFloat(transitionSpec = { AuraMotion.scaledTween(220) }, label = "blur") { if (it) 0f else 8f }
     val materialSetting = updateTransition(state.theme == PlayerTheme.MATERIAL, label = "player-material-setting")
-    val materialBlur by materialSetting.animateFloat(transitionSpec = { tween(220) }, label = "blur") { if (it) 0f else 8f }
+    val materialBlur by materialSetting.animateFloat(transitionSpec = { AuraMotion.scaledTween(220) }, label = "blur") { if (it) 0f else 8f }
     var pendingLyricTheme by remember { mutableStateOf<LyricTheme?>(null) }
     var pendingSpatialNotice by remember { mutableStateOf(false) }
     var pendingSpatialCoverNotice by remember { mutableStateOf(false) }
@@ -73,8 +73,8 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                 ) { index ->
                     store.update { it.withColorTheme(PlayerColorTheme.entries[index]) }
                 }
-                materialSetting.AnimatedVisibility(visible = { it }, enter = fadeIn(tween(220)) + expandVertically(tween(220)),
-                    exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+                materialSetting.AnimatedVisibility(visible = { it }, enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)),
+                    exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220))) {
                     Box(Modifier.blur(materialBlur.dp)) {
                         Column {
                             GlassDropdownPreference(
@@ -101,14 +101,14 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                         }
                     }
                 }
-                fullScreen.AnimatedVisibility(visible = { it }, enter = fadeIn(tween(220)) + expandVertically(tween(220)),
-                    exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+                fullScreen.AnimatedVisibility(visible = { it }, enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)),
+                    exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220))) {
                     Box(Modifier.blur(glassBlur.dp)) {
                         SwitchPreference(tr("player_glass_effect", "玻璃效果"), checked = state.fullscreenGlass) { value -> store.update { it.copy(fullscreenGlass = value) } }
                     }
                 }
-                transition.AnimatedVisibility(visible = { it }, enter = fadeIn(tween(220)) + expandVertically(tween(220)),
-                    exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+                transition.AnimatedVisibility(visible = { it }, enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)),
+                    exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220))) {
                     Box(Modifier.blur(blur.dp)) {
                         SliderPreference(tr("player_blur_amount", "模糊程度"), state.blur.toFloat(), -64f..96f,
                             state.blur.toString(), steps = 159, defaultValue = 0f) { value -> store.update { it.copy(blur = value.roundToInt()) } }
@@ -267,13 +267,21 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                     checked = state.lyricSizeInMoreSheet,
                 ) { value -> store.update { it.copy(lyricSizeInMoreSheet = value) } }
                 SwitchPreference(
-                    title = tr("player_sing_translation_in_more", "将翻译与伴奏分离收纳进「更多」"),
+                    title = tr("player_sing_translation_in_more", "将翻译收纳进「更多」"),
                     summary = tr(
                         "player_sing_translation_in_more_summary",
-                        "隐藏播放页的翻译按钮和 Aura Sing 麦克风按钮，改在「更多」面板中操作；歌词大小也会一并进入「更多」",
+                        "隐藏播放页的翻译按钮，改在「更多」面板中操作；歌词大小也会一并进入「更多」",
                     ),
                     checked = state.singAndTranslationInMoreSheet,
                 ) { value -> store.update { it.copy(singAndTranslationInMoreSheet = value) } }
+                SwitchPreference(
+                    title = tr("player_vocal_sep_in_more", "将人声与伴奏分离收纳进「更多」"),
+                    summary = tr(
+                        "player_vocal_sep_in_more_summary",
+                        "隐藏播放页右侧的人声与伴奏分离胶囊，改在「更多」面板中调节分离方向与强度",
+                    ),
+                    checked = state.vocalSepInMoreSheet,
+                ) { value -> store.update { it.copy(vocalSepInMoreSheet = value) } }
             }
         }
         item {
@@ -356,8 +364,8 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                     summary = tr("player_lyric_double_tap_seek_summary", "开启后需连续双击歌词才跳转播放；关闭时单击歌词直接跳转"),
                     checked = state.lyricDoubleTapSeek,
                 ) { value -> store.update { it.copy(lyricDoubleTapSeek = value) } }
-                immersion.AnimatedVisibility(visible = { it }, enter = fadeIn(tween(220)) + expandVertically(tween(220)),
-                    exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+                immersion.AnimatedVisibility(visible = { it }, enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)),
+                    exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220))) {
                     Box(Modifier.blur(immersionBlur.dp)) {
                         Column {
                             SliderPreference(tr("player_immersive_delay", "沉浸等待时间"), state.immersiveSeconds.toFloat(), 0f..30f,

@@ -2,6 +2,7 @@ package btm.m.auraplayer.auramix
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
@@ -200,6 +201,19 @@ class BeatDetector(private val sampleRate: Int, private val channels: Int) {
     private val windowFrames = (sampleRate / 50).coerceAtLeast(1) // 20 ms
     private val energies = DoubleArray(MAX_WINDOWS)
     private val onsets = DoubleArray(MAX_WINDOWS)
+    // V3.9.63: 三频段谱通量备用包络。纯能量起音在响度被压得很平/贝斯持续铺底的流行曲上
+    // 经常相关度不足（真机日志常见 bpm=0），高/中频瞬态仍保留清晰的节拍网格。
+    private val flux = DoubleArray(MAX_WINDOWS)
+    private val bandLow = DoubleArray(MAX_WINDOWS)
+    private val bandMid = DoubleArray(MAX_WINDOWS)
+    private val bandHigh = DoubleArray(MAX_WINDOWS)
+    private val alphaLow = 1.0 - exp(-2.0 * Math.PI * 180.0 / sampleRate.coerceAtLeast(1))
+    private val alphaMid = 1.0 - exp(-2.0 * Math.PI * 2_000.0 / sampleRate.coerceAtLeast(1))
+    private var lpLow = 0.0
+    private var lpMid = 0.0
+    private var lowAcc = 0.0
+    private var midAcc = 0.0
+    private var highAcc = 0.0
     private var windowSamples = 0
     private var energySum = 0.0
     private var count = 0
@@ -208,23 +222,85 @@ class BeatDetector(private val sampleRate: Int, private val channels: Int) {
         val ch = channels.coerceAtLeast(1)
         var index = 0
         for (frame in 0 until frames) {
+            var sum = 0.0
             var sq = 0.0
             for (c in 0 until ch) {
                 val v = samples[index++].toDouble()
+                sum += v
                 sq += v * v
             }
             energySum += sq / ch
+            val mono = sum / ch
+            lpLow += alphaLow * (mono - lpLow)
+            lpMid += alphaMid * (mono - lpMid)
+            val low = lpLow
+            val mid = lpMid - lpLow
+            val high = mono - lpMid
+            lowAcc += low * low
+            midAcc += mid * mid
+            highAcc += high * high
             windowSamples++
             if (windowSamples >= windowFrames) {
-                if (count < energies.size) energies[count++] = sqrt(energySum / windowSamples)
+                if (count < energies.size) {
+                    val inv = 1.0 / windowSamples
+                    energies[count] = sqrt(energySum * inv)
+                    bandLow[count] = lowAcc * inv
+                    bandMid[count] = midAcc * inv
+                    bandHigh[count] = highAcc * inv
+                    count++
+                }
                 windowSamples = 0
                 energySum = 0.0
+                lowAcc = 0.0
+                midAcc = 0.0
+                highAcc = 0.0
             }
         }
     }
 
     fun reset() {
         windowSamples = 0; energySum = 0.0; count = 0
+        lowAcc = 0.0; midAcc = 0.0; highAcc = 0.0
+        lpLow = 0.0; lpMid = 0.0
+    }
+
+    private data class Peak(val lag: Int, val corr: Double, val frac: Double)
+
+    private fun findPeak(env: DoubleArray, n: Int): Peak {
+        var total = 0.0
+        for (i in 0 until n) total += env[i] * env[i]
+        if (total <= 1e-12) return Peak(0, 0.0, 0.0)
+        fun corrAt(lag: Int): Double {
+            if (lag <= 0 || lag >= n) return 0.0
+            var dot = 0.0
+            var left = 0.0
+            var right = 0.0
+            for (i in 0 until n - lag) {
+                dot += env[i] * env[i + lag]
+                left += env[i] * env[i]
+                right += env[i + lag] * env[i + lag]
+            }
+            val denom = sqrt(left * right)
+            if (denom <= 1e-12) return 0.0
+            return (dot / denom).coerceIn(0.0, 1.0)
+        }
+        var bestLag = 0
+        var bestCorr = 0.0
+        for (lag in MIN_LAG..MAX_LAG) {
+            if (lag >= n) break
+            val corr = corrAt(lag)
+            if (corr > bestCorr + 1e-9) {
+                bestCorr = corr
+                bestLag = lag
+            }
+        }
+        if (bestLag < MIN_LAG) return Peak(0, 0.0, 0.0)
+        var frac = 0.0
+        val cPrev = corrAt(bestLag - 1)
+        val cNext = corrAt(bestLag + 1)
+        val curve = cPrev - 2.0 * bestCorr + cNext
+        if (curve < -1e-9) frac = (0.5 * (cPrev - cNext) / curve).coerceIn(-0.5, 0.5)
+        return Peak(bestLag, bestCorr, frac)
     }
 
     fun finish(windowStartMs: Long): BeatInfo {
@@ -238,46 +314,30 @@ class BeatDetector(private val sampleRate: Int, private val channels: Int) {
         }
         val mean = sumOnset / n.coerceAtLeast(1)
         for (i in 0 until n) onsets[i] = (onsets[i] - mean).coerceAtLeast(0.0)
-        var totalEnergy = 0.0
-        for (i in 0 until n) totalEnergy += onsets[i] * onsets[i]
-        if (totalEnergy <= 1e-12) return BeatInfo(0.0, 0.0, -1L, -1L)
-
-        fun corrAt(lag: Int): Double {
-            if (lag <= 0 || lag >= n) return 0.0
-            var dot = 0.0
-            var left = 0.0
-            var right = 0.0
-            for (i in 0 until n - lag) {
-                dot += onsets[i] * onsets[i + lag]
-                left += onsets[i] * onsets[i]
-                right += onsets[i + lag] * onsets[i + lag]
+        var energyPeak = findPeak(onsets, n)
+        var useFlux = false
+        if (energyPeak.corr < 0.20) {
+            var fluxSum = 0.0
+            for (i in 0 until n) {
+                val o = max(0.0, ln((bandLow[i + 1] + 1e-6) / (bandLow[i] + 1e-6))) +
+                    max(0.0, ln((bandMid[i + 1] + 1e-6) / (bandMid[i] + 1e-6))) +
+                    max(0.0, ln((bandHigh[i + 1] + 1e-6) / (bandHigh[i] + 1e-6)))
+                flux[i] = o
+                fluxSum += o
             }
-            val denom = sqrt(left * right)
-            if (denom <= 1e-12) return 0.0
-            return (dot / denom).coerceIn(0.0, 1.0)
-        }
-        // 20 ms hop -> 60..180 BPM corresponds to lags 17..50.
-        var bestLag = 0
-        var bestCorr = 0.0
-        for (lag in MIN_LAG..MAX_LAG) {
-            if (lag >= n) break
-            val corr = corrAt(lag)
-            if (corr > bestCorr + 1e-9) {
-                bestCorr = corr
-                bestLag = lag
+            val fluxMean = fluxSum / n.coerceAtLeast(1)
+            for (i in 0 until n) flux[i] = (flux[i] - fluxMean).coerceAtLeast(0.0)
+            val fluxPeak = findPeak(flux, n)
+            if (fluxPeak.corr > energyPeak.corr + 0.02) {
+                energyPeak = fluxPeak
+                useFlux = true
             }
         }
+        val bestLag = energyPeak.lag
+        val bestCorr = energyPeak.corr
+        val frac = energyPeak.frac
         if (bestLag < MIN_LAG || bestCorr < 0.20) return BeatInfo(0.0, 0.0, -1L, -1L)
-        // Parabolic interpolation of the autocorrelation peak gives sub-hop tempo precision;
-        // rounding to the 20 ms lag grid would make two different tempos look identical and
-        // drift apart across a long beat-mixed overlap.
-        var frac = 0.0
-        val cPrev = corrAt(bestLag - 1)
-        val cNext = corrAt(bestLag + 1)
-        val curve = cPrev - 2.0 * bestCorr + cNext
-        if (curve < -1e-9) {
-            frac = (0.5 * (cPrev - cNext) / curve).coerceIn(-0.5, 0.5)
-        }
+        val env = if (useFlux) flux else onsets
 
         // Pick the phase on the beat grid that accumulates the strongest positive onsets.
         var bestPhase = 0
@@ -286,7 +346,7 @@ class BeatDetector(private val sampleRate: Int, private val channels: Int) {
             var score = 0.0
             var i = phase
             while (i < n) {
-                score += onsets[i]
+                score += env[i]
                 i += bestLag
             }
             if (score > bestScore) {

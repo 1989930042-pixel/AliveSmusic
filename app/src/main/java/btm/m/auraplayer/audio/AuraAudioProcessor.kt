@@ -6,7 +6,10 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import btm.m.auraplayer.auramix.AuraMixDiag
 import btm.m.auraplayer.auramix.AuraMixGainController
+import btm.m.auraplayer.auramix.EqFusionCurves
+import btm.m.auraplayer.auramix.HandoffSpeedPolicy
 import btm.m.auraplayer.auramix.LoudnessMeter
+import btm.m.auraplayer.auramix.MixDynamics
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -19,6 +22,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /** Kept active even in bypass, so presets can change without re-preparing a track. */
@@ -77,6 +81,14 @@ class AuraAudioProcessor(
     private var lastOfflineGainDb = Double.NaN
     private var lastFixedGainDb = Double.NaN
     private var fixedTrimReleasing = false
+    /** 新曲目首帧直接切到该曲的响度增益，避免沿用上一首旧值再滑 250/800ms 造成开头突然变小。 */
+    private var snapNextGainChange = false
+    /** 过渡期间每 500ms 汇总一次输出 RMS / normGain / limiter / energyComp，便于真机日志核对电平台阶。 */
+    private var mixMetricSq = 0.0
+    private var mixMetricFrames = 0
+    private var lastEnergyComp = 1.0
+    private var mixDynamics: MixDynamics? = null
+    private var lastMixMakeup = 1.0
     private var loudnessMeter: LoudnessMeter? = null
     private var meterSampleRate = 0
     private var meterChannels = 0
@@ -128,6 +140,13 @@ class AuraAudioProcessor(
     private var activeHandoffGate: AuraMixGainController.HandoffGateCommand? = null
     private var lastHandoffGateSeq = -1L
     private var handoffGateActive = false
+    // V3.9.77 helper 侧门控渐入：与主路 gate（cos）互补的 sin 曲线，跑在 helper 自己的音频线程
+    // 和媒体时间上。主线程卡顿只会晚一点发起代理换主，不再造成「主路已淡出、helper 还没进场」。
+    private var activeHandoffFadeIn: AuraMixGainController.HandoffFadeInCommand? = null
+    private var lastHandoffFadeInSeq = -1L
+    private var handoffFadeInActive = false
+    private var handoffFadeInLogBegin = false
+    private var handoffFadeInLogEnd = false
     // v88 smart-source replan bridge: while active, the old overlap envelope is released from
     // the exact point it had reached (old head fades out, A returns to full) instead of snapping.
     private var lastBridgeSeq = -1L
@@ -199,6 +218,13 @@ class AuraAudioProcessor(
         )
         resetHeadMixLogFlags()
         resetVocalBridgeLogs()
+        // 同一首歌内的 flush（换主/切源后重选音轨、seek 等）不应把实时增益打回 1.0 再重新爬坡——
+        // 那正是切歌后“音量先掉一下再回来”的来源。同曲 flush 保留当前 normGain 作起点，
+        // 目标值交给 queueInput 的常规逻辑平滑接管；跨曲 flush 仍按新曲从 1.0 重新起步。
+        val flushGen = runCatching { trackGeneration() }.getOrDefault(-1L)
+        val sameTrackFlush = lastTrackGen >= 0L && flushGen == lastTrackGen
+        val carriedNormGain = if (sameTrackFlush) normGain else 1.0
+        val carriedNormTarget = if (sameTrackFlush) normTarget else 1.0
         fadeOutLogChecked = false
         applied = null; engine = null; previous = null; remaining = 0
         val chCount = inputAudioFormat.channelCount.coerceAtLeast(0)
@@ -262,8 +288,8 @@ class AuraAudioProcessor(
         fadeInActive = false
         fadeInPos = 0
         fadeGain = 1.0
-        normGain = 1.0
-        normTarget = 1.0
+        normGain = carriedNormGain
+        normTarget = carriedNormTarget
         lastOfflineGainDb = Double.NaN
         lastFixedGainDb = Double.NaN
         fixedTrimReleasing = false
@@ -288,24 +314,90 @@ class AuraAudioProcessor(
             lastCancelRevision = ctrl.cancelRevision
             bridgeActive = false
             bridgeRemainingFrames = 0
-            if (ctrl.loudnessEnabled) {
-                val db = ctrl.offlineGainDb
-                lastOfflineGainDb = db
-                if (db.isFinite()) {
-                    normGain = 10.0.pow(db / 20.0)
-                    normTarget = normGain
-                }
-            } else {
-                // v98: bridge helper with a fixed trim (global loudness off) starts already at
-                // its target gain so the rendered bridge tail and the helper output match exactly.
-                val fixed = ctrl.fixedGainDb
-                if (fixed.isFinite()) {
-                    normGain = 10.0.pow(fixed / 20.0)
-                    normTarget = normGain
+            if (!sameTrackFlush) {
+                if (ctrl.loudnessEnabled) {
+                    val db = ctrl.offlineGainDb
+                    lastOfflineGainDb = db
+                    if (db.isFinite()) {
+                        normGain = 10.0.pow(db / 20.0)
+                        normTarget = normGain
+                    }
+                } else {
+                    // v98: bridge helper with a fixed trim (global loudness off) starts already at
+                    // its target gain so the rendered bridge tail and the helper output match exactly.
+                    val fixed = ctrl.fixedGainDb
+                    if (fixed.isFinite()) {
+                        normGain = 10.0.pow(fixed / 20.0)
+                        normTarget = normGain
+                    }
                 }
             }
             ctrl.audioEnvelopeActive = fadeInActive
         }
+    }
+
+    /** 旁路直通分支的轻量输入 RMS 扫描：只在实时尾奏兜底开启时调用，不改变任何 PCM。 */
+    private fun measurePcmInputRmsDb(src: ByteBuffer, encoding: Int, channels: Int): Float {
+        if (!src.hasRemaining() || channels <= 0) return Float.NaN
+        var sumSq = 0.0
+        var count = 0
+        try {
+            when (encoding) {
+                C.ENCODING_PCM_8BIT -> while (src.hasRemaining()) {
+                    val v = ((src.get().toInt() and 255) - 128).toDouble() / 128.0
+                    sumSq += v * v; count++
+                }
+                C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> {
+                    val sampleBytes = 2 * channels
+                    while (src.remaining() >= sampleBytes) {
+                        for (ch in 0 until channels) {
+                            val v = src.short.toDouble() / 32768.0
+                            sumSq += v * v; count++
+                        }
+                    }
+                }
+                C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> {
+                    val sampleBytes = 3 * channels
+                    val bigEndian = encoding == C.ENCODING_PCM_24BIT_BIG_ENDIAN
+                    while (src.remaining() >= sampleBytes) {
+                        for (ch in 0 until channels) {
+                            val first = src.get().toInt()
+                            val second = src.get().toInt()
+                            val third = src.get().toInt()
+                            val value = if (bigEndian) {
+                                (third and 255) or ((second and 255) shl 8) or (first shl 16)
+                            } else {
+                                (first and 255) or ((second and 255) shl 8) or (third shl 16)
+                            }
+                            val v = value.toDouble() / 8388608.0
+                            sumSq += v * v; count++
+                        }
+                    }
+                }
+                C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> {
+                    val sampleBytes = 4 * channels
+                    while (src.remaining() >= sampleBytes) {
+                        for (ch in 0 until channels) {
+                            val v = src.int.toDouble() / 2147483648.0
+                            sumSq += v * v; count++
+                        }
+                    }
+                }
+                else -> {
+                    val sampleBytes = 4 * channels
+                    while (src.remaining() >= sampleBytes) {
+                        for (ch in 0 until channels) {
+                            val v = src.float.toDouble().let { if (it.isFinite()) it.coerceIn(-4.0, 4.0) else 0.0 }
+                            sumSq += v * v; count++
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            return Float.NaN
+        }
+        if (count <= 0) return Float.NaN
+        return (10.0 * log10(sumSq / count + 1e-12)).toFloat()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -438,8 +530,22 @@ class AuraAudioProcessor(
                 if (gainValueChanged(offline, lastOfflineGainDb)) {
                     lastOfflineGainDb = offline
                     if (offline.isFinite()) {
-                        normTarget = 10.0.pow(offline / 20.0)
+                        val target = 10.0.pow(offline / 20.0)
+                        if (snapNextGainChange) {
+                            // 跨曲/切源后的第一帧直接对准新曲目标增益；点击保护由 20~30ms 的 fadeIn
+                            // 负责，不再让上一首的响度差（常见 4~7dB）拖慢到几百毫秒。
+                            snapNextGainChange = false
+                            fixedTrimReleasing = false
+                            normGain = target
+                            normTarget = target
+                            AuraMixDiag.log(
+                                "norm gain snapped for new stream: offlineDb=$offline gain=${(target * 100).roundToInt() / 100.0}",
+                            )
+                        } else {
+                            normTarget = target
+                        }
                     } else {
+                        // 新曲切到实时响度时保持当前 normGain 连续，随后由实时表接管。
                         // v88: offline gain vanished (e.g. track replaced by a streaming source).
                         // Hand over to the live loudness meter from the current norm gain instead
                         // of jumping to 1.0 and re-earning the whole level on the ears.
@@ -466,19 +572,33 @@ class AuraAudioProcessor(
             if (hg != null && hg.seq != lastHandoffGateSeq) {
                 lastHandoffGateSeq = hg.seq
                 activeHandoffGate = hg
-                AuraMixDiag.log("handoff gate armed ${hg.startUs / 1000}..${hg.endUs / 1000} ms")
+                AuraMixDiag.log("handoff gate armed ${hg.startUs / 1000}..${hg.endUs / 1000} ms curve=${if (hg.equalPower) "equal-power" else "linear"}")
             }
             if (ctrl.handoffGate == null && !ctrl.handoffActive && !ctrl.handoffStayMuted) {
                 activeHandoffGate = null
             }
+            val hfi = ctrl.handoffFadeIn
+            if (hfi != null && hfi.seq != lastHandoffFadeInSeq) {
+                lastHandoffFadeInSeq = hfi.seq
+                activeHandoffFadeIn = hfi
+                handoffFadeInLogBegin = false
+                handoffFadeInLogEnd = false
+                AuraMixDiag.log(
+                    "handoff fade-in armed ${hfi.startUs / 1000}..${hfi.endUs / 1000} ms " +
+                        "curve=${if (hfi.equalPower) "equal-power" else "linear"} (helper media time)",
+                )
+            }
+            if (hfi == null && activeHandoffFadeIn != null) activeHandoffFadeIn = null
         }
         handoffGateActive = ctrl?.let { it.handoffActive || it.handoffStayMuted } == true
+        handoffFadeInActive = activeHandoffFadeIn != null
         val offlineFinite = lastOfflineGainDb.isFinite()
         val feedMeter = loudnessOn && !offlineFinite
         val envWasActive = activeFadeOut != null || activeHeadMix != null || headMixActive || fadeInActive || recoverRemaining > 0 ||
             activeVocalBridge != null || vocalBridgeActive ||
-            bridgeActive || abs(fadeGain - 1.0) > 1e-4 || handoffGateActive
+            bridgeActive || abs(fadeGain - 1.0) > 1e-4 || handoffGateActive || handoffFadeInActive
         val mixMustProcess = envWasActive || loudnessOn || abs(normGain - 1.0) > 1e-4 || abs(normTarget - normGain) > 1e-4
+        if (!mixMustProcess) ctrl?.outputEnvelope = 1f
 
         val bytes = inputBuffer.remaining()
         val encoding = inputAudioFormat.encoding
@@ -530,11 +650,25 @@ class AuraAudioProcessor(
             }
         }
         val protectBypass = dspBypass && (antiClipping() || mixMustProcess)
+        var frameEnvelope = 1.0
         if (dspBypass && !protectBypass) {
             // Preserve every PCM byte, including -32768. No float conversion, gain or limiter.
             tpGain = 1.0
             tpPrev1.fill(0.0); tpPrev2.fill(0.0)
             ctrl?.audioEnvelopeActive = false
+            if (ctrl != null) {
+                val measureLevel = ctrl.realtimeInputEnergyEnabled || ctrl.liveOutputRmsEnabled
+                val levelDb = if (measureLevel) {
+                    measurePcmInputRmsDb(inputBuffer.duplicate().order(order), encoding, chCount)
+                } else {
+                    Float.NaN
+                }
+                ctrl.liveInputRmsDb = if (ctrl.realtimeInputEnergyEnabled) levelDb else Float.NaN
+                if (ctrl.liveOutputRmsEnabled && levelDb.isFinite()) {
+                    // Bypass outputs the input unchanged; keep the pre-window A reference fresh.
+                    ctrl.liveOutputRmsDb = levelDb
+                }
+            }
             buffer.put(inputBuffer)
         } else {
             inputBuffer.order(order)
@@ -545,6 +679,8 @@ class AuraAudioProcessor(
             var renderedSnapshot = -1
             var bridgeRenderedSnapshot = -1
             while (inputBuffer.hasRemaining()) {
+                var gateThisFrame = 1.0
+                var handoffFadeInThisFrame = 1.0
                 for (ch in 0 until chCount) input[ch] = when (encoding) {
                     C.ENCODING_PCM_8BIT -> ((inputBuffer.get().toInt() and 255) - 128).toDouble() / 128
                     C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> inputBuffer.short.toDouble() / 32768
@@ -676,6 +812,7 @@ class AuraAudioProcessor(
                                     if (hm != null && hm.startUs == live.startUs && hm.endUs == live.endUs) {
                                         if (!headMixActive) {
                                             headMixActive = true
+                                            if (mixDynamics == null) mixDynamics = MixDynamics(sampleRate) else mixDynamics?.reset()
                                             // v84: start at the detected musical onset (skip leading silence) so
                                             // the overlap begins exactly on the next track's first audible note.
                                             headMixPos = hm.startFrameOffset +
@@ -710,13 +847,11 @@ class AuraAudioProcessor(
                                         if (hm.eqFusion) {
                                             eqFusion = true
                                             val style = hm.styleDistance.coerceIn(0.0, 1.0)
-                                            // v94/v95 QQ "进阶交融" build-and-drop, tuned for the
-                                            // adaptive 5–9 s window: first part keeps A musical while
-                                            // B's air/percussion (high band only, no bass/vocal) fades
-                                            // in like a fill; the final third hands low/mid over so B
-                                            // is already ~90% full when the hand-off gate starts
-                                            // (end-760 ms, p>=0.85 for >=5 s) and 100% at p=1.
-                                            // A small loudness "breath" avoids two stacked mixes.
+                                            // v106: equal-power complementary band crossfades.
+                                            // high band enters first (air), then mid, then low;
+                                            // every band uses A=cos(s·π/2), B=sin(s·π/2) on the same
+                                            // progress so band power sums to 1 with no 0.60–0.90 dead zone.
+                                            // All bands finish by p=0.86 (before the gate at p>=0.848).
                                             val bufB = hm.buffer
                                             val frameB = headMixPos.toInt()
                                             val bAbs = if (bufB.channels == chCount && frameB >= 0 && frameB < bufB.frames) {
@@ -731,23 +866,17 @@ class AuraAudioProcessor(
                                             val transient = ((bEnvFast - bEnvSlow) / (bEnvSlow + 0.03)).coerceIn(0.0, 1.3)
                                             val glueGate = smooth01((p - 0.16) / 0.14) *
                                                 (1.0 - smooth01((p - 0.86) / 0.10))
-                                            val glueDepth = (0.08 + 0.08 * style) * glueGate *
+                                            val glueDepth = (0.04 + 0.045 * style) * glueGate *
                                                 (0.35 + 0.65 * (bEnvSlow / (bEnvSlow + 0.04)))
                                             val glue = 1.0 - glueDepth * (transient / 1.15).coerceIn(0.0, 1.0)
 
-                                            val bHighMix = smooth01((p - 0.14) / (0.56 - 0.05 * style))
-                                            val bMidMix = smooth01((p - (0.60 + 0.04 * style)) / (0.36 - 0.04 * style))
-                                            val bLowMix = smooth01((p - (0.66 + 0.02 * style)) / 0.26)
-                                            val aLowThin = 1.0 - 0.22 * smooth01((p - 0.10) / 0.34)
-                                            val aLowMix = aLowThin * (1.0 - smooth01((p - (0.60 + 0.02 * style)) / (0.34 - 0.04 * style)))
-                                            val aHighMix = 1.0 - smooth01((p - (0.36 - 0.04 * style)) / (0.48 - 0.06 * style))
-                                            val aMidMix = 1.0 - smooth01((p - (0.56 - 0.04 * style)) / 0.40)
-                                            var aLow = aLowMix.coerceIn(0.0, 1.0)
-                                            var aMid = aMidMix.coerceIn(0.0, 1.0)
-                                            var aHigh = aHighMix.coerceIn(0.0, 1.0)
-                                            var bLow = sin(bLowMix.coerceIn(0.0, 1.0) * PI * 0.5)
-                                            var bMid = sin(bMidMix.coerceIn(0.0, 1.0) * PI * 0.5)
-                                            var bHigh = sin(bHighMix.coerceIn(0.0, 1.0) * PI * 0.5)
+                                            val band = EqFusionCurves.gains(p)
+                                            var aLow = band.aLow
+                                            var aMid = band.aMid
+                                            var aHigh = band.aHigh
+                                            var bLow = band.bLow
+                                            var bMid = band.bMid
+                                            var bHigh = band.bHigh
 
                                             if (hm.beatMash && hm.beatMs >= 250.0 && hm.nextBeatMs >= 250.0) {
                                                 val beatAUs = (hm.beatMs * 1000.0).toLong().coerceAtLeast(1L)
@@ -760,12 +889,12 @@ class AuraAudioProcessor(
                                                 // exactly unity on the downbeat that follows the window.
                                                 val beatGate = smooth01((p - 0.14) / 0.12) *
                                                     (1.0 - smooth01((p - 0.80) / 0.16))
-                                                val pumpHigh = 1.0 - 0.12 * shapeB * beatGate
-                                                val pumpBody = 1.0 - 0.05 * shapeB * beatGate
+                                                val pumpHigh = 1.0 - 0.06 * shapeB * beatGate
+                                                val pumpBody = 1.0 - 0.03 * shapeB * beatGate
                                                 bHigh *= pumpHigh
                                                 bMid *= pumpBody
                                                 bLow *= pumpBody
-                                                val duckA = 1.0 - 0.12 * shapeA *
+                                                val duckA = 1.0 - 0.06 * shapeA *
                                                     smooth01((p - 0.10) / 0.12) *
                                                     (1.0 - smooth01((p - 0.55) / 0.15))
                                                 aLow *= duckA
@@ -778,7 +907,36 @@ class AuraAudioProcessor(
                                             gBLow = bLow
                                             gBMid = bMid
                                             gBHigh = bHigh
-                                            fusionBreath = 1.0 - 0.08 * sin(PI * smooth01((p - 0.44) / 0.44))
+                                            // 响度守恒补偿：按等功率假设把 A/B 三频段增益的能量归一到 ~1，
+                                            // 抵消低/中频延后交接、粘合衰减与节拍抽吸造成的切歌瞬间音量下陷。
+                                            // 响度守恒补偿：同时计入 A 的 normGain 与 B 的 bGain，并以等功率
+                                            // 过渡的端点（A 端 = normGain²，B 端 = bGain²）作为参考，
+                                            // 保证窗口起止两端 energyComp 都自然回到 1.0，不产生电平台阶。
+                                            val aLevelSq = normGain * normGain
+                                            val bLevelSq = hm.bGain * hm.bGain
+                                            val gASq = gALow * gALow + gAMid * gAMid + gAHigh * gAHigh
+                                            val gBSq = gBLow * gBLow + gBMid * gBMid + gBHigh * gBHigh
+                                            val actualEnergy = (aLevelSq * gASq + bLevelSq * gBSq) / 3.0
+                                            val bMix = sin(p * PI * 0.5)
+                                            val expectedEnergy = aLevelSq + (bLevelSq - aLevelSq) * (bMix * bMix)
+                                            val energyCompRaw = if (actualEnergy > 1e-6 && expectedEnergy > 0.0) {
+                                                sqrt(expectedEnergy / actualEnergy).coerceIn(0.78, 1.30)
+                                            } else 1.0
+                                            // V3.9.78: 频段交接在 p≈0.86 完成后，主路输出的已经是纯 B 副本，
+                                            // 此时响度守恒补偿只是主/helper 两份同曲副本之间的电平差：V3.9.77 日志
+                                            // 里 gate 起点 energyComp 仍 1.09~1.13（+0.8~1.1 dB），换主后 helper 是
+                                            // 原始 bGain 电平 → gate 末尾掉一下。像 MixDynamics 一样在 gate 前把
+                                            // 补偿收到 1.0，让 gate 区间主/helper 严格同电平。
+                                            val gateProgress = if (hm.endUs > hm.startUs) {
+                                                (1.0 - HandoffSpeedPolicy.RAMP_START_LEAD_MS * 1_000.0 /
+                                                    (hm.endUs - hm.startUs).toDouble()).coerceIn(0.70, 0.96)
+                                            } else 0.90
+                                            val compSettle = smooth01((p - (gateProgress - 0.06)) / 0.045)
+                                            val energyComp = 1.0 + (energyCompRaw - 1.0) * (1.0 - compSettle)
+                                            lastEnergyComp = energyComp
+                                            gALow *= energyComp; gAMid *= energyComp; gAHigh *= energyComp
+                                            gBLow *= energyComp; gBMid *= energyComp; gBHigh *= energyComp
+                                            fusionBreath = 1.0 - 0.015 * sin(PI * smooth01((p - 0.44) / 0.44))
                                         } else {
                                             headGain = sin(p * PI * 0.5) * hm.bGain
                                         }
@@ -877,8 +1035,12 @@ class AuraAudioProcessor(
                     val cLow = lpLowCoeff
                     val cMid = lpMidCoeff
                     val bg = hmEq?.bGain ?: 1.0
+                    var aFrameSq = 0.0
+                    var bFrameSq = 0.0
+                    var mixedFrameSq = 0.0
                     for (ch in 0 until chCount) {
                         val x = output[ch] * normGain
+                        aFrameSq += x * x
                         val la = filtALow[ch] + cLow * (x - filtALow[ch])
                         filtALow[ch] = la
                         val ma = filtAMid[ch] + cMid * (x - filtAMid[ch])
@@ -888,6 +1050,7 @@ class AuraAudioProcessor(
                         var mixed = la * gALow + aMid * gAMid + aHigh * gAHigh
                         if (useHeadEq) {
                             val y = if (dspHeadEq) headOut[ch] else bufEq!!.rawSample(frameEq, ch)
+                            bFrameSq += y * y * bg * bg
                             val lb = filtBLow[ch] + cLow * (y - filtBLow[ch])
                             filtBLow[ch] = lb
                             val mb = filtBMid[ch] + cMid * (y - filtBMid[ch])
@@ -897,6 +1060,28 @@ class AuraAudioProcessor(
                             mixed += (lb * gBLow + bMid * gBMid + bHigh * gBHigh) * bg
                         }
                         output[ch] = mixed * fusionBreath
+                        mixedFrameSq += output[ch] * output[ch]
+                    }
+                    if (chCount > 0) {
+                        val dyn = mixDynamics ?: MixDynamics(sampleRate).also { mixDynamics = it }
+                        val pDyn = if (hmEq != null && hmEq.endUs > hmEq.startUs) {
+                            ((frameTimeUs - hmEq.startUs).toDouble() / (hmEq.endUs - hmEq.startUs).toDouble())
+                                .coerceIn(0.0, 1.0)
+                        } else 0.0
+                        val gatePDyn = if (hmEq != null && hmEq.endUs > hmEq.startUs) {
+                            val windowUs = (hmEq.endUs - hmEq.startUs).toDouble()
+                            (1.0 - (HandoffSpeedPolicy.RAMP_START_LEAD_MS * 1_000.0) / windowUs)
+                                .coerceIn(0.70, 0.96)
+                        } else 0.90
+                        val make = dyn.next(
+                            aFrameSq / chCount, bFrameSq / chCount, mixedFrameSq / chCount,
+                            pDyn, gatePDyn, hmEq?.aRefSq ?: Double.NaN,
+                        )
+                        lastMixMakeup = make
+                        if (make != 1.0) {
+                            val g = make.toFloat()
+                            for (ch in 0 until chCount) output[ch] *= g
+                        }
                     }
                     if (useHeadEq) headMixPos += 1.0
                     headAdvanced = useHeadEq
@@ -1026,17 +1211,53 @@ class AuraAudioProcessor(
                                     tUs <= hg.startUs -> 1.0
                                     tUs >= hg.endUs -> 0.0
                                     else -> {
-                                        // v102: equal-power complement to the helper's sin ramp.
-                                        val progress = (tUs - hg.startUs).toDouble() /
-                                            (hg.endUs - hg.startUs).coerceAtLeast(1L).toDouble()
-                                        cos(progress.coerceIn(0.0, 1.0) * PI * 0.5)
+                                        // V3.9.75: 默认等功率（cos）：主/helper 是两份独立解码的同曲副本，
+                                        // 实测相差 ~41ms 互不相关，线性互补中点功率只剩 0.5（约 -3 dB），
+                                        // 听感就是换主瞬间“音量骤减再恢复”。等功率互补 cos²+sin² 恒为 1。
+                                        // 仅当两份副本逐样本对齐（|err| 极小）时才用线性互补，避免中点 +3 dB。
+                                        val progress = ((tUs - hg.startUs).toDouble() /
+                                            (hg.endUs - hg.startUs).coerceAtLeast(1L).toDouble())
+                                            .coerceIn(0.0, 1.0)
+                                        if (hg.equalPower) kotlin.math.cos(progress * Math.PI / 2.0)
+                                        else 1.0 - progress
                                     }
                                 }
                             }
                         }
                     }
+                    gateThisFrame = gateGain
                     if (gateGain != 1.0) {
                         for (ch in 0 until chCount) output[ch] *= gateGain
+                    }
+                }
+                // V3.9.77: helper 侧门控渐入（与主路 gate 互补的 sin），按 helper 自己的媒体时间推进，
+                // 不依赖主线程 tick / ExoPlayer.setVolume 的下发时机。
+                if (handoffFadeInActive) {
+                    val hf = activeHandoffFadeIn
+                    val tUs = chunkTimeUs + frameIndex * 1_000_000L / sampleRate.coerceAtLeast(1)
+                    val fadeInGain = if (hf == null) 1.0 else when {
+                        tUs <= hf.startUs -> 0.0
+                        tUs >= hf.endUs -> 1.0
+                        else -> {
+                            val progress = ((tUs - hf.startUs).toDouble() /
+                                (hf.endUs - hf.startUs).coerceAtLeast(1L).toDouble()).coerceIn(0.0, 1.0)
+                            if (hf.equalPower) kotlin.math.sin(progress * Math.PI / 2.0) else progress
+                        }
+                    }
+                    if (hf != null && !handoffFadeInLogBegin && tUs >= hf.startUs) {
+                        handoffFadeInLogBegin = true
+                        AuraMixDiag.log(
+                            "handoff fade-in begin t=${tUs / 1000}ms window=${hf.startUs / 1000}..${hf.endUs / 1000} ms " +
+                                "curve=${if (hf.equalPower) "equal-power" else "linear"}",
+                        )
+                    }
+                    if (hf != null && !handoffFadeInLogEnd && tUs >= hf.endUs) {
+                        handoffFadeInLogEnd = true
+                        AuraMixDiag.log("handoff fade-in end t=${tUs / 1000}ms → helper 满量")
+                    }
+                    handoffFadeInThisFrame = fadeInGain
+                    if (fadeInGain != 1.0) {
+                        for (ch in 0 until chCount) output[ch] *= fadeInGain
                     }
                 }
                 if (useFinalLimiter) {
@@ -1054,6 +1275,41 @@ class AuraAudioProcessor(
                     tpGain = required + pole * (tpGain - required)
                     for (ch in 0 until chCount) output[ch] = softLimitBypass(output[ch] * tpGain)
                 }
+                // 过渡期 500ms 电平台阶日志：只做读数和低频日志，不参与音频计算。
+                // V3.9.77: helper 侧（渐入门控）也只在窗口附近才开始记，避免整段静音刷日志。
+                val helperFadeInMetric = handoffFadeInActive && activeHandoffFadeIn?.let {
+                    chunkTimeUs + frameIndex * 1_000_000L / sampleRate.coerceAtLeast(1) >= it.startUs - 700_000L
+                } == true
+                val metricActive = activeFadeOut != null || activeHeadMix != null || handoffGateActive || fadeInActive ||
+                    helperFadeInMetric
+                if (metricActive) {
+                    var sq = 0.0
+                    for (ch in 0 until chCount) sq += output[ch] * output[ch]
+                    mixMetricSq += sq / chCount
+                    mixMetricFrames++
+                    if (mixMetricFrames >= sampleRate / 2) {
+                        val rmsDb = 10.0 * log10(mixMetricSq / mixMetricFrames + 1e-12)
+                        val tMs = (chunkTimeUs + frameIndex * 1_000_000L / sampleRate) / 1000L
+                        AuraMixDiag.log(
+                            "mix metric t=${tMs}ms rms=${(rmsDb * 10).roundToInt() / 10.0}dB " +
+                                "normGain=${(normGain * 100).roundToInt() / 100.0} " +
+                                "normTarget=${(normTarget * 100).roundToInt() / 100.0} " +
+                                "limiter=${(tpGain * 100).roundToInt() / 100.0} " +
+                                "energyComp=${(lastEnergyComp * 100).roundToInt() / 100.0} " +
+                                "dyn=${(lastMixMakeup * 100).roundToInt() / 100.0} " +
+                                "gate=${(gateThisFrame * 100).roundToInt() / 100.0} fade=${(fadeGain * 100).roundToInt() / 100.0}" +
+                                if (handoffFadeInActive) " hf=${(handoffFadeInThisFrame * 100).roundToInt() / 100.0}" else "",
+                        )
+                        mixMetricSq = 0.0
+                        mixMetricFrames = 0
+                    }
+                } else if (mixMetricFrames > 0) {
+                    mixMetricSq = 0.0
+                    mixMetricFrames = 0
+                    lastEnergyComp = 1.0
+                }
+                // 仅供静音看门狗判断“输出包络是否被门控/淡出卡在 0”，不参与音频计算。
+                frameEnvelope = gateThisFrame * handoffFadeInThisFrame * normGain * (if (bridgeActive) 1.0 else fadeGain)
                 frameIndex++
 
                 if (feedMeter && meterBlockDone) {
@@ -1098,6 +1354,7 @@ class AuraAudioProcessor(
                 }
             }
             if (ctrl != null) {
+                ctrl.outputEnvelope = frameEnvelope.toFloat().coerceIn(0f, 4f)
                 ctrl.audioEnvelopeActive = activeFadeOut != null || activeHeadMix != null || headMixActive ||
                     fadeInActive || recoverRemaining > 0 || handoffGateActive ||
                     activeVocalBridge != null || vocalBridgeActive ||
@@ -1110,6 +1367,11 @@ class AuraAudioProcessor(
                     val meanSq = blockSumSq / blockSamples
                     ctrl.liveOutputRmsDb =
                         (10.0 * log10(meanSq + 1e-12) + 20.0 * log10(max(1e-6, normGain))).toFloat()
+                    ctrl.liveInputRmsDb = if (ctrl.realtimeInputEnergyEnabled) {
+                        (10.0 * log10(meanSq + 1e-12)).toFloat()
+                    } else {
+                        Float.NaN
+                    }
                 }
             }
         }
@@ -1170,6 +1432,11 @@ class AuraAudioProcessor(
      * it must never keep attenuating the next one.
      */
     fun onStreamChanged() {
+        // 新流首帧：标记下一次响度增益变化直接跳变到新曲目标值，不让上一首的 normGain 余音拖慢新曲开头。
+        snapNextGainChange = true
+        mixMetricSq = 0.0
+        mixMetricFrames = 0
+        lastEnergyComp = 1.0
         // v86: when the renderer advances to the next stream during a hand-off, cut our output
         // immediately (the helper player is carrying the track) and let the planner fast-ramp it.
         mix?.notifyStreamChangedDuringHandoff()
@@ -1247,6 +1514,9 @@ class AuraAudioProcessor(
         lpLowCoeff = 0.0; lpMidCoeff = 0.0
         fadeInActive = false; recoverRemaining = 0; fadeGain = 1.0
         normGain = 1.0; normTarget = 1.0; loudnessMeter = null; meterBlocks = 0
+        snapNextGainChange = false; fixedTrimReleasing = false; lastOfflineGainDb = Double.NaN; lastFixedGainDb = Double.NaN
+        mixMetricSq = 0.0; mixMetricFrames = 0; lastEnergyComp = 1.0
+        mixDynamics = null; lastMixMakeup = 1.0
         mix?.audioEnvelopeActive = false
     }
 }

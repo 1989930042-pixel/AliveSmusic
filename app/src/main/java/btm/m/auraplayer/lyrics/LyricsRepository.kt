@@ -82,6 +82,21 @@ class LyricsRepository(
         invalidate(songKey)
     }
 
+    /** 单曲逐字歌词偏移（正数=歌词整体延后，负数=提前），毫秒；随歌曲持久化。 */
+    fun lyricOffsetMs(songKey: String?): Int {
+        if (songKey.isNullOrBlank()) return 0
+        return runCatching { matchPrefs.getInt("off:$songKey", 0) }.getOrDefault(0).coerceIn(-30_000, 30_000)
+    }
+
+    fun setLyricOffsetMs(songKey: String?, offsetMs: Int) {
+        if (songKey.isNullOrBlank()) return
+        val safe = offsetMs.coerceIn(-30_000, 30_000)
+        runCatching {
+            if (safe == 0) matchPrefs.edit().remove("off:$songKey").apply()
+            else matchPrefs.edit().putInt("off:$songKey", safe).apply()
+        }
+    }
+
     private fun LyricsMatchSource.toOnlineSource(): OnlineLyrics.Src? = when (this) {
         LyricsMatchSource.AUTO -> null
         LyricsMatchSource.QQ -> OnlineLyrics.Src.QQ
@@ -112,6 +127,11 @@ class LyricsRepository(
         }.onFailure { pendingInvalidations.remove(songKey, token) }
     }
 
+    /** 仅清内存里的已解析歌词（不删磁盘缓存），后台/内存紧张时由 CacheGovernor 调用。 */
+    fun trimMemoryCache() {
+        synchronized(cache) { cache.clear() }
+    }
+
     fun clear() {
         synchronized(cache) { cache.clear() }
         pendingClearTasks.incrementAndGet()
@@ -136,7 +156,7 @@ class LyricsRepository(
         val libraryLines = if (preferLibrary) {
             withContext(Dispatchers.IO) {
                 lyricLibraryProvider()?.lookup(song.title, song.artist, song.duration).orEmpty()
-            }
+            }.let(::sanitizeLyricLines)
         } else {
             emptyList()
         }
@@ -155,6 +175,7 @@ class LyricsRepository(
         var networkVersion: List<LyricLine>? = own.takeIf { lines -> lines.any { !it.translation.isNullOrBlank() } }
 
         suspend fun publish(cacheMemory: Boolean = false, persistCloud: Boolean = false) {
+            own = LyricParse.validateRomaCoverage(own)
             val primary = own
             val resolved = ResolvedLyrics(
                 primaryLines = primary,
@@ -385,17 +406,34 @@ class LyricsRepository(
     /** Parse a source's body only when it still belongs to this recording. */
     private fun parseChecked(song: Song, body: String?, translation: String? = null, roma: String? = null): List<LyricLine> {
         if (body.isNullOrBlank()) return emptyList()
-        if (!LyricText.titleTagMatches(body, song.title)) {
-            Xp.log("[MCLyric] rejected a lyric whose [ti] header is not \"${song.title}\"")
+        if (LyricParse.isGarbled(body)) {
+            Xp.log("[MCLyric] rejected garbled lyric for \"${song.title}\"")
             return emptyList()
         }
-        val lines = LyricParse.parse(body, translation, roma)
+        if (!LyricText.titleTagMatches(body, song.title)) {
+            Xp.log("[MCLyric] rejected a lyric whose [ti] header is not \"${song.title}\" (ti=\"${LyricText.titleTag(body).orEmpty()}\")")
+            return emptyList()
+        }
+        val lines = sanitizeLyricLines(LyricParse.parse(body, translation, roma))
         if (lines.isEmpty()) return emptyList()
         if (!fitsDuration(song, lines)) {
             Xp.log("[MCLyric] rejected a lyric timed past ${song.duration}ms for \"${song.title}\"")
             return emptyList()
         }
         return lines
+    }
+
+    /**
+     * 歌词脏数据闸门：乱码（U+FFFD 超标）、有效歌词不足 2 行、空歌词直接判废；
+     * 过滤作词/作曲/编曲等制作名单行，并对音译覆盖率 <30% 的结果整体丢弃音译。
+     */
+    private fun sanitizeLyricLines(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.isEmpty()) return emptyList()
+        if (LyricParse.hasGarbledContent(lines)) return emptyList()
+        val cleaned = LyricParse.stripCreditLines(lines)
+        val validated = LyricParse.validateRomaCoverage(cleaned)
+        if (validated.count { it.text.isNotBlank() } < 2) return emptyList()
+        return validated
     }
 
     private fun fitsDuration(song: Song, lines: List<LyricLine>): Boolean {
@@ -447,39 +485,47 @@ class LyricsRepository(
         }
     }
 
-    private fun readDiskLyrics(song: Song): List<LyricLine> = runCatching {
-        if (pendingClearTasks.get() > 0 || pendingInvalidations.containsKey(song.key)) return@runCatching emptyList()
+    private fun readDiskLyrics(song: Song): List<LyricLine> {
+        if (pendingClearTasks.get() > 0 || pendingInvalidations.containsKey(song.key)) return emptyList()
         val file = diskCacheFile(song.key)
-        if (!file.isFile) return@runCatching emptyList()
-        val obj = org.json.JSONObject(file.readText())
-        if (obj.optInt("schema", 0) != CACHE_SCHEMA) {
-            file.delete()
-            return@runCatching emptyList()
+        if (!file.isFile) return emptyList()
+        return try {
+            val obj = org.json.JSONObject(file.readText())
+            if (obj.optInt("schema", 0) != CACHE_SCHEMA) {
+                file.delete()
+                return emptyList()
+            }
+            val age = System.currentTimeMillis() - obj.optLong("savedAt", 0L)
+            if (age < 0L || age > 14L * 24 * 60 * 60 * 1000) {
+                file.delete()
+                return emptyList()
+            }
+            val arr = obj.getJSONArray("lines")
+            val decoded = List(arr.length()) { decodeLine(arr.getJSONObject(it)) }
+            val lines = sanitizeLyricLines(decoded)
+            if (lines.isEmpty() || !fitsDuration(song, lines)) {
+                // 乱码/截断/空歌词缓存自愈：直接删除坏缓存并回到联网重新匹配。
+                file.delete()
+                return emptyList()
+            }
+            if (pendingClearTasks.get() > 0 || pendingInvalidations.containsKey(song.key)) return emptyList()
+            lines
+        } catch (_: Throwable) {
+            runCatching { file.delete() }
+            emptyList()
         }
-        val age = System.currentTimeMillis() - obj.optLong("savedAt", 0L)
-        if (age < 0L || age > 14L * 24 * 60 * 60 * 1000) {
-            file.delete()
-            return@runCatching emptyList()
-        }
-        val arr = obj.getJSONArray("lines")
-        val lines = List(arr.length()) { decodeLine(arr.getJSONObject(it)) }
-        if (lines.isEmpty() || !fitsDuration(song, lines)) {
-            file.delete()
-            return@runCatching emptyList()
-        }
-        if (pendingClearTasks.get() > 0 || pendingInvalidations.containsKey(song.key)) return@runCatching emptyList()
-        lines
-    }.getOrDefault(emptyList())
+    }
 
     private fun writeDiskLyrics(song: Song, lines: List<LyricLine>) {
-        if (lines.isEmpty() || !fitsDuration(song, lines)) return
+        val safeLines = sanitizeLyricLines(lines)
+        if (safeLines.isEmpty() || !fitsDuration(song, safeLines)) return
         runCatching {
             synchronized(diskLock) {
                 diskCacheDir.mkdirs()
                 val target = diskCacheFile(song.key)
                 val tmp = File(diskCacheDir, "${target.name}.tmp")
                 val tokenAtStart = pendingInvalidations[song.key]
-                val arr = org.json.JSONArray().apply { lines.forEach { put(encodeLine(it)) } }
+                val arr = org.json.JSONArray().apply { safeLines.forEach { put(encodeLine(it)) } }
                 tmp.writeText(
                     org.json.JSONObject()
                         .put("schema", CACHE_SCHEMA)
@@ -524,12 +570,12 @@ class LyricsRepository(
     }
 
     private fun parseLocal(song: Song, raw: String): List<LyricLine> {
-        if (raw.isBlank()) return emptyList()
+        if (raw.isBlank() || LyricParse.isGarbled(raw)) return emptyList()
         if (!LyricText.titleTagMatches(raw, song.title)) {
             Xp.log("[MCLyric] rejected a local lyric whose [ti] header is not \"${song.title}\"")
             return emptyList()
         }
-        val parsed = LyricParse.splitInlineTranslations(LyricParse.parse(raw))
+        val parsed = sanitizeLyricLines(LyricParse.splitInlineTranslations(LyricParse.parse(raw)))
         if (parsed.isEmpty() || !fitsDuration(song, parsed)) return emptyList()
         return parsed
     }

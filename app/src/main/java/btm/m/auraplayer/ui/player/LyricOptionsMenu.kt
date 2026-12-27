@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.AuraMotion
+import btm.m.auraplayer.ui.LocalReduceMotion
+import btm.m.auraplayer.ui.LocalStaticAod
+import btm.m.auraplayer.ui.sharedBlurEffect
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
@@ -54,12 +59,19 @@ internal fun LyricOptionsMenu(
     buttonSize: Dp = 44.dp,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val static = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
     val progress = remember { Animatable(0f) }
-    val tint by animateColorAsState(monetTint, tween(1000), label = "lyricMenuMonet")
-    LaunchedEffect(expanded) {
+    val tint by animateColorAsState(
+        monetTint,
+        if (static) snap() else AuraMotion.scaledTween(1000),
+        label = "lyricMenuMonet",
+    )
+    LaunchedEffect(expanded, static) {
         onExpandedChange(expanded)
-        progress.animateTo(if (expanded) 1f else 0f,
-            spring(.88f, if (expanded) 360f else 430f, visibilityThreshold = .0005f))
+        progress.animateTo(
+            if (expanded) 1f else 0f,
+            if (static) snap() else spring(.88f, if (expanded) 360f else 430f, visibilityThreshold = .0005f),
+        )
     }
     DisposableEffect(Unit) { onDispose { onExpandedChange(false) } }
     BackHandler(expanded) { expanded = false }
@@ -71,7 +83,8 @@ internal fun LyricOptionsMenu(
     val menuWidth = (minOf(260.dp, availableWidth) * .9f).coerceAtLeast(buttonSize)
     val baseMenuHeight = (if (showLyricSize) 348.dp else 92.dp) +
         (if (model.hasDualTranslationSources) 120.dp else 0.dp) +
-        300.dp // 歌词匹配来源（自动 + 5 个来源）
+        300.dp + // 歌词匹配来源（自动 + 5 个来源）
+        98.dp // 歌词偏移校准
     val availableHeight = if (expandDownTo != null) expandDownTo - anchorY else anchorY + buttonSize - topInset
     val menuHeight = minOf(baseMenuHeight, availableHeight.coerceAtLeast(buttonSize))
     val width = buttonSize + (menuWidth - buttonSize) * p
@@ -103,8 +116,16 @@ internal fun LyricOptionsMenu(
             // Keep the menu measured at its final size while the enclosing glass changes shape.
             Box(Modifier.matchParentSize().clip(shape)) {
                 if (p > 0f) Column(Modifier.width(menuWidth).heightIn(max = menuHeight)
-                    .graphicsLayer { alpha = ((p - .2f) / .8f).coerceIn(0f, 1f) }
-                    .blur(((1f - p) * 12).dp)
+                    .graphicsLayer {
+                        alpha = ((p - .2f) / .8f).coerceIn(0f, 1f)
+                        val blurPx = (1f - p) * 12f * density
+                        if (!static && blurPx > .5f) {
+                            clip = true
+                            renderEffect = sharedBlurEffect(blurPx)
+                        } else {
+                            renderEffect = null
+                        }
+                    }
                     .verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 0.dp)) {
                     OptionRow(
                         if (model.showPronunciation) tr("hide_pronunciation", "隐藏发音") else tr("show_pronunciation", "显示发音"),
@@ -114,6 +135,15 @@ internal fun LyricOptionsMenu(
                         if (model.showTranslation) tr("hide_translation", "隐藏翻译") else tr("show_translation", "显示翻译"),
                         model.showTranslation, enabled = expanded, inkColor = menuInk,
                     ) { model.lyricsOptions(!model.showTranslation, model.showPronunciation) }
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 7.dp).fillMaxWidth()
+                        .height(1.dp).background(menuInk.copy(alpha = .16f)))
+                    LyricOffsetCalibrationRow(
+                        offsetMs = model.lyricOffsetMs,
+                        enabled = expanded,
+                        inkColor = menuInk,
+                        onAdjust = model::adjustLyricOffset,
+                        onReset = model::resetLyricOffset,
+                    )
                     Box(Modifier.padding(horizontal = 16.dp, vertical = 7.dp).fillMaxWidth()
                         .height(1.dp).background(menuInk.copy(alpha = .16f)))
                     Text(tr("lyrics_match_source", "歌词匹配来源"), color = menuInk.copy(alpha = .65f), fontSize = 12.sp,
@@ -158,7 +188,16 @@ internal fun LyricOptionsMenu(
                 if (iconAlpha > 0f) Image(painterResource(R.drawable.ic_player_translate), tr("lyrics_options", "歌词选项"),
                     Modifier.align(if (expandDown) Alignment.TopEnd else Alignment.BottomStart)
                         .size(buttonSize).padding(if (expandDown) 6.dp else 10.dp)
-                        .graphicsLayer { alpha = iconAlpha }.blur((p * 16).dp),
+                        .graphicsLayer {
+                            alpha = iconAlpha
+                            val blurPx = p * 16f * density
+                            if (!static && blurPx > .5f) {
+                                clip = true
+                                renderEffect = sharedBlurEffect(blurPx)
+                            } else {
+                                renderEffect = null
+                            }
+                        },
                     colorFilter = ColorFilter.tint(menuInk))
             }
             }
@@ -175,5 +214,66 @@ private fun OptionRow(label: String, checked: Boolean, enabled: Boolean, inkColo
             modifier = Modifier.weight(1f))
         if (checked) Image(painterResource(R.drawable.ic_player_check), null,
             Modifier.size(19.dp), colorFilter = ColorFilter.tint(inkColor))
+    }
+}
+
+
+@Composable
+private fun LyricOffsetCalibrationRow(
+    offsetMs: Int,
+    enabled: Boolean,
+    inkColor: Color,
+    onAdjust: (Int) -> Unit,
+    onReset: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                tr("lyrics_offset_calibration", "歌词偏移校准（+为延后）"),
+                color = inkColor.copy(alpha = .72f),
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (offsetMs == 0) tr("lyrics_offset_off", "未偏移") else {
+                    val sign = if (offsetMs > 0) "+" else "-"
+                    val absMs = kotlin.math.abs(offsetMs)
+                    String.format("%s%.1fs", sign, absMs / 1000f)
+                },
+                color = inkColor.copy(alpha = .9f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OffsetStepButton("-0.1s", enabled, inkColor) { onAdjust(-100) }
+            OffsetStepButton(tr("lyrics_offset_reset", "归零"), enabled, inkColor, Modifier.weight(1f), onReset)
+            OffsetStepButton("+0.1s", enabled, inkColor) { onAdjust(100) }
+        }
+    }
+}
+
+@Composable
+private fun OffsetStepButton(
+    label: String,
+    enabled: Boolean,
+    inkColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(inkColor.copy(alpha = if (enabled) .10f else .04f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = inkColor.copy(alpha = if (enabled) .92f else .4f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }

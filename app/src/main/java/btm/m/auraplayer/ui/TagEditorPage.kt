@@ -9,6 +9,7 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -195,7 +196,31 @@ internal fun TagEditorPage(model: AuraViewModel, song: Song, back: () -> Unit, i
                     }
                 }
             }
-            if (loading || busy) item { Text(if (loading) tr("loading", "加载中…") else tr("saving", "正在保存…"), Modifier.padding(12.dp)) }
+            item("tag_busy_status") {
+                AnimatedVisibility(
+                    visible = loading || busy,
+                    enter = fadeIn(AuraMotion.scaledTween(180)) + expandVertically(AuraMotion.scaledTween(220)),
+                    exit = fadeOut(tween(140)) + shrinkVertically(AuraMotion.scaledTween(180)),
+                ) {
+                    AnimatedContent(
+                        targetState = when {
+                            loading -> 0
+                            busy -> 1
+                            else -> 2
+                        },
+                        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                        label = "tagBusyState",
+                    ) { state ->
+                        if (state != 2) {
+                            Box(Modifier.fillMaxWidth().padding(12.dp)) {
+                                AuraRefreshIndicator(
+                                    label = if (state == 0) tr("loading", "加载中…") else tr("saving", "正在保存…"),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             listOf(
                 tr("tag_basic_info", "基础信息") to listOf(AudioTagField.TITLE, AudioTagField.ARTIST, AudioTagField.ALBUM, AudioTagField.COMPOSER, AudioTagField.LYRICIST, AudioTagField.YEAR),
                 tr("tag_album_info", "专辑信息") to listOf(AudioTagField.TRACK, AudioTagField.ALBUM_ARTIST, AudioTagField.RELEASE_DATE),

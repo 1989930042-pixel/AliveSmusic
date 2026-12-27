@@ -253,7 +253,7 @@ internal fun OobeFlow(
                 launch {
                     predictivePreviewBlur.animateTo(
                         0f,
-                        tween(300, easing = FastOutSlowInEasing),
+                        AuraMotion.scaledTween(300, easing = FastOutSlowInEasing),
                     )
                 }
             }
@@ -262,7 +262,7 @@ internal fun OobeFlow(
             predictiveHandoffDestination = handoffDestination
             withFrameNanos { }
         } catch (_: CancellationException) {
-            predictiveProgress.animateTo(0f, tween(180, easing = FastOutSlowInEasing))
+            predictiveProgress.animateTo(0f, AuraMotion.scaledTween(180, easing = FastOutSlowInEasing))
         } finally {
             predictiveGestureActive = false
             predictivePreview = null
@@ -313,30 +313,30 @@ internal fun OobeFlow(
                         }
                         if (forward) {
                             (slideInHorizontally(
-                                animationSpec = tween(560, easing = FastOutSlowInEasing),
+                                animationSpec = AuraMotion.scaledTween(560, easing = FastOutSlowInEasing),
                                 initialOffsetX = { it / 7 },
-                            ) + fadeIn(tween(420)) + scaleIn(
-                                animationSpec = tween(560, easing = FastOutSlowInEasing),
+                            ) + fadeIn(AuraMotion.scaledTween(420)) + scaleIn(
+                                animationSpec = AuraMotion.scaledTween(560, easing = FastOutSlowInEasing),
                                 initialScale = .985f,
                             )) togetherWith (slideOutHorizontally(
-                                animationSpec = tween(460, easing = FastOutSlowInEasing),
+                                animationSpec = AuraMotion.scaledTween(460, easing = FastOutSlowInEasing),
                                 targetOffsetX = { -it / 3 },
-                            ) + fadeOut(tween(360)) + scaleOut(
-                                animationSpec = tween(460, easing = FastOutSlowInEasing),
+                            ) + fadeOut(AuraMotion.scaledTween(360)) + scaleOut(
+                                animationSpec = AuraMotion.scaledTween(460, easing = FastOutSlowInEasing),
                                 targetScale = .975f,
                             ))
                         } else {
                             (slideInHorizontally(
-                                animationSpec = tween(520, easing = FastOutSlowInEasing),
+                                animationSpec = AuraMotion.scaledTween(520, easing = FastOutSlowInEasing),
                                 initialOffsetX = { -it / 3 },
-                            ) + fadeIn(tween(380)) + scaleIn(
-                                animationSpec = tween(520, easing = FastOutSlowInEasing),
+                            ) + fadeIn(AuraMotion.scaledTween(380)) + scaleIn(
+                                animationSpec = AuraMotion.scaledTween(520, easing = FastOutSlowInEasing),
                                 initialScale = .975f,
                             )) togetherWith (slideOutHorizontally(
-                                animationSpec = tween(420, easing = FastOutSlowInEasing),
+                                animationSpec = AuraMotion.scaledTween(420, easing = FastOutSlowInEasing),
                                 targetOffsetX = { it / 7 },
-                            ) + fadeOut(tween(320)) + scaleOut(
-                                animationSpec = tween(420, easing = FastOutSlowInEasing),
+                            ) + fadeOut(AuraMotion.scaledTween(320)) + scaleOut(
+                                animationSpec = AuraMotion.scaledTween(420, easing = FastOutSlowInEasing),
                                 targetScale = .985f,
                             ))
                         }
@@ -346,7 +346,7 @@ internal fun OobeFlow(
                 modifier = Modifier.fillMaxSize().background(background),
             ) { destination ->
                 val navigationBlurRadius by transition.animateFloat(
-                    transitionSpec = { tween(520, easing = FastOutSlowInEasing) },
+                    transitionSpec = { AuraMotion.scaledTween(520, easing = FastOutSlowInEasing) },
                     label = "oobeNavigationBlur",
                 ) { state ->
                     if (!advancedMaterial) 0f
@@ -850,11 +850,11 @@ private fun OobeFeaturesPage(
         ),
         OobeFeatureItem(
             artwork = OobeFeatureArtwork.AURA_SING,
-            badge = tr("oobe_feat_sing_badge", "端侧 AI"),
-            title = tr("oobe_feat_sing_title", "Aura Sing 人声伴奏分离"),
+            badge = tr("oobe_feat_sing_badge", "端侧实时分离"),
+            title = tr("oobe_feat_sing_title", "AI 人声与伴奏分离"),
             description = tr(
                 "oobe_feat_sing_desc",
-                "本地端侧模型实时分离人声与伴奏，无需上传云端，随时调节人声音量开启伴唱。",
+                "随包端侧模型实时分离人声与伴奏，无需下载大模型或上传云端；在播放页拖动分离控件即可保留人声或提取伴奏。",
             ),
             accent = if (isDark) Color(0xFF7096C6) else Color(0xFF567CB0),
         ),
@@ -1043,13 +1043,13 @@ private fun OobeFeatureCardStack(
                             launch {
                                 drag.animateTo(
                                     exitSign * exitDistancePx,
-                                    tween(230, easing = FastOutSlowInEasing),
+                                    AuraMotion.scaledTween(230, easing = FastOutSlowInEasing),
                                 )
                             }
                             launch {
                                 promote.animateTo(
                                     1f,
-                                    tween(230, easing = FastOutSlowInEasing),
+                                    AuraMotion.scaledTween(230, easing = FastOutSlowInEasing),
                                 )
                             }
                         }
@@ -1085,7 +1085,7 @@ private fun OobeFeatureCardStack(
                                 scope.launch {
                                     coroutineScope {
                                         launch { drag.animateTo(0f, AuraMotion.snappy()) }
-                                        launch { promote.animateTo(0f, tween(200)) }
+                                        launch { promote.animateTo(0f, AuraMotion.scaledTween(200)) }
                                     }
                                 }
                             },
@@ -1099,7 +1099,7 @@ private fun OobeFeatureCardStack(
                                     else -> scope.launch {
                                         coroutineScope {
                                             launch { drag.animateTo(0f, AuraMotion.snappy()) }
-                                            launch { promote.animateTo(0f, tween(200)) }
+                                            launch { promote.animateTo(0f, AuraMotion.scaledTween(200)) }
                                         }
                                     }
                                 }
@@ -1256,7 +1256,7 @@ private fun OobeFeatureCardStack(
                 val active = dotIndex == safeIndex
                 val dotWidth by animateDpAsState(
                     targetValue = if (active) 22.dp else 7.dp,
-                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    animationSpec = AuraMotion.scaledTween(220, easing = FastOutSlowInEasing),
                     label = "oobe_feature_dot_width",
                 )
                 Box(

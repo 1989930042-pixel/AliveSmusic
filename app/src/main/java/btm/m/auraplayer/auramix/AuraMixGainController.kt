@@ -37,6 +37,8 @@ class AuraMixGainController {
         val bassSwapLenUs: Long = 0L,
         /** v93: 0..1 timbre/style distance between the two tracks; adaptive fusion curve. */
         val styleDistance: Double = 0.0,
+        /** V3.9.68: pre-window A output mean-square (after norm gain), used as loudness hold anchor. */
+        val aRefSq: Double = Double.NaN,
     )
 
     /**
@@ -45,7 +47,34 @@ class AuraMixGainController {
      * track's output exactly on its media clock (matching the audible playback head) while a
      * pre-aligned helper player takes over the next track, so no flush/seek gap is ever heard.
      */
-    data class HandoffGateCommand(val seq: Long, val startUs: Long, val endUs: Long)
+    data class HandoffGateCommand(
+        val seq: Long,
+        val startUs: Long,
+        val endUs: Long,
+        /**
+         * V3.9.75: true = equal-power curve (cos/sin 互补，两份副本错位时功率和恒为 1)；
+         * false = 线性互补（仅在主/helper 两份同曲副本逐样本对齐时总和才恒为 1）。
+         * 真机上两份独立解码的副本通常相差 20~60 ms（互不相关），线性互补中点会掉 2.5~3 dB。
+         */
+        val equalPower: Boolean = true,
+    )
+
+    /**
+     * V3.9.77: helper 侧的门控渐入（0 -> 1），跑在 **helper 自己的音频线程** 上，窗口用 helper
+     * 自己的媒体时间（毫秒，与 helper 的 currentPosition 同一坐标系）。
+     *
+     * 旧实现由主线程 20 ms 轮询主播放器 position 再写 `helper.volume`：一旦主线程卡顿（真机
+     * 20% 超预算帧、最大 600 ms），主路的 cos 门控已在音频线程按媒体时间衰减到接近 0，而 helper
+     * 的音量还停在 0 → 听感「淡出」；卡顿结束后的下一个 tick frac 直接 ≈1 → helper 瞬间满量
+     * → 听感「淡入」。把渐入下沉到音频线程后，两侧都由各自的媒体时钟驱动，主线程晚 tick 只推迟
+     * 代理换主（听不出来），不会再造成电平台阶。
+     */
+    data class HandoffFadeInCommand(
+        val seq: Long,
+        val startUs: Long,
+        val endUs: Long,
+        val equalPower: Boolean = true,
+    )
 
     /**
      * v88 smart-source replan bridge: when a source switch or replan cancels an overlap that is
@@ -97,6 +126,8 @@ class AuraMixGainController {
 
     /** v86 hand-off gate state (audio thread reads these directly every block). */
     @Volatile internal var handoffGate: HandoffGateCommand? = null
+    /** V3.9.77 helper 侧渐入门控（与主路 gate 的 cos 互补的 sin 曲线，按 helper 媒体时间）。 */
+    @Volatile internal var handoffFadeIn: HandoffFadeInCommand? = null
     @Volatile var handoffActive: Boolean = false
         private set
     @Volatile var handoffStayMuted: Boolean = false
@@ -141,20 +172,37 @@ class AuraMixGainController {
 
     /** A's live output RMS in dBFS (input RMS + loudness gain), written by the audio thread. */
     @Volatile var liveOutputRmsDb: Float = Float.NaN
+    /** 实时尾奏兜底的 PCM 输入能量旁路：仅在线尾奏探测失败时由混音管理器开启。 */
+    @Volatile var realtimeInputEnergyEnabled: Boolean = false
+    @Volatile var liveInputRmsDb: Float = Float.NaN
+    /**
+     * V3.9.68: allow the bypass path to keep [liveOutputRmsDb] fresh during the few seconds
+     * before an overlap window. Without crossing the PCM payload we could not measure A's
+     * actual output level when DSP is idle, so the transition loudness match fell back to 1.0.
+     */
+    @Volatile var liveOutputRmsEnabled: Boolean = false
+
+    /**
+     * 当前 PCM 输出包络（门控 × 淡出 × 响度），由音频线程每块写入。
+     * 仅用于播放服务的静音看门狗：正常播放为 1 左右，被门控/淡出卡死时会停在 0。
+     */
+    @Volatile var outputEnvelope: Float = 1f
 
     private val sequence = AtomicLong()
 
     /** True while any PCM gain stage work is needed; false keeps the original passthrough path. */
     val isActive: Boolean
         get() = loudnessEnabled || fixedGainDb.isFinite() || fadeOut != null || pendingFadeIn != null || headMix != null ||
-            vocalBridge != null || audioEnvelopeActive || handoffActive || handoffStayMuted || handoffGate != null
+            vocalBridge != null || audioEnvelopeActive || handoffActive || handoffStayMuted || handoffGate != null ||
+            handoffFadeIn != null
 
-    fun setLoudness(enabled: Boolean, target: Double = targetLufs) {
+    fun setLoudness(enabled: Boolean, target: Double = targetLufs, clearFixedTrim: Boolean = true) {
         loudnessEnabled = enabled
         targetLufs = target.coerceIn(-30.0, -8.0)
         // v98: a promoted helper must not keep the bridge-only trim forever; the processor
-        // smoothly releases from its current normGain to the normal target.
-        fixedGainDb = Double.NaN
+        // smoothly releases from its current normGain to the normal target. V3.9.73: handoff
+        // promotion opts out so the level-matched track keeps the same gain instead of dipping.
+        if (clearFixedTrim) fixedGainDb = Double.NaN
         if (!enabled) offlineGainDb = Double.NaN
     }
 
@@ -220,6 +268,7 @@ class AuraMixGainController {
         bassSwapAtUs: Long = 0L,
         bassSwapLenUs: Long = 0L,
         styleDistance: Double = 0.0,
+        aRefSq: Double = Double.NaN,
     ) {
         if (fadeEndMs <= fadeStartMs) return
         val startUs = (fadeStartMs * 1_000L).coerceAtLeast(0L)
@@ -236,6 +285,7 @@ class AuraMixGainController {
             nextBeatMs = nextBeatMs, nextBeatAnchorUs = nextBeatAnchorUs,
             bassSwapAtUs = bassSwapAtUs, bassSwapLenUs = bassSwapLenUs,
             styleDistance = if (styleDistance.isFinite()) styleDistance.coerceIn(0.0, 1.0) else 0.0,
+            aRefSq = if (aRefSq.isFinite() && aRefSq > 0.0) aRefSq.coerceIn(0.0, 16.0) else Double.NaN,
         )
         fadeOut = FadeOutCommand(sequence.incrementAndGet(), startUs, endUs)
         audioEnvelopeActive = true
@@ -260,6 +310,7 @@ class AuraMixGainController {
         bassSwapAtUs: Long = 0L,
         bassSwapLenUs: Long = 0L,
         styleDistance: Double = 0.0,
+        aRefSq: Double = Double.NaN,
     ): Boolean {
         val startUs = (fadeStartMs * 1_000L).coerceAtLeast(0L)
         val endUs = (fadeEndMs * 1_000L).coerceAtLeast(startUs + 1L)
@@ -273,8 +324,32 @@ class AuraMixGainController {
             nextBeatMs = nextBeatMs, nextBeatAnchorUs = nextBeatAnchorUs,
             bassSwapAtUs = bassSwapAtUs, bassSwapLenUs = bassSwapLenUs,
             styleDistance = if (styleDistance.isFinite()) styleDistance.coerceIn(0.0, 1.0) else 0.0,
+            aRefSq = if (aRefSq.isFinite() && aRefSq > 0.0) aRefSq.coerceIn(0.0, 16.0) else Double.NaN,
         )
         audioEnvelopeActive = true
+        return true
+    }
+
+    /**
+     * V3.9.72: refresh the overlap head gain after arming but before the window starts. The arm
+     * happens 8 s ahead while A's reference level may only finish sampling later; without this the
+     * audio thread would keep the placeholder 1.0 and ignore the computed level match. Must only be
+     * called before [HeadMixCommand.startUs] so resetting the rendered-frame counter is safe.
+     */
+    fun updateArmedHeadMixGain(bGain: Double, aRefSq: Double = Double.NaN): Boolean {
+        val current = headMix ?: return false
+        if (!bGain.isFinite()) return false
+        val clamped = bGain.coerceIn(GAIN_LINEAR_MIN, GAIN_LINEAR_MAX)
+        val newRef = if (aRefSq.isFinite() && aRefSq > 0.0) aRefSq.coerceIn(0.0, 16.0) else current.aRefSq
+        val refChanged = when {
+            newRef.isFinite() && current.aRefSq.isFinite() ->
+                kotlin.math.abs(newRef - current.aRefSq) > 1e-9
+            newRef.isFinite() != current.aRefSq.isFinite() -> true
+            else -> false
+        }
+        if (kotlin.math.abs(clamped - current.bGain) < 0.005 && !refChanged) return false
+        headMix = current.copy(seq = sequence.incrementAndGet(), bGain = clamped, aRefSq = newRef)
+        headMixRenderedFrames = 0
         return true
     }
 
@@ -383,15 +458,71 @@ class AuraMixGainController {
 
     /**
      * v86: arm the media-time hand-off gate window [startMs, endMs]. The audio thread ramps its
-     * master gain linearly 1 -> 0 across that window (and stays 0 past endMs until cleared).
+     * master gain 1 -> 0 across that window (and stays 0 past endMs until cleared).
+     * V3.9.75: [equalPower] 选择曲线——默认等功率（cos），只有确认两份副本逐样本对齐时才用线性互补。
      */
-    fun armHandoffGateWindow(startMs: Long, endMs: Long) {
+    fun armHandoffGateWindow(startMs: Long, endMs: Long, equalPower: Boolean = true) {
         if (endMs <= startMs) return
         val startUs = (startMs * 1_000L).coerceAtLeast(0L)
         val endUs = (endMs * 1_000L).coerceAtLeast(startUs + 1L)
-        handoffGate = HandoffGateCommand(handoffSequence.incrementAndGet(), startUs, endUs)
+        handoffGate = HandoffGateCommand(handoffSequence.incrementAndGet(), startUs, endUs, equalPower)
         handoffStayMuted = false
         handoffActive = true
+    }
+
+    /**
+     * V3.9.75: 按主/helper 实测对齐误差切换门控曲线（新 seq 让音频线程下一块就采纳）。
+     * 误差大（两份副本互不相关）→ 等功率；误差极小（逐样本对齐）→ 线性互补。
+     */
+    fun setHandoffGateCurve(equalPower: Boolean) {
+        val hg = handoffGate ?: return
+        if (hg.equalPower == equalPower) return
+        handoffGate = hg.copy(seq = handoffSequence.incrementAndGet(), equalPower = equalPower)
+    }
+
+    /**
+     * V3.9.77: arm the helper-side fade-in window [startMs, endMs] on the helper's own media
+     * timeline. The audio thread keeps the helper silent before [startMs], ramps 0 -> 1 inside
+     * the window (sin curve, complementary to the main gate's cos) and stays at 1 afterwards —
+     * entirely on the audio clock, so a stalled main thread can no longer leave a dip.
+     */
+    fun armHandoffFadeIn(startMs: Long, endMs: Long, equalPower: Boolean = true) {
+        if (endMs <= startMs) return
+        val startUs = (startMs * 1_000L).coerceAtLeast(0L)
+        val endUs = (endMs * 1_000L).coerceAtLeast(startUs + 1L)
+        handoffFadeIn = HandoffFadeInCommand(handoffSequence.incrementAndGet(), startUs, endUs, equalPower)
+    }
+
+    /** V3.9.77: keep the helper curve in sync with the main gate's curve decision. */
+    fun setHandoffFadeInCurve(equalPower: Boolean) {
+        val hfi = handoffFadeIn ?: return
+        if (hfi.equalPower == equalPower) return
+        handoffFadeIn = hfi.copy(seq = handoffSequence.incrementAndGet(), equalPower = equalPower)
+    }
+
+    /**
+     * V3.9.78: 冻结后按实测对齐误差平移 helper 渐入窗口（毫秒）。
+     *
+     * 主路 gate 按主播放器媒体时间跑 cos 降，而 helper 的 sin 渐入按 helper 自己的媒体时间跑；
+     * 冻结时如果 helper 落后 err ms（err = helperPos − desired < 0），helper 到达理论窗口起点时
+     * 主路 gate 已经走了 |err| ms。把 helper 窗口整体平移 err（负值=提前开始）之后，两条互补
+     * 曲线在「可听时间轴」上才真正对齐，等功率和 cos²+sin² 恒为 1，不再在中点塌 ~1 dB。
+     */
+    fun shiftHandoffFadeIn(deltaMs: Long) {
+        val hfi = handoffFadeIn ?: return
+        if (deltaMs == 0L) return
+        val deltaUs = deltaMs * 1_000L
+        val startUs = (hfi.startUs + deltaUs).coerceAtLeast(0L)
+        val endUs = (hfi.endUs + deltaUs).coerceAtLeast(startUs + 1L)
+        if (startUs == hfi.startUs && endUs == hfi.endUs) return
+        handoffFadeIn = hfi.copy(seq = handoffSequence.incrementAndGet(), startUs = startUs, endUs = endUs)
+    }
+
+    /** V3.9.77: drop the helper fade-in (immediate full gain) — emergency fast hand-off paths only. */
+    fun clearHandoffFadeIn() {
+        if (handoffFadeIn == null) return
+        handoffFadeIn = null
+        handoffSequence.incrementAndGet()
     }
 
     /** Hold the hand-off gate closed immediately (used when the renderer advances early). */

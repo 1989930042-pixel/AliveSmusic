@@ -2,6 +2,9 @@
 // Monet extraction and ambient orbit adapted from HyperChanger ContributorsGallery.kt.
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.data.NetworkTrafficPolicy
+import btm.m.auraplayer.ui.AuraMotion
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Paint
@@ -20,10 +23,12 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import btm.m.auraplayer.data.LocalAudioArtwork
+import btm.m.auraplayer.data.kugouArtworkAt
 import coil3.Image
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.memory.MemoryCache
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
@@ -35,8 +40,11 @@ import com.materialkolor.palettes.CorePalettes
 import com.materialkolor.quantize.QuantizerCelebi
 import com.materialkolor.scheme.SchemeExpressive
 import com.materialkolor.score.Score
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -53,6 +61,70 @@ private val artworkSeedCache = LinkedHashMap<String, Int>(64, 0.75f, true)
 private val albumArtSeedCache = LinkedHashMap<String, Int>(64, 0.75f, true)
 private val oklabArtworkSeedCache = LinkedHashMap<String, Int>(64, 0.75f, true)
 private val oklabAlbumArtSeedCache = LinkedHashMap<String, Int>(64, 0.75f, true)
+
+/** 后台/内存紧张时丢弃调色板内存缓存；磁盘与正在显示的封面不受影响，可随时重算。 */
+internal fun clearArtworkSeedMemoryCaches() {
+    synchronized(artworkSeedCache) { artworkSeedCache.clear() }
+    synchronized(albumArtSeedCache) { albumArtSeedCache.clear() }
+    synchronized(oklabArtworkSeedCache) { oklabArtworkSeedCache.clear() }
+    synchronized(oklabAlbumArtSeedCache) { oklabAlbumArtSeedCache.clear() }
+}
+
+private val artworkPrefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private val artworkPrefetchInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+/**
+ * 切歌前/切歌时预取「下一首」的播放页大图与明暗两套主色调。
+ * 预取在 IO 线程完成，下一首真正开始时封面已在内存缓存、取色已命中，减少切歌瞬间的解码与取色开销。
+ */
+internal fun prefetchPlayerArtwork(context: Context, artwork: String) {
+    if (artwork.isBlank()) return
+    val app = context.applicationContext
+    // 下一首封面预取是纯提速缓冲，不是播放必需：移动数据（计费网络）下不预取 1600 大图与主色，
+    // 真正切到下一首时仍按原有封面请求正常加载，不影响当前曲目播放或封面展示。
+    if (NetworkTrafficPolicy.isMetered(app)) return
+    val displayUri = artwork.kugouArtworkAt(1024)
+    val key = "player:$displayUri"
+    if (!artworkPrefetchInFlight.add(key)) return
+    artworkPrefetchScope.launch {
+        try {
+            val loader = SingletonImageLoader.get(app)
+            // 先占位播放页 1600 档内存缓存，切歌时 AsyncImage 可直接同步拿到大图。
+            runCatching {
+                loader.execute(
+                    ImageRequest.Builder(app)
+                        .data(displayUri)
+                        .size(1600)
+                        .build(),
+                )
+            }
+            // 只解码一张 128 小图，供明/暗主题各算一份主色调并写盘。
+            val bitmap = runCatching {
+                (loader.execute(
+                    ImageRequest.Builder(app)
+                        .data(displayUri)
+                        .size(128)
+                        .allowHardware(false)
+                        .memoryCachePolicy(CachePolicy.DISABLED)
+                        .build(),
+                ) as? SuccessResult)?.image?.toBitmap()
+            }.getOrNull() ?: return@launch
+            if (readPersistedArtworkSeed(app, artwork, false) == null) {
+                val monet = coverMonetSeed(bitmap)
+                recordArtworkSeed(artwork, monet, false)
+                writePersistedArtworkSeed(app, artwork, monet, false)
+            }
+            if (readPersistedArtworkSeed(app, artwork, true) == null) {
+                val oklab = btm.m.auraplayer.ui.OklabThemeEngine.extractOklabSeed(bitmap, DEFAULT_ARTWORK_SEED)
+                recordArtworkSeed(artwork, oklab, true)
+                writePersistedArtworkSeed(app, artwork, oklab, true)
+            }
+        } catch (_: Exception) {
+        } finally {
+            artworkPrefetchInFlight.remove(key)
+        }
+    }
+}
 
 internal data class CachedArtworkMemoryEntry(
     val key: MemoryCache.Key,
@@ -495,7 +567,7 @@ internal fun PlayerAmbientBackground(
     isDark: Boolean = true,
     oklabAmbient: btm.m.auraplayer.ui.OklabPlayerAmbientPalette? = null,
 ) {
-    val colorSpec: FiniteAnimationSpec<Color> = if (visible) tween(1000) else snap()
+    val colorSpec: FiniteAnimationSpec<Color> = if (visible) AuraMotion.scaledTween(400, easing = FastOutSlowInEasing) else snap()
     val targetPrimary = oklabAmbient?.orbPrimary ?: Color(palette.primary.tone(if (isDark) 70 else 84))
     val targetSecondary = oklabAmbient?.orbSecondary ?: Color(palette.secondary.tone(if (isDark) 70 else 86))
     val targetTertiary = oklabAmbient?.orbTertiary ?: Color(palette.tertiary.tone(if (isDark) 70 else 84))
@@ -504,23 +576,11 @@ internal fun PlayerAmbientBackground(
     val secondary by animateColorAsState(targetSecondary, colorSpec, label = "ambientMonetSecondary")
     val tertiary by animateColorAsState(targetTertiary, colorSpec, label = "ambientMonetTertiary")
     val base by animateColorAsState(targetBase, colorSpec, label = "ambientMonetBase")
-    var phase by remember { mutableFloatStateOf(0f) }
-    var lastFrameAt by remember { mutableLongStateOf(0L) }
+    var phase by remember { mutableFloatStateOf(AmbientMotionClock.ambientRadiansAt(android.os.SystemClock.uptimeMillis())) }
     val shaderRenderer = remember { AmbientAuroraShaderRenderer() }
-    LaunchedEffect(visible) {
-        if (!visible) {
-            phase = 0f
-            lastFrameAt = 0L
-        }
-    }
-    // 极光/迷雾是慢变量，接入共享 30fps 帧驱动，避免高刷屏上逐 vsync 或错峰定时重绘。
+    // 极光/迷雾是慢变量，接入共享 30fps 帧驱动；相位取自进程级时钟，离开页面/暂停后不归零。
     PlayerFrameEffect(enabled = animate && visible, fps = PLAYER_FRAME_30_FPS) { now ->
-        val last = lastFrameAt
-        lastFrameAt = now
-        if (last != 0L) {
-            val dt = ((now - last) / 1000f).coerceAtMost(.05f)
-            phase = (phase + dt * (2 * PI / 12).toFloat()) % (2 * PI).toFloat()
-        }
+        phase = AmbientMotionClock.ambientRadiansAt(now)
     }
     Canvas(modifier) {
         if (shaderRenderer.draw(this, base, primary, secondary, tertiary, phase)) {

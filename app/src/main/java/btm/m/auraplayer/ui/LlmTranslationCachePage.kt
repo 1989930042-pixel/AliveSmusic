@@ -308,7 +308,7 @@ fun LlmTranslationCachePage(
             Box(Modifier.padding(bottom = playerClearance)) {
                 AnimatedVisibility(
                     visible = selectionMode,
-                    enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = .86f),
+                    enter = fadeIn(AuraMotion.scaledTween(180)) + scaleIn(AuraMotion.scaledTween(220), initialScale = .86f),
                     exit = fadeOut(tween(140)) + scaleOut(tween(160), targetScale = .9f),
                 ) {
                     GlassLyricFloatingToolbar {
@@ -478,7 +478,7 @@ fun LlmTranslationCachePage(
                             }
                             AnimatedVisibility(
                                 visible = selectionMode,
-                                enter = fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it / 2 },
+                                enter = fadeIn(AuraMotion.scaledTween(180)) + slideInHorizontally(AuraMotion.scaledTween(220)) { it / 2 },
                                 exit = fadeOut(tween(120)) + slideOutHorizontally(tween(160)) { it / 2 },
                             ) {
                                 Checkbox(

@@ -32,6 +32,7 @@ internal fun rememberPlayerReducedMotion(): Boolean {
         }.getOrDefault(1f)
         return powerSave || animatorScale <= 0.01f
     }
+    val appReduceMotion = (context.applicationContext as? btm.m.auraplayer.AuraApplication)?.settings?.value?.reduceMotion == true
     var reduced by remember { mutableStateOf(readReduced()) }
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -55,5 +56,5 @@ internal fun rememberPlayerReducedMotion(): Boolean {
         reduced = readReduced()
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
-    return reduced
+    return reduced || appReduceMotion
 }

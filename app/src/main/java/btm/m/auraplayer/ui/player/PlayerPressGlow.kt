@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.AuraMotion
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -12,6 +14,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,12 +29,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.launch
 import btm.m.auraplayer.ui.LocalStaticAod
+import btm.m.auraplayer.ui.performAuraConfirm
+
+/**
+ * 播放页按钮统一触感：按下瞬间发一次轻确认，与喜欢按钮 / 倍速定时胶囊同一手感。
+ * 跟随 [MutableInteractionSource] 的按压态触发，因此按钮是否真的可点（clickable enabled）由调用方决定传参。
+ */
+@Composable
+internal fun rememberPressHaptic(
+    interactionSource: MutableInteractionSource,
+    enabled: Boolean = true,
+) {
+    val haptics = LocalHapticFeedback.current
+    val pressed by interactionSource.collectIsPressedAsState()
+    LaunchedEffect(pressed) {
+        if (pressed && enabled) haptics.performAuraConfirm()
+    }
+}
 
 /**
  * Replaces the circular ripple with a press scale-up plus a HYPER-style bloom:
@@ -45,6 +66,9 @@ internal fun Modifier.playerHyperPress(
 ): Modifier {
     val staticAod = LocalStaticAod.current
     val pressed by interactionSource.collectIsPressedAsState()
+    // 所有走这套按压光晕的播放页按钮（播放/暂停、上一首/下一首、模式、收藏、歌词、队列、更多、迷你播放器…）
+    // 统一补上按下触感；AOD/减少动效下仍保留触感，不依赖动画。
+    rememberPressHaptic(interactionSource)
     val scale by animateFloatAsState(
         targetValue = if (pressed && !staticAod) pressScale else 1f,
         animationSpec = if (staticAod) snap() else spring(
@@ -55,7 +79,7 @@ internal fun Modifier.playerHyperPress(
     )
     val glow by animateFloatAsState(
         targetValue = if (pressed && !staticAod) 1f else 0f,
-        animationSpec = if (staticAod) snap() else tween(150),
+        animationSpec = if (staticAod) snap() else AuraMotion.scaledTween(150),
         label = "playerPressGlow",
     )
     return this
@@ -147,8 +171,8 @@ internal fun Modifier.homePressBloom(
             detectTapGestures(
                 onPress = {
                     if (!staticAod) {
-                        scope.launch { scale.animateTo(pressScale, tween(80, easing = FastOutSlowInEasing)) }
-                        scope.launch { flash.animateTo(1f, tween(60)) }
+                        scope.launch { scale.animateTo(pressScale, AuraMotion.scaledTween(80, easing = FastOutSlowInEasing)) }
+                        scope.launch { flash.animateTo(1f, AuraMotion.scaledTween(60)) }
                     }
                     val released = tryAwaitRelease()
                     if (released) {
@@ -156,9 +180,9 @@ internal fun Modifier.homePressBloom(
                             if (!staticAod) {
                                 // 快速点按也补足一次完整的「弹一下」，不会因为松手太快看不到反馈。
                                 if (scale.value < pressScale * 0.86f) {
-                                    scale.animateTo(pressScale, tween(55, easing = FastOutSlowInEasing))
+                                    scale.animateTo(pressScale, AuraMotion.scaledTween(55, easing = FastOutSlowInEasing))
                                 }
-                                launch { flash.animateTo(0f, tween(220)) }
+                                launch { flash.animateTo(0f, AuraMotion.scaledTween(220)) }
                                 scale.animateTo(
                                     1f,
                                     spring(
@@ -170,8 +194,8 @@ internal fun Modifier.homePressBloom(
                         }
                     } else {
                         scope.launch {
-                            scale.animateTo(1f, tween(120))
-                            flash.animateTo(0f, tween(120))
+                            scale.animateTo(1f, AuraMotion.scaledTween(120))
+                            flash.animateTo(0f, AuraMotion.scaledTween(120))
                         }
                     }
                 },

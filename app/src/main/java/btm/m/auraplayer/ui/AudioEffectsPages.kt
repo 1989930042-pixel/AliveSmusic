@@ -46,6 +46,7 @@ import btm.m.auraplayer.auramix.AuraMixDiag
 import btm.m.auraplayer.audio.*
 import btm.m.auraplayer.audio.usb.UsbAudioDevice
 import btm.m.auraplayer.audio.usb.UsbExclusiveStatus
+import btm.m.auraplayer.vocalsep.VocalSepManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -230,7 +231,7 @@ internal fun presetSummary(p: DspPreset): String = when (p.id) {
             isRefreshing = false
         }
     }
-    PullToRefresh(
+    AuraPullToRefresh(
         isRefreshing = isRefreshing,
         onRefresh = { isRefreshing = true },
         modifier = Modifier.fillMaxSize(),
@@ -562,7 +563,9 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
     val auraMix by app.auraMix.state.collectAsState()
     val state by store.state.collectAsState()
     val usbStatus by store.usbStatus.collectAsState()
-    val auraSingState by app.auraSing.uiState.collectAsState()
+    val vocalSepAvailable = VocalSepManager.availableState.value
+    val vocalSepEnabled = VocalSepManager.enabledState.value
+    val vocalSepStrength = VocalSepManager.strengthState.value
     var decoderNoticeMode by remember { mutableStateOf<AudioDecoderMode?>(null) }
     DisposableEffect(context, state.usbExclusive) {
         store.refreshUsbStatus()
@@ -579,9 +582,9 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
     val transition = updateTransition(state.fade, label = "audio-fade-setting")
-    val blur by transition.animateFloat(transitionSpec = { tween(220) }, label = "blur") { if (it) 0f else 8f }
+    val blur by transition.animateFloat(transitionSpec = { AuraMotion.scaledTween(220) }, label = "blur") { if (it) 0f else 8f }
     val usbTransition = updateTransition(state.usbExclusive, label = "audio-usb-exclusive-setting")
-    val usbBlur by usbTransition.animateFloat(transitionSpec = { tween(220) }, label = "usb-blur") { if (it) 0f else 8f }
+    val usbBlur by usbTransition.animateFloat(transitionSpec = { AuraMotion.scaledTween(220) }, label = "usb-blur") { if (it) 0f else 8f }
     val usbBufferOptions = listOf(40, 100, 200)
     val usbBufferLabels = listOf(
         tr("audio_usb_buffer_low", "低延迟 (40 ms)"),
@@ -617,7 +620,7 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
             SwitchPreference(tr("audio_fade", "音频淡入淡出"), tr("audio_fade_summary", "播放与暂停时平滑调整音量"), state.fade) {
                 store.audio(fade = it)
             }
-            transition.AnimatedVisibility(visible = { it }, enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+            transition.AnimatedVisibility(visible = { it }, enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)), exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220))) {
                 Box(Modifier.blur(blur.dp)) {
                     SliderPreference(tr("audio_fade_duration", "播放/暂停淡入淡出时长"), state.fadeMs.toFloat(), 100f..3000f, "${state.fadeMs} ms", steps = 28, defaultValue = 600f) { value ->
                         store.audio(ms = value.roundToInt())
@@ -631,7 +634,7 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
             ) {
                 app.auraMix.update { current -> current.copy(enabled = it) }
             }
-            AnimatedVisibility(visible = auraMix.enabled, enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+            AnimatedVisibility(visible = auraMix.enabled, enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)), exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220))) {
                 Column {
                     SwitchPreference(
                         tr("aura_mix_auto", "自动计算衔接时长"),
@@ -645,7 +648,7 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
                             )
                         }
                     }
-                    AnimatedVisibility(visible = !auraMix.autoCalculate && !auraMix.overlapMix, enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+                    AnimatedVisibility(visible = !auraMix.autoCalculate && !auraMix.overlapMix, enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)), exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220))) {
                         SliderPreference(
                             tr("aura_mix_duration", "固定衔接淡化时长"),
                             auraMix.durationMs.toFloat(),
@@ -664,7 +667,7 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
                     ) {
                         app.auraMix.update { current -> current.copy(overlapMix = it) }
                     }
-                    AnimatedVisibility(visible = auraMix.overlapMix, enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+                    AnimatedVisibility(visible = auraMix.overlapMix, enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)), exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220))) {
                         Column {
                             val overlapPresets = listOf(4_000L, 5_000L, 8_000L, 12_000L)
                             val overlapIsPreset = auraMix.overlapDurationMs in overlapPresets
@@ -707,8 +710,8 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
                             }
                             AnimatedVisibility(
                                 visible = auraMix.adaptiveDuration,
-                                enter = fadeIn(tween(220)) + expandVertically(tween(220)),
-                                exit = fadeOut(tween(220)) + shrinkVertically(tween(220)),
+                                enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)),
+                                exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220)),
                             ) {
                                 val tierOptions = listOf(
                                     tr("aura_mix_tier_compact", "紧凑 · 约 5–10 秒"),
@@ -733,7 +736,7 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
                                     app.auraMix.update { current -> current.copy(adaptiveTier = tier) }
                                 }
                             }
-                            AnimatedVisibility(visible = !auraMix.adaptiveDuration && (overlapCustomMode || !overlapIsPreset), enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+                            AnimatedVisibility(visible = !auraMix.adaptiveDuration && (overlapCustomMode || !overlapIsPreset), enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)), exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220))) {
                                 SliderPreference(
                                     tr("aura_mix_overlap_custom_duration", "自定义衔接时长"),
                                     auraMix.overlapDurationMs / 1000f,
@@ -820,8 +823,8 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
             }
             usbTransition.AnimatedVisibility(
                 visible = { it },
-                enter = fadeIn(tween(220)) + expandVertically(tween(220)),
-                exit = fadeOut(tween(220)) + shrinkVertically(tween(220)),
+                enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)),
+                exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220)),
             ) {
                 Box(Modifier.blur(usbBlur.dp)) {
                     Column {
@@ -916,16 +919,32 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
         item { AudioScanGroup(model, open) }
         item {
             Group(tr("experimental_features", "实验性功能")) {
-                Preference(
-                    title = tr("aura_sing_title", "Aura Sing"),
-                    summary = if (auraSingState.enabled) {
-                        tr("aura_sing_entry_enabled_summary", "已开启 · %s").format(
-                            tr(auraSingState.model.labelKey, auraSingState.model.fallbackLabel),
-                        )
-                    } else {
-                        tr("aura_sing_entry_summary", "AI 伴唱与人声/伴奏音轨分离实验性功能")
+                SwitchPreference(
+                    title = tr("vocal_sep_title", "实时人声与伴奏分离"),
+                    summary = when {
+                        !vocalSepAvailable -> tr("vocal_sep_unavailable_summary", "当前安装包未包含实时分离模型")
+                        vocalSepEnabled -> tr("vocal_sep_entry_enabled_summary", "已开启 · %s")
+                            .format(vocalSepSummaryText(vocalSepStrength, true, true))
+                        else -> tr("vocal_sep_entry_summary", "本地实时 AI 人声/伴奏分离，关闭时原声直通")
                     },
-                ) { open("aura_sing") }
+                    checked = vocalSepEnabled,
+                    enabled = vocalSepAvailable,
+                ) { VocalSepManager.setSwitchEnabled(it) }
+                // V3.9.78: 不再单独跳转子页面，开关打开后直接在本项下方展开分离方向与强度滑块。
+                if (vocalSepAvailable && vocalSepEnabled) {
+                    SliderPreference(
+                        title = tr("vocal_sep_strength_title", "向人声方向 / 原声 / 向伴奏方向"),
+                        value = (vocalSepStrength - VocalSepManager.CENTER_STRENGTH) * 200f,
+                        range = -100f..100f,
+                        valueText = vocalSepSummaryText(vocalSepStrength, true, true),
+                        steps = 199,
+                        defaultValue = 100f,
+                        centerValue = 0f,
+                    ) { value ->
+                        val target = VocalSepManager.CENTER_STRENGTH + value.coerceIn(-100f, 100f) / 200f
+                        VocalSepManager.setStrength(target)
+                    }
+                }
             }
         }
     }

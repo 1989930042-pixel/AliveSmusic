@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -203,10 +204,61 @@ internal fun HyperOsGlassNavigation(
         else -> indicatorCenter.value
     }
     val unselectedColor = MiuixTheme.colorScheme.onBackground.copy(alpha = .72f)
+    val barHeightPx = with(density) { height.toPx() }
+    // 圆角路径与材质对象随尺寸/配方稳定复用，避免底栏滑块/呼吸帧反复分配 Path 和 GlassMaterial。
+    val barPath = remember(barWidth, barHeightPx) {
+        Path().apply {
+            addRoundRect(
+                RoundRect(
+                    0f,
+                    0f,
+                    barWidth.toFloat(),
+                    barHeightPx,
+                    CornerRadius(barHeightPx / 2f),
+                ),
+            )
+        }
+    }
+    val followLightPath = remember { Path() }
+    val baseBarMaterial = GlassNavigationBarDefaults.material()
+    val barMaterial = if (transparentSurface) {
+        baseBarMaterial.copy(
+            blurRadius = 0.dp,
+            first = baseBarMaterial.first.copy(color = Color.Transparent),
+            second = baseBarMaterial.second?.copy(color = Color.Transparent),
+            third = baseBarMaterial.third?.copy(color = Color.Transparent),
+        )
+    } else {
+        baseBarMaterial.translucentHyperGlass(recipe)
+    }
+    val baseBarStroke = GlassNavigationBarDefaults.stroke()
+    val barStroke = remember(recipe, transparentSurface, baseBarStroke) {
+        if (transparentSurface) null else baseBarStroke.withNavigationHighlight(recipe)
+    }
+    val shadowScale = recipe.shadowScale()
 
     Box(
         modifier = modifier
             .onSizeChanged { barWidth = it.width }
+            .drawBehind {
+                if (transparentSurface || shadowScale <= .01f) return@drawBehind
+                // 底栏胶囊投影：用少量静态圆角矩形叠出柔和落影，随材质面板的“阴影”强度缩放。
+                // 直接画在底栏节点的背景层，避免额外一个 matchParentSize Canvas 节点。
+                val maxSpread = 7.dp.toPx() * (.68f + .32f * shadowScale.coerceIn(0f, 2f))
+                val baseAlpha = (if (dark) .22f else .10f) * shadowScale.coerceIn(0f, 1.4f)
+                val yOffset = 1.5.dp.toPx()
+                val steps = 6
+                for (i in steps downTo 1) {
+                    val t = i / steps.toFloat()
+                    val spread = maxSpread * t
+                    drawRoundRect(
+                        color = Color.Black.copy(alpha = baseAlpha * ((1f - t) * .32f + .03f)),
+                        topLeft = Offset(-spread, -spread + yOffset),
+                        size = Size(size.width + spread * 2f, size.height + spread * 2f),
+                        cornerRadius = CornerRadius(size.height / 2f + spread),
+                    )
+                }
+            }
             .pointerInput(tabIds.size, barWidth, slotWidth) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -232,29 +284,6 @@ internal fun HyperOsGlassNavigation(
                 }
             },
     ) {
-        if (!transparentSurface) {
-            // 底栏胶囊投影：用少量静态圆角矩形叠出柔和落影，随材质面板的“阴影”强度缩放。
-            // 不再依赖会随可透明玻璃层一起被裁掉的内部阴影，也不会在页面滚动时重复触发 RenderEffect。
-            val shadowScale = recipe.shadowScale()
-            if (shadowScale > .01f) {
-                Canvas(Modifier.matchParentSize().clearAndSetSemantics {}) {
-                    val maxSpread = 7.dp.toPx() * (.68f + .32f * shadowScale.coerceIn(0f, 2f))
-                    val baseAlpha = (if (dark) .22f else .10f) * shadowScale.coerceIn(0f, 1.4f)
-                    val yOffset = 1.5.dp.toPx()
-                    val steps = 6
-                    for (i in steps downTo 1) {
-                        val t = i / steps.toFloat()
-                        val spread = maxSpread * t
-                        drawRoundRect(
-                            color = Color.Black.copy(alpha = baseAlpha * ((1f - t) * .32f + .03f)),
-                            topLeft = Offset(-spread, -spread + yOffset),
-                            size = Size(size.width + spread * 2f, size.height + spread * 2f),
-                            cornerRadius = CornerRadius(size.height / 2f + spread),
-                        )
-                    }
-                }
-            }
-        }
         GlassNavigationBar(
             items = items,
             selectedIndex = selectedIndex,
@@ -266,38 +295,16 @@ internal fun HyperOsGlassNavigation(
             modifier = Modifier.fillMaxWidth(),
             defaultWindowInsetsPadding = false,
             height = height,
-            material = if (transparentSurface) {
-                GlassNavigationBarDefaults.material().let { base ->
-                    base.copy(
-                        blurRadius = 0.dp,
-                        first = base.first.copy(color = Color.Transparent),
-                        second = base.second?.copy(color = Color.Transparent),
-                        third = base.third?.copy(color = Color.Transparent),
-                    )
-                }
-            } else {
-                GlassNavigationBarDefaults.material().translucentHyperGlass(recipe)
-            },
-            stroke = if (transparentSurface) null else GlassNavigationBarDefaults.stroke().withNavigationHighlight(recipe),
+            material = barMaterial,
+            stroke = barStroke,
             selectedColor = Color.Transparent,
             unselectedColor = Color.Transparent,
             // 阴影改由上面的 sibling Canvas 统一绘制，避免和内部阴影重复叠加或受透明图层裁切。
             shadow = null,
         )
 
-        // Restore the inner rim light that the Miuix bar does not know about.
+        // 内晕光是静态层：不读取触摸/滑块动画状态，按压时不会被反复重绘 24 层描边。
         Canvas(Modifier.matchParentSize().clearAndSetSemantics {}) {
-            val barPath = Path().apply {
-                addRoundRect(
-                    RoundRect(
-                        0f,
-                        0f,
-                        size.width,
-                        size.height,
-                        CornerRadius(size.height / 2f),
-                    ),
-                )
-            }
             drawMaterialInnerGlow(
                 path = barPath,
                 scale = recipe.innerGlowScale(),
@@ -306,7 +313,7 @@ internal fun HyperOsGlassNavigation(
             )
         }
 
-        // Only the slider carries the touch light; the bar itself stays calm.
+        // 只有跟手光随按压重绘，且复用同一个 Path 对象，避免每帧分配。
         Canvas(Modifier.matchParentSize().clearAndSetSemantics {}) {
             if (glowProgress <= .01f || recipe.followLight <= 0 || slotWidth <= 0f) return@Canvas
             val indicatorWidth = slotWidth + overhang * 2f
@@ -314,19 +321,18 @@ internal fun HyperOsGlassNavigation(
                 .coerceIn(0f, (size.width - indicatorWidth).coerceAtLeast(0f))
             val top = with(density) { GlassNavigationBarDefaults.IndicatorPaddingVertical.toPx() }
             val bottom = (size.height - top).coerceAtLeast(top + 1f)
-            val path = Path().apply {
-                addRoundRect(
-                    RoundRect(
-                        left,
-                        top,
-                        (left + indicatorWidth).coerceAtMost(size.width),
-                        bottom,
-                        CornerRadius((bottom - top) / 2f),
-                    ),
-                )
-            }
+            followLightPath.reset()
+            followLightPath.addRoundRect(
+                RoundRect(
+                    left,
+                    top,
+                    (left + indicatorWidth).coerceAtMost(size.width),
+                    bottom,
+                    CornerRadius((bottom - top) / 2f),
+                ),
+            )
             drawMaterialFollowLight(
-                path = path,
+                path = followLightPath,
                 center = touch,
                 scale = (recipe.followLight / 100f) * 1.4f * glowProgress,
                 dark = dark,
@@ -411,6 +417,14 @@ internal fun HyperOsGlassSearchButton(
     val color = MiuixTheme.colorScheme.onBackground
     val iconSize = GlassNavigationBarDefaults.IconSize
     val iconBlur = (sin(PI.toFloat() * closeProgress).coerceAtLeast(0f) * 5f).dp
+    val density = LocalDensity.current
+    val glowPath = remember(size, density) {
+        val extent = with(density) { size.toPx() }
+        Path().apply { addOval(Rect(0f, 0f, extent, extent)) }
+    }
+    val material = GlassNavigationBarDefaults.material().translucentHyperGlass(recipe)
+    val stroke = GlassNavigationBarDefaults.stroke().takeIf { backdrop != null }?.withNavigationHighlight(recipe)
+    val shadow = GlassShadows.Float.takeIf { backdrop != null }?.withMaterialShadow(recipe.shadowScale())
     GlassIconButton(
         onClick = {
             if (enabled) {
@@ -426,20 +440,15 @@ internal fun HyperOsGlassSearchButton(
             .materialOptics(CircleShape, recipe, dark, innerGlow = false),
         inheritTopBarMaterial = false,
         backdrop = backdrop,
-        material = GlassNavigationBarDefaults.material().translucentHyperGlass(recipe),
+        material = material,
         size = size,
         fill = MiuixTheme.colorScheme.surfaceContainer,
-        stroke = GlassNavigationBarDefaults.stroke().takeIf { backdrop != null }?.withNavigationHighlight(recipe),
-        shadow = GlassShadows.Float.takeIf { backdrop != null }?.withMaterialShadow(recipe.shadowScale()),
+        stroke = stroke,
+        shadow = shadow,
     ) {
         Canvas(Modifier.fillMaxSize().clearAndSetSemantics {}) {
-            val canvasWidth = this.size.width
-            val canvasHeight = this.size.height
-            val path = Path().apply {
-                addOval(Rect(0f, 0f, canvasWidth, canvasHeight))
-            }
             drawMaterialInnerGlow(
-                path = path,
+                path = glowPath,
                 scale = recipe.innerGlowScale(),
                 dark = dark,
                 rangeScale = recipe.innerGlowRangeScale(),

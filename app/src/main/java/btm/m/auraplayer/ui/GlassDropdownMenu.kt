@@ -262,7 +262,7 @@ fun GlassDropdownMenu(
                 val alpha = if (available) 1f else .42f
                 val chevronRotation by animateFloatAsState(
                     targetValue = if (expanded.value) 180f else 0f,
-                    animationSpec = tween(180),
+                    animationSpec = AuraMotion.scaledTween(180),
                     label = "oneDropdownChevron",
                 )
                 Row(
@@ -463,7 +463,7 @@ internal fun GlassDropdownPopup(
                     spring(dampingRatio = .78f, stiffness = 400f, visibilityThreshold = .0001f),
                 )
             }
-            alpha.animateTo(0f, tween(320))
+            alpha.animateTo(0f, AuraMotion.scaledTween(320))
             fraction.snapTo(0f)
             hostVisible = false
             currentDismissFinished?.invoke()

@@ -18,6 +18,8 @@ internal enum class MemoryPressure { RUNNING_LOW, UI_HIDDEN, COMPLETE }
 internal data class MemoryTrimPlan(
     val clearImageMemory: Boolean = false,
     val clearLlmMemory: Boolean = false,
+    val clearLyricMemory: Boolean = false,
+    val clearPaletteMemory: Boolean = false,
     val trimSpatialCoverMemory: Boolean = false,
     val snapshotPlayback: Boolean = false,
     val persistPlaybackBlocking: Boolean = false,
@@ -26,10 +28,18 @@ internal data class MemoryTrimPlan(
 internal fun memoryTrimPlan(pressure: MemoryPressure): MemoryTrimPlan = when (pressure) {
     // 前台运行低内存只丢翻译这类可重建内存，不清封面/空间封面，避免播放中反复解码导致掉帧。
     MemoryPressure.RUNNING_LOW -> MemoryTrimPlan(clearLlmMemory = true)
-    MemoryPressure.UI_HIDDEN -> MemoryTrimPlan(clearImageMemory = true, trimSpatialCoverMemory = true, snapshotPlayback = true)
+    MemoryPressure.UI_HIDDEN -> MemoryTrimPlan(
+        clearImageMemory = true,
+        clearLyricMemory = true,
+        clearPaletteMemory = true,
+        trimSpatialCoverMemory = true,
+        snapshotPlayback = true,
+    )
     MemoryPressure.COMPLETE -> MemoryTrimPlan(
         clearImageMemory = true,
         clearLlmMemory = true,
+        clearLyricMemory = true,
+        clearPaletteMemory = true,
         trimSpatialCoverMemory = true,
         snapshotPlayback = true,
         persistPlaybackBlocking = true,
@@ -56,7 +66,9 @@ internal fun appCacheResetPlan(lastVersionCode: Int, currentVersionCode: Int): A
     if (lastVersionCode > 0 && lastVersionCode != currentVersionCode) AppCacheResetPlan(
         clearCloudMetadata = true,
         clearCloudLyrics = true,
-        clearArtworkDisk = true,
+        // 封面磁盘缓存按 URL 内容寻址、跨版本仍有效；版本升级后保留，
+        // 避免每次安装新包后的首次冷启动清空 Coil 封面缓存，让私人 FM 卡片与首页封面重新走网络。
+        clearArtworkDisk = false,
         clearSpatialCover = true,
         clearSingTemps = true,
     ) else null
@@ -75,6 +87,13 @@ internal object CacheGovernor {
         if (plan.clearLlmMemory) {
             runCatching { LlmTranslator.clearMemoryCache() }
         }
+        if (plan.clearLyricMemory) {
+            runCatching { app.lyricsRepository.trimMemoryCache() }
+        }
+        if (plan.clearPaletteMemory) {
+            runCatching { btm.m.auraplayer.ui.player.clearArtworkSeedMemoryCaches() }
+            runCatching { btm.m.auraplayer.ui.clearBannerThemePaletteCache() }
+        }
         if (plan.trimSpatialCoverMemory) {
             runCatching { SpatialCoverManager.trimMemory() }
         }
@@ -89,7 +108,6 @@ internal object CacheGovernor {
             PlaybackAudioCache.trimToLimit(app, prefs.audioCacheMaxMb * 1024L * 1024L)
             // Record / spatial caches are bounded at write time; touching them here also prunes orphan dirs.
             SpatialCoverManager.pruneOrphanEntries(app)
-            app.auraSing.cache.trimToLimit()
         }
     }
 

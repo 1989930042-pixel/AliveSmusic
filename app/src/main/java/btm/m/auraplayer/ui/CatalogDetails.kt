@@ -565,6 +565,7 @@ internal fun CatalogDetailPage(
     val hasImmersiveHero = artist || immersiveAlbum
     val openSongActions = LocalSongActions.current
     val songActionsBackdrop = LocalToolbarBackdrop.current
+    val catalogListState = rememberLazyListState()
     val tracks = cloud?.songs ?: collection.songs
     val info = cloud?.catalog
     val albumArtist = remember(info?.artist, collection.subtitle, tracks) {
@@ -631,12 +632,19 @@ internal fun CatalogDetailPage(
         }
     }
     fun openAlbum(album: CatalogAlbum) { model.openCatalogAlbum(album, cloud = collection.key.startsWith("cloud:")) }
-    WheelLazyColumn(pageContentModifier(), contentPadding = PaddingValues(bottom = padding.calculateBottomPadding()),
+    PrefetchNearEnd(
+        listState = catalogListState,
+        enabled = !artist && cloud != null && cloud.hasMore && !cloud.loading && !cloud.failed && tracks.isNotEmpty(),
+    ) {
+        cloud?.let(model::loadMoreCloudSongsFor)
+    }
+    WheelLazyColumn(pageContentModifier(), state = catalogListState, contentPadding = PaddingValues(bottom = padding.calculateBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(0.dp)) {
         if (artist) item("hero") {
             val heroHeight = (LocalAuraLayout.current.width.dp / .95f).coerceIn(360.dp, 500.dp) * ArtistHeroHeightScale
             Box(Modifier.fillMaxWidth().height(heroHeight).then(heroArtworkSource?.modifier ?: Modifier)) {
-                val heroBackdrop = rememberMiuixLayerBackdrop { drawContent() }
+                val heroLiveBlur = LocalAdvancedMaterialEnabled.current && !LocalSeamlessAnimationActive.current.value
+                val heroBackdrop = if (heroLiveBlur) rememberMiuixLayerBackdrop { drawContent() } else null
                 Box(
                     Modifier
                         .matchParentSize()
@@ -654,7 +662,7 @@ internal fun CatalogDetailPage(
                             )
                         },
                 ) {
-                    Box(Modifier.matchParentSize().miuixLayerBackdrop(heroBackdrop)) {
+                    Box(Modifier.matchParentSize().then(if (heroBackdrop != null) Modifier.miuixLayerBackdrop(heroBackdrop) else Modifier)) {
                         if (collection.artwork.isNotBlank()) AsyncImage(collection.artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         if (nowPlayingConfig.artistAnimatedCover && !artistMotionVideoPath.isNullOrBlank()) {
                             AnimatedMotionCoverVideo(
@@ -666,7 +674,8 @@ internal fun CatalogDetailPage(
                         }
                     }
                     // Keep the upper hero crisp; apply MIUIX bottom progressive blur + NowPlaying gradient mix.
-                    if (LocalAdvancedMaterialEnabled.current) {
+                    // 一镜转场期间用静态渐变收口，避免目标页与底栏同时叠加实时玻璃采样。
+                    if (heroLiveBlur && heroBackdrop != null) {
                         Box(Modifier.matchParentSize()
                             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                             .progressiveTextureBlur(
@@ -766,7 +775,8 @@ internal fun CatalogDetailPage(
         } else if (immersiveAlbum && motionVideoPath != null) item("album_immersive_hero") {
             val heroHeight = (LocalAuraLayout.current.width.dp * 1.12f).coerceIn(360.dp, 540.dp)
             Box(Modifier.fillMaxWidth().height(heroHeight).then(heroArtworkSource?.modifier ?: Modifier)) {
-                val heroBackdrop = rememberMiuixLayerBackdrop { drawContent() }
+                val heroLiveBlur = LocalAdvancedMaterialEnabled.current && !LocalSeamlessAnimationActive.current.value
+                val heroBackdrop = if (heroLiveBlur) rememberMiuixLayerBackdrop { drawContent() } else null
                 Box(
                     Modifier
                         .matchParentSize()
@@ -784,7 +794,7 @@ internal fun CatalogDetailPage(
                             )
                         },
                 ) {
-                    Box(Modifier.matchParentSize().miuixLayerBackdrop(heroBackdrop)) {
+                    Box(Modifier.matchParentSize().then(if (heroBackdrop != null) Modifier.miuixLayerBackdrop(heroBackdrop) else Modifier)) {
                         if (collection.artwork.isNotBlank()) AsyncImage(collection.artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         AnimatedMotionCoverVideo(
                             videoPath = motionVideoPath,
@@ -793,7 +803,7 @@ internal fun CatalogDetailPage(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
-                    if (LocalAdvancedMaterialEnabled.current) {
+                    if (heroLiveBlur && heroBackdrop != null) {
                         Box(Modifier.matchParentSize()
                             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                             .progressiveTextureBlur(
@@ -1068,7 +1078,7 @@ private fun CatalogInfoArtworkCard(
                     icon = MiuixIcons.Symbol.Download.toImageVector(),
                     description = downloadDescription,
                     backdrop = coverBackdrop,
-                    collapsedFraction = 1f,
+                    collapsedFraction = { 1f },
                     containerPadding = PaddingValues(0.dp),
                     surfaceAlpha = .24f,
                     onClick = onDownloadClick,
@@ -1400,6 +1410,12 @@ internal fun ArtistContentsPage(
     mode: ArtistContentMode,
 ) {
     val listState = rememberLazyListState()
+    PrefetchNearEnd(
+        listState = listState,
+        enabled = mode == ArtistContentMode.SONGS && cloud != null && cloud.hasMore && !cloud.loading && !cloud.failed && !cloud.songs.isEmpty(),
+    ) {
+        cloud?.let(model::loadMoreCloudSongsFor)
+    }
     if (mode == ArtistContentMode.SONGS) {
         val tracks = cloud?.songs ?: collection.songs
         var wasEmpty by remember(collection.key) { mutableStateOf(tracks.isEmpty()) }
@@ -1410,7 +1426,11 @@ internal fun ArtistContentsPage(
             wasEmpty = tracks.isEmpty()
         }
         WheelLazyColumn(pageContentModifier(), state = listState, contentPadding = padding) {
-            itemsIndexed(tracks, key = { _, it -> it.key }) { index, song -> SongRow(song, model, { model.playCollectionFromTap(tracks, index, cloud) }) }
+            itemsIndexed(tracks, key = { _, it -> it.key }, contentType = { _, _ -> "artist_songs_row" }) { index, song ->
+                Box {
+                    SongRow(song, model, { model.playCollectionFromTap(tracks, index, cloud) })
+                }
+            }
             if (cloud != null && (cloud.loading || cloud.failed || cloud.hasMore)) {
                 item(if (tracks.isEmpty()) "initial_more" else "more") {
                     CloudPagingFooter(cloud.loading, cloud.failed) { model.loadMoreCloudSongsFor(cloud) }

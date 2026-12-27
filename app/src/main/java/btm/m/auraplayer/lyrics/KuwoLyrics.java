@@ -87,10 +87,11 @@ final class KuwoLyrics {
     private static Found fetch(NcmLyrics.Query q, boolean[] answered) throws Exception {
         long started = android.os.SystemClock.uptimeMillis();
         LyricMatch.Wanted w = new LyricMatch.Wanted(q);
-        LyricMatch.Pick p = LyricMatch.best(search(q.title + ' ' + q.artist, answered), w);
+        String title = TrackName.untranslated(q.title);
+        LyricMatch.Pick p = LyricMatch.best(search(title + ' ' + q.artist, answered), w);
         if (!p.passes() && w.multiCredit() && (p.candidate == null || !p.artistMatched)) {
             LyricMatch.Pick retry = LyricMatch.best(
-                    search(q.album.isEmpty() ? q.title : q.title + ' ' + q.album, answered), w);
+                    search(q.album.isEmpty() ? title : title + ' ' + q.album, answered), w);
             if (retry.score > p.score) p = retry;
         }
         if (p.candidate != null) {

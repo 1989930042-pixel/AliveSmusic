@@ -770,9 +770,23 @@ class NeteaseApi(
             rows.optJSONObject(index)?.optLong("id")?.takeIf { it > 0 }
         }.distinct()
         if (ids.isEmpty()) return emptyList()
-        val details = request("song/detail", mapOf("ids" to ids.joinToString(",")))
-        val songs = parseSongs(details.optJSONArray("songs") ?: JSONArray()).associateBy { it.id }
-        return ids.mapNotNull(songs::get)
+        // personal_fm 返回行本身通常已带歌名/歌手/专辑/封面/时长，优先直接解析，
+        // 省掉旧链路里必走的第二次串行 song/detail 请求；只有字段不全的歌曲才补齐详情。
+        val directById = HashMap<Long, Song>(rows.length())
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val parsed = runCatching { parseSongs(JSONArray().put(row)).firstOrNull() }.getOrNull() ?: continue
+            if (parsed.id > 0L && parsed.title.isNotBlank() && parsed.artist.isNotBlank() &&
+                parsed.duration > 0L && parsed.artwork.isNotBlank()
+            ) {
+                directById[parsed.id] = parsed
+            }
+        }
+        val missing = ids.filter { it !in directById }
+        if (missing.isEmpty()) return ids.mapNotNull(directById::get)
+        val details = request("song/detail", mapOf("ids" to missing.joinToString(",")))
+        val detailed = parseSongs(details.optJSONArray("songs") ?: JSONArray()).associateBy { it.id }
+        return ids.mapNotNull { directById[it] ?: detailed[it] }
     }
     suspend fun similarSongs(songId: Long, limit: Int = 20, offset: Int = 0): List<Song> {
         if (songId <= 0L) return emptyList()

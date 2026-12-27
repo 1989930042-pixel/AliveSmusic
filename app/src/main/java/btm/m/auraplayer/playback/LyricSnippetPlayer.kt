@@ -99,17 +99,17 @@ internal class LyricSnippetPlayer(
                 val trackId = uri.lastPathSegment
                 if (trackId != null && (host == "netease" || host == "qqmusic" || host == "kugou")) {
                     val prefs = PlaybackPreferences(appContext)
-                    val requestedLevel = uri.getQueryParameter("quality") ?: prefs.defaultQualityForProvider(
-                        when (host) {
-                            "qqmusic" -> btm.m.auraplayer.data.PROVIDER_QQ
-                            "kugou" -> btm.m.auraplayer.data.PROVIDER_KUGOU
-                            else -> ""
-                        },
-                    ).level
+                    val provider = when (host) {
+                        "qqmusic" -> btm.m.auraplayer.data.PROVIDER_QQ
+                        "kugou" -> btm.m.auraplayer.data.PROVIDER_KUGOU
+                        else -> ""
+                    }
+                    val requestedLevel = uri.getQueryParameter("quality")
+                        ?: prefs.defaultQualityForProvider(provider).level
                     val requestedQuality = StreamQuality.entries.firstOrNull { it.level == requestedLevel }
                         ?: StreamQuality.STANDARD
                     val metered = NetworkTrafficPolicy.isMetered(appContext)
-                    val targetQuality = prefs.effectiveQuality(requestedQuality, metered)
+                    val targetQuality = prefs.effectiveQuality(provider, requestedQuality, metered)
                     val scope = when (host) {
                         "netease" -> app.neteaseAudioCacheScope()
                         "qqmusic" -> app.qqAudioCacheScope()

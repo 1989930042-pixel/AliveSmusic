@@ -27,3 +27,23 @@ enum class SongSort(val key: String) {
 
     companion object { fun fromKey(key: String) = entries.firstOrNull { it.key == key } ?: DEFAULT }
 }
+/** 歌单详情最终展示顺序：倒序分页存储的歌曲先还原为官方正序，再排序并应用正/倒序开关。 */
+fun playlistDisplayTracks(
+    raw: List<Song>,
+    sort: SongSort,
+    reversed: Boolean,
+    reversedPaging: Boolean,
+): List<Song> {
+    // 默认排序就是原顺序的正/反序，直接用零拷贝视图，避免每次分页追加都对整张歌单做全表反转复制。
+    if (sort == SongSort.DEFAULT) {
+        return when {
+            reversedPaging && reversed -> raw
+            reversedPaging && !reversed -> raw.asReversed()
+            !reversedPaging && reversed -> raw.asReversed()
+            else -> raw
+        }
+    }
+    val base = if (reversedPaging) raw.asReversed() else raw
+    val sorted = sort.applyToPlaylist(base)
+    return if (reversed) sorted.asReversed() else sorted
+}

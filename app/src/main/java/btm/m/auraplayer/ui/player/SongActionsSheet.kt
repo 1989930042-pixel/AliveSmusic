@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -76,11 +78,12 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
     LaunchedEffect(song.key) { artists = model.resolveSongArtists(song) }
     val historyRevision = model.history.revision
     val favorite = model.isFavorite(song)
-    val favScale by animateFloatAsState(
-        targetValue = if (favorite) 1f else 0.9f,
-        animationSpec = AuraMotion.standard(),
-        label = "favoriteScale",
-    )
+    val favScale by rememberFavoriteBounce(favorite)
+    val haptic = LocalHapticFeedback.current
+    val toggleFavoriteWithFeedback: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+        model.toggleFavorite(song)
+    }
     val isOneUi = expressive == null && LocalAppUiStyle.current == AppUiStyle.ONE
     @Composable fun action(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, summary: String? = null,
                             enabled: Boolean = true, position: SheetItemPosition = SheetItemPosition.SINGLE, onClick: () -> Unit) {
@@ -127,7 +130,7 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
                         Text(listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "), color = expressive.secondaryInk,
                             fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton(onClick = { model.toggleFavorite(song) }, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = toggleFavoriteWithFeedback, modifier = Modifier.size(44.dp)) {
                         Image(painterResource(if (favorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite),
                             if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"),
                             Modifier.size(24.dp).graphicsLayer { scaleX = favScale; scaleY = favScale },
@@ -142,7 +145,7 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
                         Text(listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "), color = foreground.copy(alpha = .68f),
                             fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton(onClick = { model.toggleFavorite(song) }, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = toggleFavoriteWithFeedback, modifier = Modifier.size(48.dp)) {
                         Image(painterResource(if (favorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite),
                             if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"),
                             Modifier.size(26.dp).graphicsLayer { scaleX = favScale; scaleY = favScale }, colorFilter = ColorFilter.tint(foreground))
@@ -317,7 +320,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                     kugouOwn.forEach { playlist ->
                         BasicComponent(title = playlist.name, summary = tr("kugou_playlist", "酷狗歌单"),
                             enabled = !busy && song.isKugou,
-                            startAction = { Artwork(playlist.artwork, Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
+                            startAction = { Artwork(rememberPlaylistCover(model, playlist), Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
                             onClick = {
                                 busy = true; failed = false
                                 model.kugouAddSongToPlaylist(playlist, song) { success ->
@@ -341,7 +344,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                     )
                     qqOwn.forEach { playlist ->
                         BasicComponent(title = playlist.name, summary = tr("qq_playlist", "QQ音乐歌单"), enabled = false,
-                            startAction = { Artwork(playlist.artwork, Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
+                            startAction = { Artwork(rememberPlaylistCover(model, playlist), Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
                             onClick = {})
                     }
                 }
@@ -359,7 +362,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                     neteaseOwn.forEach { playlist ->
                         BasicComponent(title = playlist.name, summary = tr("cloud_playlist", "云端歌单"),
                             enabled = !busy && song.netease,
-                            startAction = { Artwork(playlist.artwork, Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
+                            startAction = { Artwork(rememberPlaylistCover(model, playlist), Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
                             onClick = { busy = true; failed = false; model.addSongToCloudPlaylist(playlist, song) { success ->
                                 busy = false; failed = !success; if (success) dismiss()
                             } })

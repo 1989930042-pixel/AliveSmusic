@@ -19,6 +19,7 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -440,8 +441,8 @@ internal fun LyricShareRoute(
             ) {
                 AnimatedVisibility(
                     visible = !generated && selected.isNotEmpty(),
-                    enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = .88f),
-                    exit = fadeOut(tween(140)) + scaleOut(tween(160), targetScale = .92f),
+                    enter = fadeIn(AuraMotion.scaledTween(180)) + scaleIn(AuraMotion.scaledTween(220), initialScale = .88f),
+                    exit = fadeOut(AuraMotion.scaledTween(140)) + scaleOut(AuraMotion.scaledTween(160), targetScale = .92f),
                 ) {
                     val toolbarModifier = Modifier.graphicsLayer {
                         if (enterActive) {
@@ -514,8 +515,8 @@ internal fun LyricShareRoute(
         AnimatedContent(
             targetState = generated,
             transitionSpec = {
-                (fadeIn(tween(220, easing = FastOutSlowInEasing)) + scaleIn(tween(220), initialScale = .98f))
-                    .togetherWith(fadeOut(tween(170)))
+                (fadeIn(AuraMotion.scaledTween(220, easing = FastOutSlowInEasing)) + scaleIn(AuraMotion.scaledTween(220), initialScale = .98f))
+                    .togetherWith(fadeOut(AuraMotion.scaledTween(170)))
             },
             modifier = Modifier.fillMaxSize(),
             label = "lyricShareSteps",
@@ -943,7 +944,7 @@ private fun LyricToolbarActionItem(
 ) {
     val activeTint by animateColorAsState(
         targetValue = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-        animationSpec = tween(180),
+        animationSpec = AuraMotion.scaledTween(180),
         label = "lyricToolbarActionTint",
     )
     Column(
@@ -1198,10 +1199,10 @@ private fun SelectLyricsStep(
                                 val checked = index in selected
                                 val highlight by animateColorAsState(
                                     if (checked) MiuixTheme.colorScheme.primary.copy(alpha = .14f) else Color.Transparent,
-                                    tween(200),
+                                    AuraMotion.scaledTween(200),
                                     label = "lyricRowBg",
                                 )
-                                val checkScale by animateFloatAsState(if (checked) 1f else .85f, tween(200), label = "lyricRowCheck")
+                                val checkScale by animateFloatAsState(if (checked) 1f else .85f, AuraMotion.scaledTween(200), label = "lyricRowCheck")
                                 val rowTracker = if (index == initialIndex) {
                                     Modifier.onGloballyPositioned { coords ->
                                         if (transition?.active == true) transition.targetRowBounds = coords.boundsInWindow()
@@ -1342,10 +1343,37 @@ private fun SharePosterStep(
     val qualities = LyricShareImageQuality.entries
     val filters = LyricShareFilter.entries
     val previewBackdrop = rememberLayerBackdrop { drawContent() }
+    val templateHaptics = LocalHapticFeedback.current
+    val reduceMotion = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
+    val templateFlip = remember { Animatable(1f) }
+    var lastFlippedTemplateId by remember { mutableStateOf(activeTemplate.id) }
+    LaunchedEffect(activeTemplate.id) {
+        if (lastFlippedTemplateId == activeTemplate.id) return@LaunchedEffect
+        lastFlippedTemplateId = activeTemplate.id
+        if (reduceMotion) {
+            templateFlip.snapTo(1f)
+        } else {
+            templateFlip.snapTo(0f)
+            templateFlip.animateTo(1f, AuraMotion.scaledTween(420, easing = FastOutSlowInEasing))
+        }
+    }
     WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "posterPreview") {
             SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(12.dp)) {
                 Box(Modifier.fillMaxWidth()) {
+                    // 3D 翻牌只作用于外层预览；posterLayer 始终录制未旋转的原始卡片，导出不受翻牌角度影响。
+                    Box(
+                        Modifier.fillMaxWidth().graphicsLayer {
+                            val flip = templateFlip.value
+                            rotationY = (flip - 1f) * 82f
+                            val s = .94f + .06f * flip
+                            scaleX = s
+                            scaleY = s
+                            alpha = .30f + .70f * flip
+                            cameraDistance = 14f * density
+                            transformOrigin = TransformOrigin.Center
+                        }
+                    ) {
                     Box(
                         Modifier.fillMaxWidth()
                             .layerBackdrop(previewBackdrop)
@@ -1383,11 +1411,12 @@ private fun SharePosterStep(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    }
                     androidx.compose.animation.AnimatedVisibility(
                         visible = activeTemplate.lightPaper,
-                        enter = fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-                            scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.85f),
-                        exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.85f),
+                        enter = fadeIn(AuraMotion.scaledTween(240, easing = FastOutSlowInEasing)) +
+                            scaleIn(AuraMotion.scaledTween(240, easing = FastOutSlowInEasing), initialScale = 0.85f),
+                        exit = fadeOut(AuraMotion.scaledTween(180)) + scaleOut(AuraMotion.scaledTween(180), targetScale = 0.85f),
                         modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp),
                     ) {
                         InteractiveToolbarGlass(
@@ -1401,8 +1430,8 @@ private fun SharePosterStep(
                                 AnimatedContent(
                                     targetState = paperDarkMode,
                                     transitionSpec = {
-                                        (fadeIn(tween(220)) + scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.78f))
-                                            .togetherWith(fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.78f))
+                                        (fadeIn(AuraMotion.scaledTween(220)) + scaleIn(AuraMotion.scaledTween(240, easing = FastOutSlowInEasing), initialScale = 0.78f))
+                                            .togetherWith(fadeOut(AuraMotion.scaledTween(160)) + scaleOut(AuraMotion.scaledTween(160), targetScale = 0.78f))
                                     },
                                     label = "paperDarkModeIcon",
                                 ) { isDark ->
@@ -1432,7 +1461,12 @@ private fun SharePosterStep(
                         Column(
                             Modifier.width(82.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .clickable { onTemplateSelected(item.id) }
+                                .clickable {
+                                    if (!selected) {
+                                        templateHaptics.performAuraConfirm()
+                                        onTemplateSelected(item.id)
+                                    }
+                                }
                                 .padding(2.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {

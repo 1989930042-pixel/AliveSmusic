@@ -43,7 +43,6 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
     lateinit var llmTranslation: btm.m.auraplayer.lyrics.LlmTranslationSettings; private set
     lateinit var rearPrivilege: btm.m.auraplayer.rear.RearScreenPrivilegeManager; private set
     lateinit var effects: btm.m.auraplayer.audio.EffectsStore; private set
-    lateinit var auraSing: btm.m.auraplayer.sing.AuraSingEngine; private set
     lateinit var auraMix: btm.m.auraplayer.auramix.AuraMixSettings; private set
     lateinit var settings: AuraSettings; private set
     lateinit var cutoutRing: CutoutRingSettings; private set
@@ -90,6 +89,7 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        TrafficUsageReport.markProcessStart()
         CrashLogStore.install(this)
         JankRecorder.install(this)
         settings = AuraSettings(this)
@@ -101,7 +101,8 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         rearPrivilege = btm.m.auraplayer.rear.RearScreenPrivilegeManager(this)
         effects = btm.m.auraplayer.audio.EffectsStore(this)
         effects.registerProcessUsbMonitor()
-        auraSing = btm.m.auraplayer.sing.AuraSingEngine(this)
+        // 实时 MSS 人声/伴奏分离（PEACE-MUSIC 移植）：启动时探测随包模型并恢复用户开关/方向。
+        btm.m.auraplayer.vocalsep.VocalSepManager.init(this)
         auraMix = btm.m.auraplayer.auramix.AuraMixSettings(this)
         history = LibraryHistory(this)
         lyricBookmarks = LyricBookmarkStore(this)
@@ -155,6 +156,7 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         startupScope.launch {
             delay(650L)
             withContext(Dispatchers.IO) {
+                purgeLegacyAuraSingData()
                 runCatching { CacheGovernor.resetCachesAfterUpdate(this@AuraApplication) }
                 runCatching { CacheGovernor.runHousekeeping(this@AuraApplication) }
                 runCatching { btm.m.auraplayer.download.MusicDownloads.resume(this@AuraApplication) }
@@ -164,6 +166,20 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             }
         }
     }
+    /**
+     * 旧 Aura Sing 的离线 ONNX 分离已整体移除。清理它下载/生成的大模型、缓存词干与临时解码文件，
+     * 释放用户磁盘；共享的 QNN 运行库仍被“空间封面”使用，不在此处删除。
+     */
+    private fun purgeLegacyAuraSingData() {
+        listOf(
+            filesDir.resolve("aura_sing_models"),
+            filesDir.resolve("aura_sing_cache"),
+            filesDir.resolve("aura_sing_qnn_cache"),
+            cacheDir.resolve("aura_sing_tmp"),
+        ).forEach { dir -> runCatching { dir.deleteRecursively() } }
+        runCatching { getSharedPreferences("aura.sing.v1", MODE_PRIVATE).edit().clear().apply() }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         cutoutRingController.onConfigurationChanged()

@@ -8,6 +8,7 @@ import coil3.intercept.Interceptor
 import coil3.request.ImageResult
 import coil3.size.Dimension
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -30,9 +31,16 @@ object CloudHttpClient {
     val api: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectionPool(pool)
+            // 默认每主机 5 并发在冷启动时会把私人 FM/首页尾请求排到第二波，放宽到 12 让首屏请求真正并行。
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 12
+            })
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(false)
+            // 仅观察请求/响应正文字节，不包装响应体、不改变请求线程与超时。
+            .eventListener(TrafficMeter.listener(TrafficMeter.CATEGORY_API))
             .build()
     }
 
@@ -44,6 +52,7 @@ object CloudHttpClient {
             .readTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
+            .eventListener(TrafficMeter.listener(TrafficMeter.CATEGORY_MEDIA))
             // CDN 对 Referer/UA 做防盗链校验：三平台各自使用对应来源，避免把网易云
             // Referer 发给 QQ/酷狗 CDN 后被 403 拒绝（表现为无法播放或反复重试）。
             .addInterceptor { chain ->

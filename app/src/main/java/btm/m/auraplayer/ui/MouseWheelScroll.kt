@@ -13,7 +13,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -27,6 +30,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * 带鼠标滚轮支持的垂直 LazyColumn。
@@ -81,16 +85,47 @@ fun WheelLazyColumn(
             }
         }
     }
-    LazyColumn(
-        modifier = modifier.then(wheelModifier),
-        state = state,
-        contentPadding = contentPadding,
-        reverseLayout = reverseLayout,
-        verticalArrangement = verticalArrangement,
-        horizontalAlignment = horizontalAlignment,
-        flingBehavior = flingBehavior,
-        userScrollEnabled = userScrollEnabled,
-        overscrollEffect = overscrollEffect,
-        content = content,
-    )
+    // 整页任意列表滚动时，统一让尚未发起的封面请求与装饰动效暂停，停稳后再恢复；
+    // 只读派生的滚动布尔值，列表滚动本身不会重组行内容。
+    val scrolling by remember(state) { derivedStateOf { state.isScrollInProgress } }
+    CompositionLocalProvider(LocalFastScrolling provides scrolling) {
+        LazyColumn(
+            modifier = modifier.then(wheelModifier),
+            state = state,
+            contentPadding = contentPadding,
+            reverseLayout = reverseLayout,
+            verticalArrangement = verticalArrangement,
+            horizontalAlignment = horizontalAlignment,
+            flingBehavior = flingBehavior,
+            userScrollEnabled = userScrollEnabled,
+            overscrollEffect = overscrollEffect,
+            content = content,
+        )
+    }
+}
+
+/**
+ * 距离列表底部约 [threshold] 项时提前触发下一页加载，避免滚到分页尾部才出现加载等待。
+ * 只在可见区间变化时检查，不读取正式组合期状态。
+ */
+@Composable
+internal fun PrefetchNearEnd(
+    listState: LazyListState,
+    enabled: Boolean,
+    threshold: Int = 10,
+    onLoadMore: () -> Unit,
+) {
+    val latestOnLoadMore = rememberUpdatedState(onLoadMore)
+    val latestEnabled = rememberUpdatedState(enabled)
+    LaunchedEffect(listState, threshold) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to info.totalItemsCount
+        }.distinctUntilChanged().collect { (lastVisible, total) ->
+            if (latestEnabled.value && total > 0 && lastVisible >= total - threshold) {
+                latestOnLoadMore.value()
+            }
+        }
+    }
 }

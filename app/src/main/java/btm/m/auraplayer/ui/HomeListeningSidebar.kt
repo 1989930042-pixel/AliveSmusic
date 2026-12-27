@@ -952,7 +952,7 @@ private fun SidebarPeriodTabRow(
                 val isSelected = period == selected
                 val textColor by animateColorAsState(
                     targetValue = if (isSelected) activeText else scheme.onSurfaceVariantSummary,
-                    animationSpec = tween(180),
+                    animationSpec = AuraMotion.scaledTween(180),
                     label = "sidebarPeriodTabText",
                 )
                 Box(
@@ -1030,7 +1030,7 @@ private fun SidebarDurationCard(
             AnimatedContent(
                 targetState = snapshot.dateLabel,
                 transitionSpec = {
-                    (fadeIn(tween(220)) + slideInVertically(AuraMotion.standard()) { it / 3 }) togetherWith
+                    (fadeIn(AuraMotion.scaledTween(220)) + slideInVertically(AuraMotion.standard()) { it / 3 }) togetherWith
                         (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 3 })
                 },
                 label = "sidebarDateLabel",
@@ -1116,7 +1116,7 @@ private fun SidebarDurationCard(
                 AnimatedContent(
                     targetState = timeSlotLabel(snapshot.peakTimeSlot),
                     transitionSpec = {
-                        (fadeIn(tween(220)) + slideInVertically(AuraMotion.standard()) { it / 3 }) togetherWith
+                        (fadeIn(AuraMotion.scaledTween(220)) + slideInVertically(AuraMotion.standard()) { it / 3 }) togetherWith
                             (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 3 })
                     },
                     label = "sidebarPeakSlot",
@@ -1343,7 +1343,7 @@ private fun SidebarTopSongsCard(
                 targetState = stat,
                 contentKey = { it.song.key },
                 transitionSpec = {
-                    (fadeIn(tween(240)) + scaleIn(AuraMotion.standard(), initialScale = 0.96f)) togetherWith
+                    (fadeIn(AuraMotion.scaledTween(240)) + scaleIn(AuraMotion.standard(), initialScale = 0.96f)) togetherWith
                         (fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.96f))
                 },
                 label = "sidebarTopSongRow_$index",
@@ -1451,7 +1451,7 @@ private fun SidebarTopAlbumCard(
         targetState = stat,
         contentKey = { it.key },
         transitionSpec = {
-            (fadeIn(tween(240)) + scaleIn(AuraMotion.standard(), initialScale = 0.96f)) togetherWith
+            (fadeIn(AuraMotion.scaledTween(240)) + scaleIn(AuraMotion.standard(), initialScale = 0.96f)) togetherWith
                 (fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.96f))
         },
         modifier = modifier,

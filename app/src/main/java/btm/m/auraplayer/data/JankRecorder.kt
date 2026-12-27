@@ -7,7 +7,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.view.FrameMetrics
 import android.view.Window
@@ -82,18 +83,15 @@ object JankRecorder {
         var refreshRateHz: Float,
     )
 
-    private data class FrameKey(
-        val screen: String,
-        val intendedVsyncNs: Long,
-        val vsyncNs: Long,
-        val totalNs: Long,
-        val layoutNs: Long,
-        val drawNs: Long,
-        val gpuNs: Long,
-    )
-
     private val lock = Any()
-    private val handler = Handler(Looper.getMainLooper())
+    // FrameMetrics 回调直接投递到低优先级后台 HandlerThread，主线程不再读指标、加锁或建事件对象。
+    private val metricsThread by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        HandlerThread("JankRecorder-metrics", Process.THREAD_PRIORITY_BACKGROUND).apply {
+            isDaemon = true
+            start()
+        }
+    }
+    private val handler by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { Handler(metricsThread.looper) }
     private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "JankRecorder-io").apply { isDaemon = true }
     }
@@ -105,7 +103,11 @@ object JankRecorder {
     private var loaded = false
     private var dirty = false
     private var pendingReset = false
-    private var lastDedupKey: FrameKey? = null
+    private var dedupValid = false
+    private var dedupScreen = ""
+    private var dedupIntendedVsyncNs = 0L
+    private var dedupVsyncNs = 0L
+    private var dedupTotalNs = 0L
     private var lastPersistRequestAt = 0L
     @Volatile private var monitoringEnabled = true
 
@@ -222,46 +224,52 @@ object JankRecorder {
         activity.windowManager?.defaultDisplay?.refreshRate ?: 60f
     }.getOrDefault(60f).coerceIn(10f, 240f)
 
-    private fun rawMetric(metrics: FrameMetrics, id: Int): Long =
-        runCatching { metrics.getMetric(id) }.getOrDefault(0L)
+    private fun metricOrZero(metrics: FrameMetrics, id: Int): Long =
+        try { metrics.getMetric(id) } catch (_: Throwable) { 0L }
 
     private fun metricMs(metrics: FrameMetrics, id: Int): Float {
-        val ns = rawMetric(metrics, id)
+        val ns = metricOrZero(metrics, id)
         return if (ns > 0L) ns / 1_000_000f else 0f
     }
 
     private fun record(screen: String, metrics: FrameMetrics, refreshRateHz: Float) {
-        val totalNs = rawMetric(metrics, FrameMetrics.TOTAL_DURATION)
-        if (totalNs <= 0L || totalNs > 2_000_000_000L) return
-        val layoutNs = rawMetric(metrics, FrameMetrics.LAYOUT_MEASURE_DURATION)
-        val drawNs = rawMetric(metrics, FrameMetrics.DRAW_DURATION)
-        val gpuNs = rawMetric(metrics, FrameMetrics.GPU_DURATION)
-        val key = FrameKey(
-            screen = screen,
-            intendedVsyncNs = rawMetric(metrics, FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
-            vsyncNs = rawMetric(metrics, FrameMetrics.VSYNC_TIMESTAMP),
-            totalNs = totalNs,
-            layoutNs = layoutNs,
-            drawNs = drawNs,
-            gpuNs = gpuNs,
-        )
-        // 部分 ROM 会连续回调两次完全相同的 FrameMetrics，按帧特征去重，避免重复计数。
-        synchronized(lock) {
-            if (key == lastDedupKey) return
-            lastDedupKey = key
+        // 普通帧只读 5 个必要指标（总时长、首帧标记、截止时间与去重特征），布局/绘制/GPU 仅在判定为卡顿后才读。
+        val totalNs: Long
+        val intendedVsyncNs: Long
+        val vsyncNs: Long
+        val firstDraw: Boolean
+        val deadlineNs: Long
+        try {
+            totalNs = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+            if (totalNs <= 0L || totalNs > 2_000_000_000L) return
+            intendedVsyncNs = metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+            vsyncNs = metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP)
+            firstDraw = metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L
+            deadlineNs = metrics.getMetric(FrameMetrics.DEADLINE)
+        } catch (_: Throwable) {
+            return
         }
         val refresh = refreshRateHz.coerceIn(10f, 240f)
         val budgetNs = (1_000_000_000.0 / refresh).toLong().coerceAtLeast(1L)
-        val firstDraw = rawMetric(metrics, FrameMetrics.FIRST_DRAW_FRAME) == 1L
-        val deadlineNs = rawMetric(metrics, FrameMetrics.DEADLINE)
         val hasDeadline = deadlineNs in 1L..1_000_000_000L
         val jankThresholdNs = if (hasDeadline) deadlineNs else (budgetNs * 1.5).toLong()
         val severeThresholdNs = if (hasDeadline) deadlineNs * 2L else (budgetNs * 2.5).toLong()
         synchronized(lock) {
+            // 部分 ROM 会连续回调两次完全相同的 FrameMetrics，用原始字段去重，不再每帧创建 FrameKey。
+            if (dedupValid && dedupScreen == screen && dedupIntendedVsyncNs == intendedVsyncNs &&
+                dedupVsyncNs == vsyncNs && dedupTotalNs == totalNs) return
+            dedupValid = true
+            dedupScreen = screen
+            dedupIntendedVsyncNs = intendedVsyncNs
+            dedupVsyncNs = vsyncNs
+            dedupTotalNs = totalNs
             // FrameMetrics 文档明确建议首次窗口布局帧不参与 jank 判定，也不计入累计帧数。
             if (firstDraw) return
             totalFrames++
             if (totalNs <= jankThresholdNs) return
+            val layoutNs = metricOrZero(metrics, FrameMetrics.LAYOUT_MEASURE_DURATION)
+            val drawNs = metricOrZero(metrics, FrameMetrics.DRAW_DURATION)
+            val gpuNs = metricOrZero(metrics, FrameMetrics.GPU_DURATION)
             val totalMs = totalNs / 1_000_000f
             val severe = totalNs > severeThresholdNs
             jankFrames++
@@ -361,7 +369,7 @@ object JankRecorder {
         maxFrameMs = 0f
         screenJankCounts.clear()
         events.clear()
-        lastDedupKey = null
+        dedupValid = false
         sessionStartMs = System.currentTimeMillis()
     }
 
@@ -374,6 +382,7 @@ object JankRecorder {
         maxFrameMs = summary.maxFrameMs
         screenJankCounts.clear()
         screenJankCounts.putAll(summary.screenJankCounts)
+        dedupValid = false
         events.clear()
         events.addAll(summary.events.slice(0 until minOf(summary.events.size, MAX_EVENTS)))
     }

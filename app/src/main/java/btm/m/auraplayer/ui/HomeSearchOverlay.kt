@@ -82,6 +82,8 @@ import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -284,6 +286,12 @@ internal fun HomeSearchOverlay(
             ) { snapshot ->
                 val listState = rememberLazyListState()
                 val resultColumns = if (LocalAuraLayout.current.tablet || landscapeLayout) 2 else 1
+                var resultsRevealNonce by remember { mutableLongStateOf(0L) }
+                var wasSearching by remember { mutableStateOf(searching) }
+                LaunchedEffect(searching, snapshot.query, snapshot.results.isNotEmpty()) {
+                    if (wasSearching && !searching && snapshot.results.isNotEmpty()) resultsRevealNonce++
+                    wasSearching = searching
+                }
                 WheelLazyColumn(
                     Modifier.fillMaxSize().imePadding(),
                     state = listState,
@@ -344,23 +352,29 @@ internal fun HomeSearchOverlay(
                         itemsIndexed(
                             resultRows,
                             key = { _, row -> row.joinToString("|") { it.key } },
-                        ) { _, row ->
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) { rowIndex, row ->
+                            AuraStaggeredEntry(
+                                key = "search-results:$resultsRevealNonce:${row.joinToString("|") { it.key }}",
+                                index = rowIndex,
+                                modifier = Modifier.fillMaxWidth().animateItem(),
                             ) {
-                                row.forEach { result ->
-                                    Box(Modifier.weight(1f)) {
-                                        SearchGlassCard(base, navigationStyle, material, dark, colorStyle, plain = true) {
-                                            SearchResultPreference(
-                                                result = result,
-                                                enabled = interactionEnabled && (enabled || !result.requiresService) && expanded && contentAlpha > .98f && snapshot.query == query,
-                                                onClick = result.onClick,
-                                            )
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    row.forEach { result ->
+                                        Box(Modifier.weight(1f)) {
+                                            SearchGlassCard(base, navigationStyle, material, dark, colorStyle, plain = true) {
+                                                SearchResultPreference(
+                                                    result = result,
+                                                    enabled = interactionEnabled && (enabled || !result.requiresService) && expanded && contentAlpha > .98f && snapshot.query == query,
+                                                    onClick = result.onClick,
+                                                )
+                                            }
                                         }
                                     }
+                                    repeat(resultColumns - row.size) { Spacer(Modifier.weight(1f)) }
                                 }
-                                repeat(resultColumns - row.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
@@ -472,29 +486,31 @@ private fun SearchSuggestionSection(
             style = MiuixTheme.textStyles.footnote1,
             color = colors.onSurfaceVariantSummary,
         )
-        suggestions.take(8).forEach { term ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = enabled) { onSelect(term) }
-                    .padding(start = 20.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    MiuixIcons.Symbol.Search.toImageVector(),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = colors.onSurfaceVariantSummary.copy(alpha = if (enabled) .8f else .38f),
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    term,
-                    modifier = Modifier.weight(1f),
-                    style = MiuixTheme.textStyles.body2,
-                    color = colors.onSurface.copy(alpha = if (enabled) 1f else .38f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        suggestions.take(8).forEachIndexed { index, term ->
+            AuraStaggeredEntry(key = "suggestion:$term", index = index, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = enabled) { onSelect(term) }
+                        .padding(start = 20.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        MiuixIcons.Symbol.Search.toImageVector(),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = colors.onSurfaceVariantSummary.copy(alpha = if (enabled) .8f else .38f),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        term,
+                        modifier = Modifier.weight(1f),
+                        style = MiuixTheme.textStyles.body2,
+                        color = colors.onSurface.copy(alpha = if (enabled) 1f else .38f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -509,6 +525,9 @@ private fun SearchHistorySection(
     onClear: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    var collapsing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(history) { if (history.isEmpty()) collapsing = false }
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, bottom = 6.dp),
@@ -524,46 +543,65 @@ private fun SearchHistorySection(
                 tr("clear", "清空"),
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable(enabled = enabled, onClick = onClear)
+                    .clickable(enabled = enabled && !collapsing) {
+                        if (history.isEmpty()) return@clickable
+                        collapsing = true
+                        val lastDelay = history.lastIndex.coerceAtMost(10) * 32L
+                        scope.launch {
+                            delay(lastDelay + 190L)
+                            onClear()
+                            collapsing = false
+                        }
+                    }
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 style = MiuixTheme.textStyles.footnote1,
-                color = colors.primary.copy(alpha = if (enabled) 1f else .38f),
+                color = colors.primary.copy(alpha = if (enabled && !collapsing) 1f else .38f),
             )
         }
-        history.forEach { term ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = enabled) { onSelect(term) }
-                    .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        history.forEachIndexed { index, term ->
+            val exitDelay = (index.coerceAtMost(10) * 32).toInt()
+            AnimatedVisibility(
+                visible = !collapsing,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(140, delayMillis = exitDelay)) +
+                    shrinkVertically(tween(170, delayMillis = exitDelay, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top),
             ) {
-                Icon(
-                    MiuixIcons.Symbol.Search.toImageVector(),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = colors.onSurfaceVariantSummary.copy(alpha = if (enabled) .8f else .38f),
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    term,
-                    modifier = Modifier.weight(1f),
-                    style = MiuixTheme.textStyles.body2,
-                    color = colors.onSurface.copy(alpha = if (enabled) 1f else .38f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                top.yukonga.miuix.kmp.basic.IconButton(
-                    onClick = { onRemove(term) },
-                    enabled = enabled,
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(
-                        MiuixIcons.Symbol.Close1.toImageVector(),
-                        contentDescription = tr("remove", "移除"),
-                        modifier = Modifier.size(16.dp),
-                        tint = colors.onSurfaceVariantSummary.copy(alpha = if (enabled) .75f else .38f),
-                    )
+                AuraStaggeredEntry(key = "history:$term", index = index, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = enabled && !collapsing) { onSelect(term) }
+                            .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            MiuixIcons.Symbol.Search.toImageVector(),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = colors.onSurfaceVariantSummary.copy(alpha = if (enabled) .8f else .38f),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            term,
+                            modifier = Modifier.weight(1f),
+                            style = MiuixTheme.textStyles.body2,
+                            color = colors.onSurface.copy(alpha = if (enabled) 1f else .38f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        top.yukonga.miuix.kmp.basic.IconButton(
+                            onClick = { onRemove(term) },
+                            enabled = enabled && !collapsing,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                MiuixIcons.Symbol.Close1.toImageVector(),
+                                contentDescription = tr("remove", "移除"),
+                                modifier = Modifier.size(16.dp),
+                                tint = colors.onSurfaceVariantSummary.copy(alpha = if (enabled) .75f else .38f),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -705,6 +743,7 @@ internal fun SearchOrbElevation(
     size: Dp,
     dark: Boolean,
     elevation: Dp = 6.dp,
+    translationY: () -> Dp = { 0.dp },
 ) {
     val shadowColor = Color.Black.copy(alpha = if (dark) .16f else .075f)
     val density = LocalDensity.current
@@ -718,6 +757,7 @@ internal fun SearchOrbElevation(
         Modifier
             .offset(x = left - padding, y = top - padding)
             .size(size + padding * 2)
+            .graphicsLayer { this.translationY = translationY().toPx() }
             // Compose's coloured elevation can leave a rectangular layer edge on some
             // devices. Paint a tight circular falloff instead: it hugs the button and
             // cannot spread into the dirty cloud seen in the screenshots.

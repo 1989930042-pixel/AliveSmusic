@@ -957,6 +957,18 @@ class KugouApi(
         return json.rows("info", "list").toPlaylists().firstOrNull()
     }
 
+    /** 批量取歌单详情，主要给用户歌单列表里封面缺失的条目补封面。 */
+    suspend fun playlistDetails(ids: List<String>): List<KugouPlaylist> {
+        val clean = ids.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return emptyList()
+        if (clean.size == 1) return listOfNotNull(playlistInfo(clean.first()))
+        val json = get("/playlist/detail", mapOf("ids" to clean.joinToString(",")))
+        val batch = json?.rows("info", "list", "lists").toPlaylists()
+        if (!batch.isNullOrEmpty()) return batch
+        // 本地服务版本不支持批量 ids 时退回逐条查询（数量通常只有一两个）。
+        return clean.mapNotNull { playlistInfo(it) }
+    }
+
     suspend fun playlistSongs(
         globalCollectionId: String,
         page: Int,
@@ -1051,27 +1063,55 @@ class KugouApi(
     }
 
     /** 取消收藏：上游按歌单记录 fileid 匹配，先反查 hash 对应的记录 id，找不到才退回 hash。 */
-    suspend fun removeLikedTrack(listId: String, hash: String, recordFileId: Long = 0L): Boolean {
-        if (listId.isBlank() || hash.isBlank()) return false
-        val recordId = recordFileId.takeIf { it > 0L } ?: resolveLikedFileId(listId, hash)
-        val key = recordId?.toString() ?: hash
-        val json = get("/playlist/tracks/del", mapOf("listid" to listId, "fileids" to key), noCache = true) ?: return false
-        return isBizOk(json)
+    suspend fun removeLikedTrack(listId: String, hash: String, recordFileId: Long = 0L): Boolean =
+        removeTracksFromPlaylist(
+            listId = listId,
+            hashes = listOf(hash),
+            knownFileIds = if (recordFileId > 0L) mapOf(hash to recordFileId) else emptyMap(),
+        ).contains(hash)
+
+    /**
+     * 批量从自建歌单移除歌曲（同一套接口也用于取消喜欢）。
+     * 上游按歌单记录 fileid 删除，所以先按已知缓存/分批反查补齐 fileid，缺失时才退回传 hash。
+     * 返回实际上游确认删除成功的 hash 集合，调用方据此精确更新本地列表与计数。
+     */
+    suspend fun removeTracksFromPlaylist(
+        listId: String,
+        hashes: List<String>,
+        knownFileIds: Map<String, Long> = emptyMap(),
+    ): Set<String> {
+        val targets = hashes.filter { it.isNotBlank() }.distinct()
+        if (listId.isBlank() || targets.isEmpty()) return emptySet()
+        val resolved = HashMap<String, Long>()
+        targets.forEach { hash -> knownFileIds[hash]?.takeIf { it > 0L }?.let { resolved[hash] = it } }
+        val missing = targets.filterTo(LinkedHashSet()) { resolved[it] == null }
+        if (missing.isNotEmpty()) resolved.putAll(resolvePlaylistFileIds(listId, missing))
+        val removed = LinkedHashSet<String>()
+        for (hash in targets) {
+            val key = resolved[hash]?.takeIf { it > 0L }?.toString() ?: hash
+            val json = get("/playlist/tracks/del", mapOf("listid" to listId, "fileids" to key), noCache = true) ?: continue
+            if (isBizOk(json)) removed += hash
+        }
+        return removed
     }
 
     /**
-     * 在「我喜欢」里按 hash 反查记录 fileid；最多翻 10 页（200/页）。
-     * 反查结果只用于取消收藏时定位歌单记录，必须绕过本地服务的 120s 响应缓存：
-     * 刚收藏又立刻取消时缓存里还没有这首歌，反查不到就会拿 hash 当 fileid 去删，静默失败。
+     * 在指定歌单里按 hash 批量反查记录 fileid；最多翻 10 页（200/页）。
+     * 反查结果只用于增删定位歌单记录，必须绕过本地服务的 120s 响应缓存：
+     * 刚收藏/添加又立刻操作时缓存里还没有这首歌，反查不到就会拿 hash 当 fileid 去删，静默失败。
      */
-    private suspend fun resolveLikedFileId(listId: String, hash: String): Long? {
+    suspend fun resolvePlaylistFileIds(listId: String, hashes: Set<String>): Map<String, Long> {
+        if (listId.isBlank() || hashes.isEmpty()) return emptyMap()
+        val found = HashMap<String, Long>()
         for (page in 1..10) {
             val loaded = ownPlaylistSongs(listId, page, 200, refresh = true)
             if (loaded.items.isEmpty()) break
-            loaded.items.firstOrNull { it.hash == hash }?.fileId?.takeIf { it > 0L }?.let { return it }
-            if (!loaded.hasMore) break
+            for (item in loaded.items) {
+                if (item.hash in hashes && item.fileId > 0L) found[item.hash] = item.fileId
+            }
+            if (found.size >= hashes.size || !loaded.hasMore) break
         }
-        return null
+        return found
     }
 
     // ------------------------------------------------------------------
@@ -1364,8 +1404,8 @@ class KugouApi(
         return page.copy(items = fillMissingTitles(enrichTracks(page.items)))
     }
 
-    suspend fun recommendedPlaylists(page: Int = 1, pageSize: Int = 30): List<KugouPlaylist> {
-        val json = get("/top/playlist", mapOf("page" to "$page", "pagesize" to "$pageSize")) ?: return emptyList()
+    suspend fun recommendedPlaylists(page: Int = 1, pageSize: Int = 30): List<KugouPlaylist>? {
+        val json = get("/top/playlist", mapOf("page" to "$page", "pagesize" to "$pageSize")) ?: return null
         return json.rows("special_list", "plist", "list", "info").toPlaylists()
     }
 
@@ -1682,9 +1722,13 @@ class KugouApi(
         if (gcid.isBlank() && listId.isBlank()) return null
         val name = stripHtml(firstNonBlank(item, "specialname", "name", "dissname", "title").orEmpty())
             .ifBlank { "歌单" }
-        val trans = item.optJSONObject("trans_param")
-        val artwork = item.kugouImage("sizable_cover", "imgurl", "img", "pic", "cover_url", "cover")
-            .ifBlank { trans?.kugouImage("union_cover").orEmpty() }
+        val artwork = item.kugouArtwork(
+            "sizable_cover", "imgurl", "img", "pic", "cover_url", "cover", "coverUrl", "imgUrl",
+            "picUrl", "image", "special_cover", "list_cover", "cover_url_default", "union_cover",
+        )
+        if (artwork.isBlank()) {
+            Log.d(TAG, "playlist cover missing id=${gcid.ifBlank { listId }} keys=${item.keys().asSequence().toList()}")
+        }
         val count = firstPositiveLong(item, "songcount", "song_count", "count", "total").toInt()
         return KugouPlaylist(
             globalCollectionId = gcid,
@@ -1704,7 +1748,7 @@ class KugouApi(
     private fun parseAlbum(item: JSONObject): KugouAlbum? {
         val id = firstNonBlank(item, "albumid", "album_id", "AlbumID", "musiclib_id", "id") ?: return null
         val name = stripHtml(firstNonBlank(item, "album_name", "AlbumName", "albumname", "name", "title").orEmpty())
-        val artwork = item.kugouImage(
+        val artwork = item.kugouArtwork(
             "sizable_cover", "album_sizable_cover", "album_cover", "imgurl", "cover_url", "img", "pic", "ImgUrl", "cover",
         )
         val artistName = stripHtml(

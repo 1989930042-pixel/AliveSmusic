@@ -227,6 +227,7 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
     }
     private val rowBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var aodScheduledFor = -1
+    private var lineWakeScheduledFor = -1
     private var focus = -1
     private var springK = 170f
     private var lastFrame = 0L
@@ -459,6 +460,7 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
         lowPowerMode = lowPower
         simulatedAodMode = aod
         aodScheduledFor = -1
+        lineWakeScheduledFor = -1
         cancelFrameSubscription()
         if (simulatedAodMode) resetBrowseState()
         if (!simulatedAodMode && (playing || dragging || scrollingAnimating || wheelSmoothing)) ensureFrameSubscription()
@@ -540,6 +542,7 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
             val newFocus = source.indexOfLast { it.start <= ms }.coerceAtLeast(0)
             if (newFocus != focus || wasPlaying != isPlaying || jumped || abs(ms - previousPlayhead) > 800L) {
                 aodScheduledFor = -1
+                lineWakeScheduledFor = -1
                 invalidate()
             }
             return
@@ -748,6 +751,7 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
             }
         }
         aodScheduledFor = -1
+        lineWakeScheduledFor = -1
         if (!browsingNow) {
             val needsSync = browseExitNeedsSync
             if (sf != focus || groupChanged || focus < 0 || simulatedAodMode) {
@@ -1105,7 +1109,14 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
                 } else {
                     row.paint.clearShadowLayer()
                 }
-                val cachedRow = if (lowPowerMode) staticRowBitmap(i, row) else null
+                // 逐字高亮只在当前行处于演唱窗口时逐帧绘制；其余行（以及唱完后的当前行）
+                // 都是静态字形，离屏缓存一次后直接贴图，避免每帧对所有可见行重新排版绘制。
+                val activeWordDraw = !lowPowerMode && focused && visualFocus < 0 && row.line.hasWords() &&
+                    ms < rowWordTailEnd(row.line)
+                val staticCacheAllowed = lowPowerMode || (
+                    !simulatedAodMode && !activeWordDraw && lyricTheme == LyricTheme.BLUR
+                    )
+                val cachedRow = if (staticCacheAllowed) staticRowBitmap(i, row) else null
                 if (cachedRow != null) {
                     rowBitmapPaint.alpha = (sharpAlpha * 255f).toInt().coerceIn(0, 255)
                     canvas.drawBitmap(cachedRow, 0f, 0f, rowBitmapPaint)
@@ -1163,21 +1174,52 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
         }
         canvas.restoreToCount(lyricLayer)
         lastPosition = ms.toLong()
+        val currentRow = rows.getOrNull(sf)
+        val keepCityWalkAlive = !lowPowerMode && playing && lyricTheme == LyricTheme.TOKYO_CITYSCAPE && browseAlpha < 0.95f
+        val wordAnimating = currentRow != null && !lowPowerMode && currentRow.line.hasWords() &&
+            ms < rowWordTailEnd(currentRow.line)
+        val themeTimeAnimated = !lowPowerMode && lyricTheme != LyricTheme.BLUR && browseAlpha < 0.95f
+        val continuousFrames = moving || pending.isNotEmpty() || (playing && (wordAnimating || themeTimeAnimated))
         if (simulatedAodMode) {
             cancelFrameSubscription()
             if (playing) scheduleAodNextLine(ms)
             return
         }
-        val keepCityWalkAlive = !lowPowerMode && playing && lyricTheme == LyricTheme.TOKYO_CITYSCAPE && browseAlpha < 0.95f
-        if (playing || moving || keepCityWalkAlive || pending.isNotEmpty()) {
-            // 播放/滚动/等待模糊蒙版时挂到共享 60fps 帧驱动；停止后立即退订，不在后台空转。
+        if (continuousFrames || keepCityWalkAlive) {
+            // 逐字演唱/行切换/主题流动时才挂共享帧驱动；纯静态句间停表，只按下一句时间唤醒。
             ensureFrameSubscription()
+            lineWakeScheduledFor = -1
         } else {
             cancelFrameSubscription()
-            if (browsing && !dragging && manualUntil > now) {
+            if (playing) {
+                // 逐字高亮即将开始，或下一句即将到来时再唤醒；其余时间保持零重绘。
+                val nextLineStart = source.firstOrNull { it.start > ms }?.start
+                val firstWord = currentRow?.line?.takeIf { it.hasWords() }?.sylStart?.firstOrNull()
+                val wakeAt = listOfNotNull(
+                    nextLineStart,
+                    firstWord?.takeIf { it > ms },
+                ).minOrNull()
+                if (wakeAt != null && wakeAt != lineWakeScheduledFor) {
+                    lineWakeScheduledFor = wakeAt
+                    postInvalidateDelayed((wakeAt - ms).coerceAtLeast(16).toLong() + 4L)
+                }
+            } else if (browsing && !dragging && manualUntil > now) {
                 postInvalidateDelayed((manualUntil - now + 1).coerceAtLeast(1))
             }
         }
+    }
+
+    /** 当前行逐字高亮/光晕收尾的时间点：超过后整行回到静态纯色，可安全使用静态缓存。 */
+    private fun rowWordTailEnd(line: LyricLine): Int {
+        val starts = line.sylStart ?: return Int.MIN_VALUE
+        val ends = line.sylEnd ?: return Int.MIN_VALUE
+        var tail = line.end
+        for (i in starts.indices) {
+            val s = starts.getOrNull(i) ?: 0
+            val e = ends.getOrNull(i) ?: s
+            tail = max(tail, max(e, s + LyricWordRenderer.LIFT_MIN_MS))
+        }
+        return tail + LyricWordRenderer.GLOW_TAIL_MS + 60
     }
 
     private val PorterDstIn = PorterDuffXfermode(PorterDuff.Mode.DST_IN)

@@ -67,7 +67,6 @@ import androidx.compose.ui.unit.sp
 import btm.m.auraplayer.AuraApplication
 import btm.m.auraplayer.lyrics.rememberSpatialGyroTilt
 import btm.m.auraplayer.lyrics.scaleSpatialParallaxTilt
-import btm.m.auraplayer.sing.AuraSingModel
 import btm.m.auraplayer.sing.AuraSingQualcommNpu
 import btm.m.auraplayer.spatialcover.ImportFailureReason
 import btm.m.auraplayer.spatialcover.SpatialCoverAssets
@@ -122,9 +121,6 @@ internal fun resolveSpatialResourceDisplayName(resource: SpatialModelResource): 
     }
     SpatialDepthModel.entries.firstOrNull { it.id == resource.id }?.let { return it.displayName }
     SpatialMattingModel.downloadableEntries.firstOrNull { it.id == resource.id }?.let { return it.displayName }
-    AuraSingModel.entries.firstOrNull { it.resource.id == resource.id }?.let {
-        return tr(it.labelKey, it.fallbackLabel)
-    }
     return resource.fileName
 }
 
@@ -162,7 +158,7 @@ internal fun formatImportFailureMessage(failure: SpatialModelImportResult.Failur
         } else {
             tr(
                 "model_import_fail_unknown",
-                "文件「%s」（%s）不是现有的 Aura Sing 或空间封面模型/运行库，未检测到匹配的特征信息，导入失败。",
+                "文件「%s」（%s）不是现有的空间封面模型/运行库，未检测到匹配的特征信息，导入失败。",
             ).format(failure.fileName, sizeText)
         }
     }
@@ -185,7 +181,6 @@ internal fun ModelDownloadToolsSection() {
             importingModel = false
             when (result) {
                 is SpatialModelImportResult.Success -> {
-                    (context.applicationContext as? AuraApplication)?.auraSing?.refreshReadiness()
                     val name = resolveSpatialResourceDisplayName(result.resource)
                     Toast.makeText(
                         context,
@@ -358,15 +353,15 @@ fun SpatialCoverDownloadsPage(padding: PaddingValues) {
                 val qnnSummary = when {
                     isEliteSoc -> tr(
                         "spatial_qnn_runtime_summary_elite",
-                        "已检测到骁龙旗舰芯片（%s）。与 Aura Sing 共用，按需下载后空间封面也将启用 Hexagon HTP NPU 与 Adreno GPU 硬件加速（约 53 MB）。",
+                        "已检测到骁龙旗舰芯片（%s）。按需下载后空间封面将启用 Hexagon HTP NPU 与 Adreno GPU 硬件加速（约 53 MB）。",
                     ).format(socLabel)
                     isQtiSoc -> tr(
                         "spatial_qnn_runtime_summary_qcom",
-                        "当前检测到高通平台（%s）。与 Aura Sing 共用，按需下载以尝试启用 QNN HTP / Adreno GPU 加速。",
+                        "当前检测到高通平台（%s）。按需下载以尝试为空间封面启用 QNN HTP / Adreno GPU 加速。",
                     ).format(socLabel)
                     else -> tr(
                         "spatial_qnn_runtime_summary_other",
-                        "与 Aura Sing 共用，高通骁龙 8 Elite 及以上专属 Hexagon NPU (v79/v81) & Adreno GPU 加速运行库（约 53 MB）。",
+                        "高通骁龙 8 Elite 及以上专属 Hexagon NPU (v79/v81) & Adreno GPU 加速运行库（约 53 MB）。",
                     )
                 }
                 SpatialResourceCard(
@@ -854,7 +849,7 @@ fun SpatialCoverPreviewPage(cacheKey: String, back: () -> Unit) {
 
         AnimatedVisibility(
             visible = hintVisible,
-            enter = fadeIn(tween(220)),
+            enter = fadeIn(AuraMotion.scaledTween(220)),
             exit = fadeOut(tween(500)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {

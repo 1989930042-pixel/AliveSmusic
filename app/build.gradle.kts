@@ -43,9 +43,10 @@ android {
     defaultConfig {
         minSdk = 33
         targetSdk = 37
-        versionCode = 3000208
-        versionName = "V3.9.8"
+        versionCode = 3000280
+        versionName = "V3.9.80"
         buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
+        buildConfigField("boolean", "DEFAULT_COLOR_OS_LYRICS", "false")
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -74,19 +75,45 @@ android {
             versionNameSuffix = "-mi"
             manifestPlaceholders["appLabel"] = "小米音乐"
         }
-        // 实验支线：伪装成 Apple Music 包名与名称，测试 vivo OriginOS 原子岛/原子随身听识别。
+        // vivo / 小米背屏支线：伪装成 Apple Music 包名与名称，覆盖 vivo OriginOS 原子岛/原子随身听、
+        // 小米 HyperOS 背屏音乐卡片。实测 Apple Music 不在 ColorOS 音乐锁屏白名单，OPPO 锁屏歌词无效，
+        // ColorOS 锁屏歌词请使用 kugou flavor。
         create("vivo") {
             dimension = "edition"
             applicationId = "com.apple.android.music"
             versionNameSuffix = "-vivo"
             manifestPlaceholders["appLabel"] = "Apple Music"
+            buildConfigField("boolean", "DEFAULT_COLOR_OS_LYRICS", "true")
+        }
+        // OPPO 锁屏歌词 + 小米背屏支线：酷狗完整版包名在 ColorOS 音乐锁屏/流体云白名单内，
+        // 同时支持小米 HyperOS 背屏沉浸式歌词；该支线首次启动默认打开「ColorOS 锁屏歌词」开关。
+        // 安装前需卸载官方酷狗音乐完整版（酷狗概念版包名不同，可共存）。
+        create("kugou") {
+            dimension = "edition"
+            applicationId = "com.kugou.android"
+            versionNameSuffix = "-kugou"
+            manifestPlaceholders["appLabel"] = "酷狗音乐"
+            buildConfigField("boolean", "DEFAULT_COLOR_OS_LYRICS", "true")
         }
         // 实验支线：伪装成 QQ 音乐包名与名称，测试 ColorOS 等系统对 QQ 音乐的锁屏歌词/媒体卡片识别。
+        // 注意：OriginOS 会把 com.tencent.qqmusic 当作官方合作播放器走专用接口，伪装包名缺少对应服务，
+        // 无法在 vivo 原子岛创建控制器；vivo 原子岛请使用 vivo flavor（通用媒体会话路径）。
         create("qq") {
             dimension = "edition"
             applicationId = "com.tencent.qqmusic"
             versionNameSuffix = "-qq"
             manifestPlaceholders["appLabel"] = "QQ音乐"
+        }
+        // 通用支线：使用 ColorOS 媒体流体云/音乐锁屏白名单内的中性音乐包名（咪咕音乐），
+        // vivo OriginOS 对非 QQ 合作包名走通用 MediaSession 媒体卡片/原子岛路径，
+        // 用来验证一个包同时覆盖 OPPO 锁屏歌词、vivo 原子岛与小米背屏。
+        // 首次启动默认打开「ColorOS 锁屏歌词」开关。安装前需卸载官方咪咕音乐（如已安装）。
+        create("universal") {
+            dimension = "edition"
+            applicationId = "cmccwm.mobilemusic"
+            versionNameSuffix = "-universal"
+            manifestPlaceholders["appLabel"] = "AliveSmusic 通用"
+            buildConfigField("boolean", "DEFAULT_COLOR_OS_LYRICS", "true")
         }
     }
     buildFeatures { compose = true; buildConfig = true }
@@ -120,6 +147,10 @@ android {
             }
         }
     }
+    androidResources {
+        // 实时 MSS 人声/伴奏分离模型直接 mmap 读取，必须保持未压缩。
+        noCompress += listOf("tflite")
+    }
     packaging {
         jniLibs {
             excludes += listOf(
@@ -141,6 +172,10 @@ dependencies {
     implementation("com.mocharealm.accompanist:lyrics-core:0.4.7")
     implementation("com.materialkolor:material-color-utilities:6.1.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.0")
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    implementation("org.tensorflow:tensorflow-lite-api:2.16.1")
+    implementation("org.tensorflow:tensorflow-lite-gpu:2.16.1")
+    implementation("org.tensorflow:tensorflow-lite-gpu-api:2.16.1")
     val miuixVersion = "0.9.5-rc03"
     implementation("top.yukonga.miuix.kmp:miuix-ui-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-preference-android:$miuixVersion")

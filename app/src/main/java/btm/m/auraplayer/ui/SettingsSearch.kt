@@ -1,6 +1,7 @@
 package btm.m.auraplayer.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import btm.m.auraplayer.data.AppGlassMaterial
@@ -78,6 +83,8 @@ internal fun SettingsHighlightItem(
     val isTarget = request?.targetId == id
     val requester = remember { BringIntoViewRequester() }
     val flashAlpha = remember { Animatable(0f) }
+    val highlightScale = remember { Animatable(1f) }
+    val staticMotion = LocalReduceMotion.current || AuraMotion.reduced || LocalStaticAod.current
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
     val highlightColor = scheme.primary
@@ -86,16 +93,21 @@ internal fun SettingsHighlightItem(
     LaunchedEffect(request?.nonce, isTarget) {
         if (!isTarget || request == null) {
             if (flashAlpha.value != 0f) flashAlpha.snapTo(0f)
+            if (highlightScale.value != 1f) highlightScale.snapTo(1f)
             return@LaunchedEffect
         }
         delay(140)
         runCatching { requester.bringIntoView() }
         delay(80)
+        if (!staticMotion) {
+            highlightScale.animateTo(1.012f, tween(170))
+            highlightScale.animateTo(1f, spring(dampingRatio = .72f, stiffness = 420f))
+        }
         repeat(2) { index ->
-            flashAlpha.animateTo(peakAlpha, tween(170))
-            delay(110)
-            flashAlpha.animateTo(0f, tween(220))
-            if (index == 0) delay(90)
+            flashAlpha.animateTo(peakAlpha, tween(if (staticMotion) 0 else 170))
+            if (!staticMotion) delay(110)
+            flashAlpha.animateTo(0f, tween(if (staticMotion) 0 else 220))
+            if (index == 0 && !staticMotion) delay(90)
         }
         controller.consume(request.nonce)
     }
@@ -104,13 +116,28 @@ internal fun SettingsHighlightItem(
         modifier = Modifier
             .fillMaxWidth()
             .bringIntoViewRequester(requester)
+            .graphicsLayer {
+                scaleX = highlightScale.value
+                scaleY = highlightScale.value
+            }
             .drawWithContent {
                 drawContent()
                 val alpha = flashAlpha.value
                 if (alpha > 0.001f) {
+                    val radius = 14.dp.toPx()
+                    val stroke = 1.5.dp.toPx()
+                    val inset = stroke / 2f
+                    val rectSize = Size(size.width - stroke, size.height - stroke)
                     drawRoundRect(
                         color = highlightColor.copy(alpha = alpha),
-                        cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                        cornerRadius = CornerRadius(radius, radius),
+                    )
+                    drawRoundRect(
+                        color = highlightColor.copy(alpha = (alpha * 2.6f).coerceAtMost(.8f)),
+                        topLeft = Offset(inset, inset),
+                        size = rectSize,
+                        cornerRadius = CornerRadius(radius, radius),
+                        style = Stroke(width = stroke * 1.4f),
                     )
                 }
             },
@@ -1028,12 +1055,12 @@ internal fun buildSettingsSearchEntries(
         )
         add(
             SettingsSearchEntry(
-                id = "aura_sing",
+                id = "vocal_sep",
                 category = SettingsSearchCategory.PLAYBACK,
-                title = tr("aura_sing_title", "Aura Sing"),
+                title = tr("vocal_sep_title", "实时人声与伴奏分离"),
                 path = listOf(audioTitle),
-                keywords = listOf(playback, "aurasing", "vocal", "karaoke", "人声", "伴奏", "消音"),
-                target = SettingsSearchTarget.Route("aura_sing"),
+                keywords = listOf(playback, "aurasing", "aura sing", "vocal", "karaoke", "人声", "伴奏", "消音", "分离", "去人声"),
+                target = SettingsSearchTarget.Route("audio_settings"),
             ),
         )
         add(

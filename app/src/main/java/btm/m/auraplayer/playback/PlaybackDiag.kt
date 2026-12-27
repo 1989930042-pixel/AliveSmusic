@@ -61,6 +61,12 @@ object PlaybackDiag {
     private val lastWriteAtMs = AtomicLong(0L)
     private val backpressureSinceMs = AtomicLong(0L)
     private val backpressureLoggedMs = AtomicLong(0L)
+    @Volatile private var watchdogLoopAtMs = 0L
+
+    /** V3.9.75: 看门狗循环每轮开头打点；sinkSummary 的 wdAge 可直接看出循环是否被挂住。 */
+    fun markWatchdogLoop(now: Long = SystemClock.elapsedRealtime()) {
+        watchdogLoopAtMs = now
+    }
 
     private fun fmt(ms: Long): String = String.format(Locale.US, "%8d", ms)
 
@@ -136,6 +142,21 @@ object PlaybackDiag {
         }
     }
 
+    /**
+     * 当前 backpressure（handleBuffer 连续返回 false、底层 AudioTrack 不收 PCM）已持续多久；
+     * 没有背压返回 -1。看门狗据此识别「isPlaying 仍为 true 但音频输出已经不再消费」的假播放停滞。
+     */
+    fun backpressureAgeMs(now: Long = SystemClock.elapsedRealtime()): Long {
+        val since = backpressureSinceMs.get()
+        return if (since == 0L) -1L else (now - since).coerceAtLeast(0L)
+    }
+
+    /** 清除背压计时（看门狗恢复动作/长时间暂停后调用，避免旧计时误触发）。 */
+    fun clearBackpressureClock() {
+        backpressureSinceMs.set(0L)
+        backpressureLoggedMs.set(0L)
+    }
+
     fun resetSinkStats() {
         writtenBuffers.set(0L)
         lastWriteAtMs.set(0L)
@@ -162,7 +183,8 @@ object PlaybackDiag {
             "lastTrack=$lastTrackConfig " +
             "lastTrackAge=${if (lastTrackConfigAtMs == 0L) "never" else "${now - lastTrackConfigAtMs}ms"} " +
             "lastUnderrun=${if (lastUnderrunAtMs == 0L) "never" else "${now - lastUnderrunAtMs}ms ago"} " +
-            "lastSinkError=${lastAudioSinkError.ifBlank { "none" }}"
+            "lastSinkError=${lastAudioSinkError.ifBlank { "none" }} " +
+            "wdAge=${watchdogLoopAtMs.let { if (it == 0L) "never" else "${now - it}ms" }}"
     }
 
     fun dumpLines(): List<String> = synchronized(lock) { lines.toList() }

@@ -1,5 +1,6 @@
 package btm.m.auraplayer.playback
 
+import btm.m.auraplayer.auramix.LoudnessProfileStore
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -14,6 +15,8 @@ import android.hardware.usb.UsbManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
@@ -130,7 +133,7 @@ class PlaybackService : MediaSessionService() {
         /** 酷狗 CDN 地址内存缓存有效期；过期或播放报错即失效，避免拿到过期链接。 */
         private const val KUGOU_URL_TTL_MS = 180_000L
         /** 酷狗取源确认“无可用地址”后的负缓存时长：期间同一首直接快速失败，不再反复走多档位探测（每次约 0.5s）。 */
-        private const val KUGOU_NO_URL_TTL_MS = 45_000L
+        private const val KUGOU_NO_URL_TTL_MS = 600_000L
         /** 云端取源硬超时：超时按 IOException 走报错→重试→换源，避免 loader 无限期阻塞在 0:00。 */
         private const val NETEASE_RESOLVE_TIMEOUT_MS = 8_000L
         private const val QQ_RESOLVE_TIMEOUT_MS = 8_000L
@@ -149,6 +152,18 @@ class PlaybackService : MediaSessionService() {
         private const val STALL_NOPLAY_MS = 3_000L
         private const val STALL_SUPPRESSED_MS = 8_000L
         private const val STALL_COOLDOWN_MS = 4_000L
+        /**
+         * 输出端背压停滞：handleBuffer 连续这么久都没被底层接收（AudioTrack 不再消费 PCM）。
+         * 正常播放不可能 3 秒一个 PCM 都写不进去；换主后出现的“isPlaying 仍为 true、进度不动”
+         * 假播放冻结就靠这条判定兜底。
+         */
+        private const val STALL_BACKPRESSURE_MS = 3_000L
+        /** 看门狗心跳（分钟级，只进事件环）：下一次卡死时可直接判断看门狗循环是否还活着。 */
+        private const val WATCHDOG_HEARTBEAT_MS = 60_000L
+        /** 已判停滞但被门挡住（换源任务/重建）时的告警节流，便于抓“为什么看门狗没出手”。 */
+        private const val WATCHDOG_BLOCKED_LOG_MS = 30_000L
+        /** 换源协程挡住停滞恢复超过这么久，视为它已经僵死：取消掉放行看门狗。 */
+        private const val STALL_SMART_SWITCH_GUARD_MS = 15_000L
         private const val SILENT_VOLUME_GRACE_MS = 1_200L
         /** 智能换源支持的在线音源；顺序即换源优先级（v88：酷狗优先）。 */
         private val SMART_HOSTS = listOf("kugou", "qqmusic", "netease")
@@ -314,6 +329,9 @@ class PlaybackService : MediaSessionService() {
     private var qualityDowngradesForItem = 0
     private var consecutiveFailures = 0
     private var lastFailureAtMs = 0L
+    /** 最近一次媒体按键 ACTION_DOWN 的按键码与时间，用于识别只发 ACTION_UP 的外部控制器。 */
+    private var lastMediaKeyDownCode = 0
+    private var lastMediaKeyDownAt = 0L
     private var preloadSourceFactory: DataSource.Factory? = null
     private var preloadJob: Job? = null
     private var preloadTargetKey: String? = null
@@ -321,6 +339,10 @@ class PlaybackService : MediaSessionService() {
     private val kugouUrlCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, btm.m.auraplayer.data.KugouStream>>()
     /** 酷狗取源确认“无可用地址”的负缓存（key 同 kugouUrlCache，值=截止 elapsedRealtime），避免同一首反复空转多档位探测。 */
     private val kugouNoUrlUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** 本次进程内已发起过流头探测的缓存键，避免同一音质反复 Range 请求。 */
+    private val streamHeaderProbeAttempted = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** 当前曲目的流头探测任务；换曲/切源时取消，避免上一首的探测在后台继续吃流量。 */
+    private var streamHeaderProbeJob: Job? = null
 
     private fun putKugouUrlCache(key: String, value: Pair<Long, btm.m.auraplayer.data.KugouStream>) {
         kugouUrlCache[key] = value
@@ -358,6 +380,62 @@ class PlaybackService : MediaSessionService() {
             cache.remove(oldest)
         }
     }
+    /**
+     * 在线流解析成功后，后台用最多 64KB Range 探测真实编码/码率/采样率/位深并校正 StreamInfo；
+     * 延迟启动且与播放链路完全解耦，失败/不支持 Range 时静默保留接口元数据。
+     * 已有完整参数或当前为移动数据（计费网络）时跳过，避免无感消耗流量。
+     */
+    private fun scheduleStreamHeaderProbe(
+        host: String,
+        trackId: String,
+        cacheKey: String?,
+        level: String,
+        baseInfo: StreamInfo?,
+        url: String,
+    ) {
+        if (url.isBlank() || baseInfo?.isTrial == true) return
+        // 已知完整编码/码率/采样率时不再额外抓流头；移动数据（计费网络）下也一律不做后台探测，
+        // 避免每首 64KB（以及 M4A 尾部补抓）无感消耗移动流量。
+        if (StreamHeaderProbe.isMetadataComplete(baseInfo)) return
+        if (btm.m.auraplayer.data.NetworkTrafficPolicy.isMetered(this)) return
+        val dedupeKey = cacheKey ?: "$host:$trackId:$level"
+        if (!streamHeaderProbeAttempted.add(dedupeKey)) return
+        if (streamHeaderProbeAttempted.size > 512) {
+            // 简单有界，避免跨大量曲目累积；仅清最旧无法判断，整体清空可接受。
+            streamHeaderProbeAttempted.clear()
+            streamHeaderProbeAttempted.add(dedupeKey)
+        }
+        streamHeaderProbeJob?.cancel()
+        streamHeaderProbeJob = serviceScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.delay(350L)
+            if (!isActive) return@launch
+            if (btm.m.auraplayer.data.NetworkTrafficPolicy.isMetered(this@PlaybackService)) return@launch
+            val probed = StreamHeaderProbe.fetch(url) ?: return@launch
+            val base = baseInfo ?: StreamInfo(level = level, codec = "", bitrate = 0, sampleRate = 0)
+            val merged = base.copy(
+                level = base.level.ifBlank { level },
+                codec = probed.codec.ifBlank { base.codec },
+                bitrate = probed.bitrate.takeIf { it > 0 } ?: base.bitrate,
+                sampleRate = probed.sampleRate.takeIf { it > 0 } ?: base.sampleRate,
+                bits = probed.bits.takeIf { it > 0 } ?: base.bits,
+            )
+            if (merged == base) return@launch
+            if (cacheKey != null) {
+                PlaybackAudioCache.saveStreamInfo(this@PlaybackService, cacheKey, merged)
+            }
+            when (host) {
+                "netease" -> trackId.toLongOrNull()?.let { PlaybackStreams.records[it] = merged }
+                "qqmusic" -> PlaybackStreams.qqRecords[trackId] = merged
+                else -> Unit
+            }
+            PlaybackDiag.log(
+                "STREAM",
+                "probe $host#$trackId@$level codec=${merged.codec} bitrate=${merged.bitrate} " +
+                    "sr=${merged.sampleRate} bits=${merged.bits}",
+            )
+        }
+    }
+
     /** 各音源取源超时后的熔断截止时间（elapsedRealtime），到期前直接判失败快速换源。 */
     @Volatile
     private var kugouResolveBlockedUntil = 0L
@@ -372,6 +450,8 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
+        // 读回用户手选的媒体输出设备（没有就跟随系统），随后创建的任何 ExoPlayer 都会带上。
+        AudioOutputRouting.restore(this)
         // 先读回上次的漫游会话标记，保证随后任何 saveState 都不会把它清掉。
         roamingSessionProvider = if (state.getBoolean("roaming", false) && state.getInt("count", 0) > 0) {
             state.getString("roamingProvider", "").orEmpty()
@@ -414,6 +494,7 @@ class PlaybackService : MediaSessionService() {
                         }
                     }
                 }
+                scheduleStreamHeaderProbe("netease", "$id", cacheKey, level, resolvedInfo, resolvedUrl)
                 spec.withUri(Uri.parse(resolvedUrl))
             } else if (spec.uri.scheme == "aura" && spec.uri.host == "qqmusic") {
                 val mid = spec.uri.lastPathSegment ?: throw java.io.IOException("INVALID_SONG")
@@ -441,6 +522,7 @@ class PlaybackService : MediaSessionService() {
                         PlaybackAudioCache.saveStreamInfo(this, cacheKey, resolvedInfo)
                     }
                 }
+                scheduleStreamHeaderProbe("qqmusic", mid, cacheKey, level, resolvedInfo, resolvedUrl)
                 spec.withUri(Uri.parse(resolvedUrl))
             } else if (spec.uri.scheme == "aura" && spec.uri.host == "kugou") {
                 val hash = spec.uri.lastPathSegment ?: throw java.io.IOException("INVALID_SONG")
@@ -495,6 +577,11 @@ class PlaybackService : MediaSessionService() {
                     "AuraKugou",
                     "播放地址 host=${Uri.parse(stream.url).host}, level=${stream.level}, trial=${stream.trial}",
                 )
+                scheduleStreamHeaderProbe(
+                    "kugou", hash, cacheKey, level,
+                    StreamInfo(level = stream.level, codec = "", bitrate = 0, sampleRate = 0, isTrial = stream.trial),
+                    stream.url,
+                )
                 spec.withUri(Uri.parse(stream.url))
             } else spec
         }
@@ -527,7 +614,6 @@ class PlaybackService : MediaSessionService() {
         val rawPlayer = createExoPlayer(app, mediaSourceFactory)
         restoreState(rawPlayer)
         notifyEffectsTrackChanged(rawPlayer.currentMediaItem)
-        notifyAuraSingTrack(app, rawPlayer)
         attachPlaybackAnalytics(rawPlayer, app)
         rawPlayer.repeatMode = state.getInt("repeatMode", Player.REPEAT_MODE_ALL)
             .coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL)
@@ -580,7 +666,6 @@ class PlaybackService : MediaSessionService() {
                         retryCountForItem = 0
                         retryItemKey = null
                     }
-                    app.auraSing.notifyPositionDiscontinuity(newPosition.positionMs.coerceAtLeast(0L))
                 }
             }
 
@@ -654,7 +739,6 @@ class PlaybackService : MediaSessionService() {
                 }
                 if (events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION)) {
                     notifyEffectsTrackChanged(player.currentMediaItem)
-                    notifyAuraSingTrack(app, player)
                     scrobbleTracker.onMediaItemTransition(player)
                     profileTracker.onMediaItemTransition(player)
                     scheduleNextTrackPreload(player)
@@ -740,6 +824,9 @@ class PlaybackService : MediaSessionService() {
             var suppressedSince = 0L
             var silentSince = 0L
             var lastRecoveryAt = 0L
+            var lastHeartbeatAt = 0L
+            var lastBlockedLogAt = 0L
+            var stallBlockedSince = 0L
             // 同一首逐级恢复后仍然卡死，就升级到保守音频输出重建 / 播放异常（换源）。
             var stallKey: String? = null
             var stallRecoveries = 0
@@ -764,9 +851,13 @@ class PlaybackService : MediaSessionService() {
                     silentSince = 0L
                     stallKey = null
                     stallRecoveries = 0
+                    stallBlockedSince = 0L
+                    // 暂停/空闲时 sink 本来就不写：清掉旧的背压计时，避免恢复播放时被陈旧计时误判。
+                    PlaybackDiag.clearBackpressureClock()
                     continue
                 }
                 val now = android.os.SystemClock.elapsedRealtime()
+                PlaybackDiag.markWatchdogLoop(now)
                 val state = p.playbackState
                 val pos = runCatching { p.currentPosition }.getOrDefault(0L)
                 val bufferedMs = runCatching { (p as? ExoPlayer)?.totalBufferedDuration ?: -1L }.getOrDefault(-1L)
@@ -777,9 +868,19 @@ class PlaybackService : MediaSessionService() {
                 val suppressed = state == androidx.media3.common.Player.STATE_READY && !p.isPlaying &&
                     p.playWhenReady &&
                     p.playbackSuppressionReason != androidx.media3.common.Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                val bufferingItem = p.currentMediaItem
+                if (state == androidx.media3.common.Player.STATE_BUFFERING && bufferingItem != null &&
+                    isKnownUnplayableItem(bufferingItem)
+                ) {
+                    // 下一首在预检/负缓存中已确认当前音源拿不到可播地址：不要等 45s 停滞超时，
+                    // 2.5s 看门狗轮询内直接跳过，避免切歌后长时间停在 0:00 无声。
+                    runCatching { maybeSkipPreflightBadItem(bufferingItem) }
+                }
                 if (state == androidx.media3.common.Player.STATE_READY) {
                     // 正在播的是一段试听片段（VIP 歌曲当前音源只给 30s 试听）→ 立刻走智能换源换到可听音源。
-                    runCatching { maybeHandleTrialClip(p) }
+                    // V3.9.75: 这项检查要走 IO 查缓存库；加 1.5s 超时兜底，防止一次卡住的 DB 查询把整个
+                    // 看门狗循环（含背压恢复）无限期挂起——V3.9.74 日志里就出现过 13s 无任何 WATCHDOG 输出。
+                    runCatching { withTimeoutOrNull(1_500L) { maybeHandleTrialClip(p) } }
                     // 接近尾声（剩余 ≤ PREFLIGHT_WINDOW_MS）→ 提前探测下一首能否正常播放，不可播/试听则提前换源或标记跳过。
                     if (p.isPlaying) runCatching { maybePreflightNextTrack(p) }
                     // v103 中段健康巡检：源出现降级/重试/缓冲水位低等风险信号时，提前预备（或直接执行）换源，
@@ -839,23 +940,29 @@ class PlaybackService : MediaSessionService() {
                 // 根治“进度条在走但没有声音”。
                 val fadingOrSleeping = tx?.isFading == true || auraMix?.isTransitioning == true
                 val userVol = tx?.volume ?: 1f
+                val envelope = activeMixGain?.outputEnvelope ?: 1f
+                val playerVolStuck = p.volume < 0.002f && userVol > 0.002f
+                val envelopeStuck = activeMixGain != null && envelope < 0.01f
                 if (state == androidx.media3.common.Player.STATE_READY && p.isPlaying && !fadingOrSleeping &&
-                    p.volume < 0.002f && userVol > 0.002f
+                    (playerVolStuck || envelopeStuck)
                 ) {
                     if (silentSince == 0L) silentSince = now
                     if (now - silentSince >= SILENT_VOLUME_GRACE_MS) {
                         silentSince = 0L
                         val volBefore = p.volume
                         val restored = runCatching { tx?.forceRestoreVolume() == true }.getOrDefault(false)
+                        val mixRecovered = if (envelopeStuck) {
+                            runCatching { auraMix?.recoverFromStuckSilence("watchdog envelope=$envelope") == true }.getOrDefault(false)
+                        } else false
                         val streamVol = runCatching {
                             val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                             audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1
                         }.getOrDefault(-1)
                         PlaybackDiag.log(
                             "WATCHDOG",
-                            "silent playback pos=$pos playerVol=$volBefore userVol=$userVol streamVol=$streamVol → restored=$restored",
+                            "silent playback pos=$pos playerVol=$volBefore userVol=$userVol env=$envelope streamVol=$streamVol → restored=$restored mixRecovered=$mixRecovered",
                         )
-                        if (!restored && streamVol == 0) {
+                        if (!restored && !mixRecovered && streamVol == 0) {
                             // 系统媒体音量被调到 0：不擅自改系统音量，只落一份现场快照便于排查。
                             runCatching { PlaybackDiag.dump(this@PlaybackService, "silent:streamVol=0", buildPlaybackSnapshot(p)) }
                         }
@@ -873,7 +980,49 @@ class PlaybackService : MediaSessionService() {
                 val stalledNoPlay = noPlaySince > 0L && now - noPlaySince >= STALL_NOPLAY_MS &&
                     (state == androidx.media3.common.Player.STATE_READY || state == androidx.media3.common.Player.STATE_IDLE)
                 val stalledSuppressed = suppressedSince > 0L && now - suppressedSince >= STALL_SUPPRESSED_MS
-                if ((stalledPlaying || stalledBuffering || stalledNoPlay || stalledSuppressed) &&
+                // 输出端背压：isPlaying 可能仍为 true、进度也不动，但 handleBuffer 已经几秒写不进 PCM
+                // （AudioTrack 不再消费）——换主后那种“假播放冻结”就是这种形态。
+                val bpAge = PlaybackDiag.backpressureAgeMs(now)
+                val stalledBackpressure = bpAge >= STALL_BACKPRESSURE_MS
+                val stalledAny = stalledPlaying || stalledBuffering || stalledNoPlay || stalledSuppressed || stalledBackpressure
+                // 看门狗心跳（分钟级）：下一次若再次卡死却没有 watchdog 恢复行，可直接从心跳判断循环是否还活着。
+                if (now - lastHeartbeatAt >= WATCHDOG_HEARTBEAT_MS) {
+                    lastHeartbeatAt = now
+                    PlaybackDiag.log(
+                        "WATCHDOG",
+                        "tick state=$state pwr=${p.playWhenReady} playing=${p.isPlaying} supp=${p.playbackSuppressionReason} " +
+                            "pos=$pos bpAge=$bpAge lastProgressAgo=${if (lastProgressAt == 0L) -1L else now - lastProgressAt} " +
+                            "recoveries=$stallRecoveries smart=${smartSwitchJob?.isActive == true} rebuilding=$isRebuildingPlayback safe=$safeAudioMode",
+                    )
+                }
+                if (stalledAny) {
+                    if (stallBlockedSince == 0L) stallBlockedSince = now
+                    val blockedBySmart = smartSwitchJob?.isActive == true
+                    val blockedByRebuild = isRebuildingPlayback
+                    val blockedByCooldown = now - lastRecoveryAt < STALL_COOLDOWN_MS
+                    if (blockedBySmart || blockedByRebuild || blockedByCooldown) {
+                        if (now - lastBlockedLogAt >= WATCHDOG_BLOCKED_LOG_MS) {
+                            lastBlockedLogAt = now
+                            PlaybackDiag.log(
+                                "WATCHDOG",
+                                "stalled but gated ${now - stallBlockedSince}ms by " +
+                                    "smart=$blockedBySmart rebuilding=$blockedByRebuild cooldown=$blockedByCooldown " +
+                                    "state=$state playing=${p.isPlaying} supp=${p.playbackSuppressionReason} pos=$pos bpAge=$bpAge",
+                            )
+                        }
+                        if (blockedBySmart && now - stallBlockedSince >= STALL_SMART_SWITCH_GUARD_MS) {
+                            // 换源协程若僵住会把看门狗的恢复入口永久堵死（卡死后长时间无动作的疑似原因之一）：
+                            // 超过守卫时限直接取消放行；它的 finally 会复位 sourceSwitchInProgress。
+                            PlaybackDiag.log("WATCHDOG", "cancel stale smartSwitchJob (stalled ${now - stallBlockedSince}ms)")
+                            runCatching { smartSwitchJob?.cancel() }
+                            smartSwitchJob = null
+                            sourceSwitchInProgress = false
+                        }
+                    }
+                } else {
+                    stallBlockedSince = 0L
+                }
+                if (stalledAny &&
                     now - lastRecoveryAt >= STALL_COOLDOWN_MS &&
                     smartSwitchJob?.isActive != true &&
                     !isRebuildingPlayback
@@ -886,6 +1035,9 @@ class PlaybackService : MediaSessionService() {
                     lastBufferedGrowAt = 0L
                     noPlaySince = 0L
                     suppressedSince = 0L
+                    stallBlockedSince = 0L
+                    // 背压计时从这一刻重新算起：恢复动作本身会重建输出，旧计时不该再算数。
+                    PlaybackDiag.clearBackpressureClock()
                     val restorePos = pos.coerceAtLeast(0L)
                     val restoreIndex = p.currentMediaItemIndex
                     val itemKey = trackKey(p.currentMediaItem)
@@ -900,6 +1052,7 @@ class PlaybackService : MediaSessionService() {
                         "buffering".takeIf { stalledBuffering },
                         "noplay".takeIf { stalledNoPlay },
                         "suppressed".takeIf { stalledSuppressed },
+                        "backpressure".takeIf { stalledBackpressure },
                     ).joinToString("+").ifBlank { "unknown" }
                     val snapshot = runCatching { buildPlaybackSnapshot(p) }.getOrDefault("-")
                     PlaybackDiag.log("WATCHDOG", "stalled($reason) pos=$restorePos attempt=$stallRecoveries safe=$safeAudioMode $snapshot")
@@ -907,8 +1060,9 @@ class PlaybackService : MediaSessionService() {
                     when {
                         stallRecoveries == 1 -> {
                             runCatching {
-                                if (stalledSuppressed) {
-                                    // 被音频焦点瞬时抑制卡住时，重新申请一次焦点，解除 WAIT_FOR_CALLBACK。
+                                if (stalledSuppressed || stalledBackpressure) {
+                                    // 被音频焦点瞬时抑制 / 输出端背压卡住时：重新申请一次焦点，
+                                    // 解除 WAIT_FOR_CALLBACK / 被撤掉的同 uid 焦点。
                                     val attrs = p.audioAttributes
                                     p.setAudioAttributes(attrs, false)
                                     p.setAudioAttributes(attrs, true)
@@ -952,6 +1106,12 @@ class PlaybackService : MediaSessionService() {
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
             ): MediaSession.ConnectionResult {
+                // vivo 原子岛/原子随身听等系统控制器走旧版桥接；记录来源，方便排查按钮链路。
+                PlaybackDiag.log(
+                    "MEDIA_KEY",
+                    "connect pkg=${controller.packageName} version=${controller.controllerVersion} " +
+                        "trusted=${controller.isTrusted} iface=${controller.interfaceVersion} buttons=${buildMediaButtonPreferences().map { b -> b.sessionCommand?.let { sc -> sc.customAction ?: sc.commandCode.toString() } }}",
+                )
                 val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                     .buildUpon()
                     .apply { NOTIFICATION_COMMANDS.forEach { add(it) } }
@@ -962,12 +1122,42 @@ class PlaybackService : MediaSessionService() {
                     .build()
             }
 
+            override fun onMediaButtonEvent(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaButtonIntent: Intent,
+            ): Boolean {
+                val key = mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                    ?: return false
+                val code = key.keyCode
+                PlaybackDiag.log(
+                    "MEDIA_KEY",
+                    "key pkg=${controller.packageName} action=${key.action} code=$code repeat=${key.repeatCount}",
+                )
+                if (key.action == KeyEvent.ACTION_DOWN) {
+                    lastMediaKeyDownCode = code
+                    lastMediaKeyDownAt = SystemClock.elapsedRealtime()
+                    return false // 常规 DOWN 事件交回 Media3 处理
+                }
+                if (key.action != KeyEvent.ACTION_UP) return false
+                // 只收到 ACTION_UP 没有配对 DOWN（部分系统岛/车机/耳机控制器会这样发）：
+                // Media3 默认会直接吞掉非 DOWN 的媒体键，这里兜底执行一次，避免按钮看起来无效。
+                val hadRecentDown = code == lastMediaKeyDownCode &&
+                    SystemClock.elapsedRealtime() - lastMediaKeyDownAt <= 1200L
+                if (hadRecentDown) return false
+                return handleMediaKeyFallback(code)
+            }
+
             override fun onCustomCommand(
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
                 customCommand: SessionCommand,
                 args: android.os.Bundle,
             ): ListenableFuture<SessionResult> {
+                PlaybackDiag.log(
+                    "MEDIA_KEY",
+                    "custom pkg=${controller.packageName} action=${customCommand.customAction}",
+                )
                 val handled = when (customCommand.customAction) {
                     ACTION_TOGGLE_FLOATING_LYRICS -> {
                         app.floatingLyricsController.toggleFromMediaControl()
@@ -1481,6 +1671,25 @@ class PlaybackService : MediaSessionService() {
             .setSessionCommand(command)
             .setSlots(secondarySlot, CommandButton.SLOT_OVERFLOW)
             .build()
+    }
+
+    /** 只发 ACTION_UP 的外部媒体按键兜底：与标准播放/切歌命令走同一条 transport 链路。 */
+    private fun handleMediaKeyFallback(keyCode: Int): Boolean {
+        val p = playerInstance ?: return false
+        val transport = transportInstance ?: return false
+        when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
+                val active = p.isPlaying || (p.playWhenReady && p.playbackState == Player.STATE_BUFFERING)
+                if (active) transport.pause() else transport.play()
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> transport.play()
+            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> transport.pause()
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> transport.seekToNext()
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD -> transport.seekToPrevious()
+            else -> return false
+        }
+        PlaybackDiag.log("MEDIA_KEY", "fallback handled code=$keyCode")
+        return true
     }
 
     private fun handleNotificationFavorite() {
@@ -2006,18 +2215,17 @@ class PlaybackService : MediaSessionService() {
         if (host != "netease" && host != "qqmusic" && host != "kugou") return null
         val app = application as AuraApplication
         val prefs = PlaybackPreferences(this)
+        val provider = when (host) {
+            "qqmusic" -> PROVIDER_QQ
+            "kugou" -> PROVIDER_KUGOU
+            else -> ""
+        }
         val requestedLevel = uri.getQueryParameter("quality")
-            ?: prefs.defaultQualityForProvider(
-                when (host) {
-                    "qqmusic" -> PROVIDER_QQ
-                    "kugou" -> PROVIDER_KUGOU
-                    else -> ""
-                },
-            ).level
+            ?: prefs.defaultQualityForProvider(provider).level
         val manualOverride = uri.getQueryParameter("manual") == "1"
         val requestedQuality = StreamQuality.entries.firstOrNull { it.level == requestedLevel } ?: StreamQuality.STANDARD
         val metered = !manualOverride && btm.m.auraplayer.data.NetworkTrafficPolicy.isMetered(this)
-        val targetQuality = prefs.effectiveQuality(requestedQuality, metered)
+        val targetQuality = prefs.effectiveQuality(provider, requestedQuality, metered)
         val scope = when (host) {
             "netease" -> app.neteaseAudioCacheScope()
             "qqmusic" -> app.qqAudioCacheScope()
@@ -2029,6 +2237,7 @@ class PlaybackService : MediaSessionService() {
                     PlaybackAudioCache.findCachedQuality(this, songId, requestedQuality, targetQuality)
                 }
                 "qqmusic" -> PlaybackAudioCache.findCachedQqQuality(this, trackId, requestedQuality, targetQuality)
+                "kugou" -> PlaybackAudioCache.findCachedKugouQuality(this, trackId, requestedQuality, targetQuality)
                 else -> null
             }
             (cached ?: targetQuality).level
@@ -2267,10 +2476,25 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** 预检判坏或在酷狗无直链负缓存期内的曲目：当前音源确定性不可播。 */
+    private fun isKnownUnplayableItem(item: MediaItem): Boolean {
+        val itemKey = queueItemKey(item)
+        if (itemKey in preflightBadItems) return true
+        val uri = item.localConfiguration?.uri ?: return false
+        if (uri.scheme != "aura" || uri.host != "kugou") return false
+        val hash = uri.lastPathSegment ?: return false
+        val albumAudioId = uri.getQueryParameter("albumAudioId").orEmpty()
+        val level = uri.getQueryParameter("quality")
+            ?: runCatching { playbackPreferences.defaultQualityForProvider(PROVIDER_KUGOU).level }.getOrNull()
+            ?: return false
+        val cacheId = "$hash|$albumAudioId|$level"
+        return android.os.SystemClock.elapsedRealtime() < (kugouNoUrlUntil[cacheId] ?: 0L)
+    }
+
     /** 自然过渡（或自动跳过）到一首已被预检判为“不可播且无替代源”的歌：直接再跳下一首。 */
     private fun maybeSkipPreflightBadItem(mediaItem: MediaItem) {
         val itemKey = queueItemKey(mediaItem)
-        if (itemKey !in preflightBadItems) return
+        if (!isKnownUnplayableItem(mediaItem)) return
         if (!playbackPreferences.smartSourceSwitch) return
         val current = playerInstance ?: return
         if (queueItemKey(current.currentMediaItem) != itemKey) return
@@ -2460,7 +2684,6 @@ class PlaybackService : MediaSessionService() {
         val renderersFactory = btm.m.auraplayer.audio.EffectsRenderersFactory(
             context = this,
             store = app.effects,
-            auraSing = app.auraSing,
             auraMixGain = helperGain ?: app.auraMix.gain,
             onUsbSinkCreated = { if (helper) helperUsbSink = it else usbAudioSink = it },
             safeMode = safeAudio,
@@ -2498,7 +2721,29 @@ class PlaybackService : MediaSessionService() {
                 setWakeMode(C.WAKE_MODE_LOCAL)
                 repeatMode = Player.REPEAT_MODE_ALL
                 setPlaybackSpeed(PlaybackPreferences(this@PlaybackService).speed)
+                // 应用内输出设备路由：手选过设备（且当前在线）就固定走它；未手选保持系统默认路由。
+                AudioOutputRouting.applyTo(this, this@PlaybackService)
             }
+    }
+
+    /**
+     * 切换当前播放器的媒体输出设备（[device] 为 null 恢复跟随系统）。
+     * 基于 Media3 1.9 的 [ExoPlayer.setPreferredAudioDevice]：底层 AudioTrack 走 setPreferredDevice，
+     * 播放位置与解码队列不重建，切换后继续播放。
+     */
+    internal fun applyPreferredAudioOutput(device: android.media.AudioDeviceInfo?) {
+        val player = playerInstance
+        if (player == null) {
+            PlaybackDiag.log("AUDIO", "preferredAudioDevice stored (player=null) id=${device?.id ?: -1}")
+            return
+        }
+        runCatching { player.setPreferredAudioDevice(device) }
+            .onFailure { PlaybackDiag.log("AUDIO", "setPreferredAudioDevice failed: ${it.message}") }
+        PlaybackDiag.log(
+            "AUDIO",
+            if (device == null) "preferredAudioDevice cleared -> system default"
+            else "preferredAudioDevice=${device.type}:${device.id} name=${runCatching { device.productName?.toString() }.getOrNull().orEmpty()}",
+        )
     }
 
     private fun attachPlaybackAnalytics(player: ExoPlayer, app: AuraApplication) {
@@ -2547,14 +2792,27 @@ class PlaybackService : MediaSessionService() {
         autoPlay: Boolean = true,
     ): ExoPlayer? {
         val app = application as AuraApplication
-        val factory = playbackMediaSourceFactory ?: return null
-        if (safeAudioMode) return null
-        if (app.effects.usbExclusiveEnabled) return null
-        if (items.isEmpty() || index !in items.indices) return null
+        val factory = playbackMediaSourceFactory
+        if (factory == null) {
+            AuraMixDiag.log("handoff helper create rejected: mediaSourceFactory=null")
+            return null
+        }
+        if (app.effects.usbExclusiveEnabled) {
+            AuraMixDiag.log("handoff helper create rejected: usbExclusive=true")
+            return null
+        }
+        if (items.isEmpty() || index !in items.indices) {
+            AuraMixDiag.log("handoff helper create rejected: bad index=$index size=${items.size}")
+            return null
+        }
         helperUsbSink = null
         var created: ExoPlayer? = null
         return try {
-            val helper = createExoPlayer(app, factory, false, gain).also { created = it }
+            // V3.9.63: the watchdog's conservative audio pipeline must not permanently disable the
+            // hand-off helper. 真机日志显示停滞恢复会置 safeAudioMode=true，旧逻辑让之后的每一次
+            // 过渡都 create failed → v85 seek，白白卡顿整场。helper 同样以 safeAudio 配置创建，
+            // 既留在保守输出链路内，又恢复无 seek 的连续交接。
+            val helper = createExoPlayer(app, factory, safeAudio = safeAudioMode, helperGain = gain).also { created = it }
             helper.setMediaItems(items, index, positionMs.coerceAtLeast(0L))
             val active = playerInstance
             if (active != null) {
@@ -2575,6 +2833,9 @@ class PlaybackService : MediaSessionService() {
             PlaybackDiag.log(
                 "PLAYER",
                 "createHandoffHelperPlayer failed: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(80)}",
+            )
+            AuraMixDiag.log(
+                "handoff helper create failed: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(80)} safe=$safeAudioMode",
             )
             null
         }
@@ -2630,9 +2891,37 @@ class PlaybackService : MediaSessionService() {
         items[index] = replacement
         val config = app.auraMix.state.value
         val helperCtl = AuraMixGainController()
-        // Silent pre-roll must not drive visualizer / AuraSing / smart-style state.
+        // Silent pre-roll must not drive visualizer / vocal-separation / smart-style state.
         helperCtl.sideChannelsEnabled = false
         helperCtl.setLoudness(config.loudnessMatch, config.targetLufs)
+        if (config.loudnessMatch) {
+            // 换源后的 helper 就是接下来真正出声的播放器：沿用与主链路相同的离线响度增益，
+            // 避免它从 0dB 起步再滑 250ms，导致换源瞬间下一首又小一下。
+            val profile = runCatching {
+                val md = replacement.mediaMetadata
+                val title = md.title?.toString()?.trim()?.lowercase().orEmpty()
+                val artist = md.artist?.toString()?.trim()?.lowercase().orEmpty()
+                val album = md.albumTitle?.toString()?.trim()?.lowercase().orEmpty()
+                val key = if (title.isNotBlank() && artist.isNotBlank()) {
+                    "meta:$title|$artist|$album"
+                } else {
+                    "id:${replacement.mediaId.ifBlank { replacement.localConfiguration?.uri?.toString().orEmpty() }}|${md.durationMs ?: 0L}"
+                }
+                LoudnessProfileStore.get(app).peek(key)
+            }.getOrNull()
+            if (profile != null) {
+                val desired = config.targetLufs - profile.loudnessLufs
+                val peakLimit = if (profile.peakDb.isFinite() && profile.peakDb > -70.0) {
+                    -1.0 - profile.peakDb
+                } else {
+                    AuraMixGainController.MAX_GAIN_DB
+                }
+                helperCtl.setOfflineGain(
+                    minOf(desired, minOf(AuraMixGainController.MAX_GAIN_DB, peakLimit))
+                        .coerceIn(AuraMixGainController.MIN_GAIN_DB, AuraMixGainController.MAX_GAIN_DB),
+                )
+            }
+        }
         // v103 预取让路：换源预备期间暂停下一首预取，把带宽让给 helper；结束后恢复。
         runCatching { preloadJob?.cancel() }
         val prepareTimeoutMs =
@@ -2839,28 +3128,26 @@ class PlaybackService : MediaSessionService() {
             helperUsbSink = null
             runCatching { newPlayer.volume = userVolume }
             runCatching { tx?.setVolume(userVolume) }
-            // 音频焦点与拔耳机自动暂停属于“真正出声的那个播放器”。helper 创建时未申请焦点，
-            // 这里先让旧播放器放弃焦点、新播放器接管，再释放旧播放器，避免切完后失去焦点/耳机监听。
+            // 音频焦点与拔耳机自动暂停属于“真正出声的那个播放器”。helper 创建时未申请焦点。
+            // 焦点交接必须严格先后有序：等旧播放器彻底退出（release 内部会放弃它持有的焦点请求）
+            // 之后，新播放器再申请焦点。之前是先让旧主 setAudioAttributes(false) 放弃焦点、再让新主
+            // 申请——两条指令分别 post 到两个播放线程、先后没有保证；一旦“新请求已受理、旧请求随后
+            // abandon”，部分 ROM（同 uid 焦点栈）会把这份焦点一并撤掉，换主十几秒后新主被判成
+            // 音频焦点抑制（supp=1）/AudioTrack 不再消费而冻死。这里只先把属性写给新主（暂不申请
+            // 焦点），真正的 requestFocus 放到旧主 release 完成后的同一个主线程回调里做。
             val inheritedAttrs = runCatching { oldPlayer.audioAttributes }.getOrNull()
-            runCatching { if (inheritedAttrs != null) oldPlayer.setAudioAttributes(inheritedAttrs, false) }
+            val handoffAttrs = inheritedAttrs ?: newPlayer.audioAttributes
             runCatching {
                 val focusPlan = btm.m.auraplayer.playback.audioFocusPlan(
                     alwaysPlay = app.effects.state.value.alwaysPlay,
                     helper = false,
                 )
-                newPlayer.setAudioAttributes(
-                    inheritedAttrs ?: newPlayer.audioAttributes,
-                    focusPlan.requestFocus,
-                )
+                newPlayer.setAudioAttributes(handoffAttrs, false)
                 if (focusPlan.handleBecomingNoisy) newPlayer.setHandleAudioBecomingNoisy(true)
-                PlaybackDiag.log(
-                    "AUDIO",
-                    "handoff " + btm.m.auraplayer.playback.audioOutputAudit(this@PlaybackService, focusPlan, helper = false),
-                )
             }.onFailure {
                 PlaybackDiag.log(
                     "PLAYER",
-                    "handoff audio focus transfer failed: ${it.javaClass.simpleName}: ${it.message.orEmpty().take(80)}",
+                    "handoff audio attributes setup failed: ${it.javaClass.simpleName}: ${it.message.orEmpty().take(80)}",
                 )
             }
             attachPlaybackAnalytics(newPlayer, app)
@@ -2873,6 +3160,7 @@ class PlaybackService : MediaSessionService() {
                 auraMix = AuraMixManager(
                     this, newPlayer, preloadSourceFactory, app.auraMix, serviceScope, handoffHost, gain,
                     initialFeatures = inheritedFeatures,
+                    preserveFixedTrimOnInit = true,
                 )
             }.onFailure {
                 android.util.Log.w("PlaybackService", "handoff mix manager create failed", it)
@@ -2885,7 +3173,6 @@ class PlaybackService : MediaSessionService() {
             // 界面与系统媒体控件。之前靠切换 repeatMode 只刷新了时间线/位置，播放状态仍是旧缓存。
             resyncMediaSessionPlayer(reason)
             runCatching { notifyEffectsTrackChanged(newPlayer.currentMediaItem) }
-            runCatching { notifyAuraSingTrack(app, newPlayer) }
             runCatching { neteaseScrobble?.onAutoTransition(newPlayer) }
             runCatching { listeningProfile?.onAutoTransition(newPlayer) }
             runCatching { scheduleNextTrackPreload(newPlayer) }
@@ -2900,9 +3187,34 @@ class PlaybackService : MediaSessionService() {
             // Release the old player on the next main-loop turn (independent of serviceScope so it
             // still runs if the service is destroyed right after the swap).
             mainHandler.post {
+                val releaseStart = android.os.SystemClock.elapsedRealtime()
                 runCatching { oldPlayer.release() }
                 btm.m.auraplayer.audio.Media3SinkReleaseGuard.heal()
-                PlaybackDiag.log("PLAYER", "handoff old player released")
+                PlaybackDiag.log(
+                    "PLAYER",
+                    "handoff old player released in ${android.os.SystemClock.elapsedRealtime() - releaseStart}ms",
+                )
+                // 旧主已经释放（它的 AudioFocusManager 在播放线程里完成了 abandon），此刻再让新主
+                // 申请音频焦点：abandon → request 严格有序，不会再出现“新已拿到、旧随后撤走”的竞态。
+                if (playerInstance === newPlayer) {
+                    runCatching {
+                        val focusPlan = btm.m.auraplayer.playback.audioFocusPlan(
+                            alwaysPlay = app.effects.state.value.alwaysPlay,
+                            helper = false,
+                        )
+                        newPlayer.setAudioAttributes(handoffAttrs, focusPlan.requestFocus)
+                        if (focusPlan.handleBecomingNoisy) newPlayer.setHandleAudioBecomingNoisy(true)
+                        PlaybackDiag.log(
+                            "AUDIO",
+                            "handoff " + btm.m.auraplayer.playback.audioOutputAudit(this@PlaybackService, focusPlan, helper = false),
+                        )
+                    }.onFailure {
+                        PlaybackDiag.log(
+                            "PLAYER",
+                            "handoff audio focus transfer failed: ${it.javaClass.simpleName}: ${it.message.orEmpty().take(80)}",
+                        )
+                    }
+                }
             }
             return true
         } finally {
@@ -2954,7 +3266,6 @@ class PlaybackService : MediaSessionService() {
                 // old 释放时 flush() 加的静态待释放计数，onReleased 会随播放线程退出而丢失，这里立刻复位。
                 btm.m.auraplayer.audio.Media3SinkReleaseGuard.heal()
                 notifyEffectsTrackChanged(newPlayer.currentMediaItem)
-                notifyAuraSingTrack(app, newPlayer)
                 resyncMediaSessionPlayer("rebuild")
                 saveState(newPlayer)
                 PlaybackDiag.log("PLAYER", "rebuildPlaybackPipeline done safe=$safeAudio")
@@ -3784,21 +4095,6 @@ class PlaybackService : MediaSessionService() {
         val key = playbackAudioCacheKey(host, trackId, level, scope) ?: return
         runCatching { PlaybackAudioCache.get(this).removeResource(key) }
         PlaybackAudioCache.removeStreamInfo(this, key)
-    }
-
-    private fun notifyAuraSingTrack(app: AuraApplication, player: androidx.media3.common.Player) {
-        val item = player.currentMediaItem
-        val key = trackKey(item)
-        val uri = item?.localConfiguration?.uri?.toString().orEmpty()
-        val md = item?.mediaMetadata
-        app.auraSing.notifyTrackChanged(
-            songKey = key,
-            uriString = uri,
-            title = md?.title?.toString().orEmpty(),
-            artist = md?.artist?.toString().orEmpty(),
-            album = md?.albumTitle?.toString().orEmpty(),
-            positionMs = player.currentPosition.coerceAtLeast(0L),
-        )
     }
 
     private fun restoreState(player: androidx.media3.exoplayer.ExoPlayer) {

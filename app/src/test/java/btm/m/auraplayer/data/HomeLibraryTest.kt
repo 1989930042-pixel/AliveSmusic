@@ -40,4 +40,39 @@ class HomeLibraryTest {
         assertEquals(2, home.recentArtists.size)
         assertEquals(listOf(first), home.recentAlbums.first().songs)
     }
+
+    @Test fun artistsAndAlbumsKeepFullCatalogAndStableTieOrder() {
+        val a1 = song(1, 10, 7, added = 100)
+        val a2 = song(2, 11, 7, added = 300)
+        val a3 = song(3, 10, 7, added = 200)
+        val b = song(4, 12, 8, added = 100)
+        val home = HomeLibrary.from(
+            listOf(a1, a2, a3, b), emptySet(),
+            emptyMap(), mapOf(a1.key to 1, b.key to 3), 0, 100000,
+        )
+        // 同 added 时保持输入顺序；最近添加的专辑按首次命中的歌曲顺序排列。
+        assertEquals(listOf(a2, a3, a1, b), home.added)
+        assertEquals(listOf("Album 11", "Album 10", "Album 12"), home.recentAlbums.map { it.title })
+        assertEquals(listOf(a1, a3), home.recentAlbums[1].songs)
+        // 最近艺人带完整曲目，不只包含榜单命中的那几首。
+        assertEquals(listOf(a1, a2, a3, b), home.recentArtists.flatMap { it.songs })
+        // 最多播放榜按真实次数排序，艺人也带完整目录。
+        assertEquals(listOf(b, a1), home.mostPlayed)
+        assertEquals(listOf(b), home.topArtists[0].songs)
+        assertEquals(listOf(a1, a2, a3), home.topArtists[1].songs)
+    }
+
+    @Test fun mostPlayedIsCappedAtOneHundredAndEmptyLibraryIsSafe() {
+        val songs = (1L..105L).map { song(it, it, it) }
+        val counts = songs.associate { it.key to it.id.toInt() }
+        val home = HomeLibrary.from(songs, emptySet(), emptyMap(), counts, 100000, 100000)
+        assertEquals(100, home.mostPlayed.size)
+        assertEquals(105L, home.mostPlayed.first().id)
+        assertEquals(6L, home.mostPlayed.last().id)
+
+        val empty = HomeLibrary.from(emptyList(), emptySet(), emptyMap(), emptyMap(), 0, 100000)
+        assertTrue(empty.history.isEmpty())
+        assertTrue(empty.added.isEmpty())
+        assertTrue(empty.suggestionPool.isEmpty())
+    }
 }

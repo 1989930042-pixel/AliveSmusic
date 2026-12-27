@@ -19,14 +19,16 @@ final class LyricMotion {
     static void ripple(LyricFocus singing, float[] base, float[] height, long[] aimAt,
                        float[] nextAim, long now, float to, float anchor, float bandTop,
                        int focus, int previousCount) {
-        float delay = 0f, step = 50f;
+        // 级联延迟：单行最多 50ms，整屏可见行总级联不超过 200ms（Megurine LyricRowMotion 同款）。
+        int rowCount = Math.max(1, base.length);
+        float step = Math.min(50f, 200f / Math.max(1, rowCount - 1));
+        float delay = 0f;
         for (int i = 0; i < base.length; i++) {
             aimAt[i] = now + Math.round(singing.count > 1 || previousCount > 1 ? 0f : delay);
             nextAim[i] = to;
             float y = anchor + singing.position(i, base) - to;
             if (y + height[i] >= bandTop) {
                 delay += step;
-                if (i >= focus) step *= 1f / 1.05f;
             }
         }
     }

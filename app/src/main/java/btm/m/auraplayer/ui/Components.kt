@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
@@ -25,6 +27,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -256,11 +259,11 @@ fun SwitchPreference(title: String, summary: String? = null, checked: Boolean, e
 @Composable
 fun BlurAnimatedVisibility(visible: Boolean, label: String, content: @Composable () -> Unit) {
     val transition = updateTransition(visible, label = label)
-    val blur by transition.animateFloat(transitionSpec = { tween(220) }, label = "blur") { if (it) 0f else 8f }
+    val blur by transition.animateFloat(transitionSpec = { AuraMotion.scaledTween(220) }, label = "blur") { if (it) 0f else 8f }
     transition.AnimatedVisibility(
         visible = { it },
-        enter = fadeIn(tween(220)) + expandVertically(tween(220)),
-        exit = fadeOut(tween(220)) + shrinkVertically(tween(220)),
+        enter = fadeIn(AuraMotion.scaledTween(220)) + expandVertically(AuraMotion.scaledTween(220)),
+        exit = fadeOut(AuraMotion.scaledTween(220)) + shrinkVertically(AuraMotion.scaledTween(220)),
     ) {
         Box(Modifier.blur(blur.dp)) {
             content()
@@ -287,22 +290,47 @@ fun EmptyState(
     onAction: () -> Unit = {},
     icon: ImageVector? = null,
 ) {
+    val ink = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val staticAod = LocalStaticAod.current
+    val entrance = remember { Animatable(if (staticAod) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (!staticAod) entrance.animateTo(1f, tween(320, easing = FastOutSlowInEasing))
+    }
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 44.dp),
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val p = entrance.value
+                alpha = p
+                translationY = (1f - p) * 14.dp.toPx()
+            }
+            .padding(horizontal = 32.dp, vertical = 44.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // 与 Megurine EmptyState 对齐：56dp 图标、14dp 间距、17sp 正常字重、整组约 70% 不透明度。
         if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(40.dp), tint = MiuixTheme.colorScheme.primary)
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(56.dp),
+                tint = ink.copy(alpha = .58f),
+            )
         } else {
-            Text("♫", fontSize = 48.sp, color = MiuixTheme.colorScheme.primary)
+            Text("♫", fontSize = 44.sp, color = ink.copy(alpha = .45f))
         }
-        Text(title, style = MiuixTheme.textStyles.title3, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Text(
+            title,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Normal,
+            color = MiuixTheme.colorScheme.onSurface.copy(alpha = .72f),
+            textAlign = TextAlign.Center,
+        )
         if (summary.isNotBlank()) {
             Text(
                 summary,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                style = MiuixTheme.textStyles.body2,
+                color = ink.copy(alpha = .58f),
+                fontSize = 13.sp,
                 textAlign = TextAlign.Center,
             )
         }

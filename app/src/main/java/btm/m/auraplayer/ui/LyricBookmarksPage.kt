@@ -509,7 +509,7 @@ internal fun LyricBookmarksPage(
         header = {
             AnimatedVisibility(
                 visible = searchExpanded || searchQuery.isNotEmpty(),
-                enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(AuraMotion.scaledTween(180)),
                 exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(140)),
             ) {
                 PlaylistHeaderSearchBar(
@@ -527,7 +527,7 @@ internal fun LyricBookmarksPage(
             Box(Modifier.padding(bottom = toolbarBottomPadding)) {
                 AnimatedVisibility(
                     visible = selectionMode,
-                    enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = .88f),
+                    enter = fadeIn(AuraMotion.scaledTween(180)) + scaleIn(AuraMotion.scaledTween(220), initialScale = .88f),
                     exit = fadeOut(tween(140)) + scaleOut(tween(160), targetScale = .92f),
                 ) {
                     val selectedItems = remember(displayedBookmarks, selectedIds) {
@@ -1405,12 +1405,12 @@ private fun BookmarkFilterPill(
 ) {
     val bg by animateColorAsState(
         targetValue = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceContainer,
-        animationSpec = tween(180),
+        animationSpec = AuraMotion.scaledTween(180),
         label = "bookmarkFilterBg",
     )
     val fg by animateColorAsState(
         targetValue = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        animationSpec = tween(180),
+        animationSpec = AuraMotion.scaledTween(180),
         label = "bookmarkFilterFg",
     )
     val clickModifier = if (onLongClick != null) {

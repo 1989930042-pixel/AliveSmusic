@@ -76,12 +76,78 @@ object LyricParse {
         val ro = lrc(roma, -offset)
         if (ro.isEmpty()) return lines
         val best = assign(lines, ro, ::romanisableLine)
+        // 音译与正文的匹配率过低（<30%）通常意味着音译行整体错位或来自另一版歌词，整份弃用。
+        var romanisableCount = 0
+        var matchedCount = 0
+        for ((i, line) in lines.withIndex()) {
+            if (!romanisableLine(line)) continue
+            romanisableCount++
+            if (romaOf(best[i], line.text) != null) matchedCount++
+        }
+        if (romanisableCount > 0 && matchedCount.toFloat() / romanisableCount < MIN_ROMA_MATCH_RATIO) {
+            return lines
+        }
         val out = ArrayList<LyricLine>(lines.size)
         for ((i, line) in lines.withIndex()) {
             val r = romaOf(best[i], line.text)
             out.add(if (r == null || line.roma != null) line else withRoma(line, r))
         }
         return out
+    }
+
+    /** 在线/缓存音译覆盖率兜底：有音译但低于 30% 的可音译行时，整份音译视为脏数据丢弃。 */
+    @JvmStatic
+    fun validateRomaCoverage(lines: List<LyricLine>): List<LyricLine> {
+        var romanisable = 0
+        var matched = 0
+        for (line in lines) {
+            if (!romanisableLine(line)) continue
+            romanisable++
+            if (!line.roma.isNullOrBlank()) matched++
+        }
+        if (romanisable == 0 || matched == 0 || matched.toFloat() / romanisable >= MIN_ROMA_MATCH_RATIO) return lines
+        return lines.map { line ->
+            if (line.roma == null) line else withoutRoma(line)
+        }
+    }
+
+    private fun withoutRoma(line: LyricLine): LyricLine {
+        val copy = LyricLine(line.text, line.translation, null, line.start, line.end,
+            line.opposite, line.sylStart, line.sylEnd, line.charEnd, line.hasRealWordTiming())
+        copy.bg = line.bg
+        return copy
+    }
+
+    private const val MIN_ROMA_MATCH_RATIO = 0.30f
+
+    /** 乱码/截断歌词判定：U+FFFD 超过 3 个，或长文本中占比超过 2% 时视为服务端坏数据。 */
+    @JvmStatic
+    fun isGarbled(text: String?): Boolean {
+        if (text.isNullOrEmpty() || text.length < 8) return false
+        var bad = 0
+        for (c in text) if (c == '\uFFFD') bad++
+        return bad > 3 || (text.length > 20 && bad.toFloat() / text.length > 0.02f)
+    }
+
+    @JvmStatic
+    fun hasGarbledContent(lines: List<LyricLine>): Boolean = lines.any { line ->
+        isGarbled(line.text) || isGarbled(line.translation) || isGarbled(line.roma)
+    }
+
+    private val CREDIT_LINE = Regex(
+        "^\\s*(?:\\[)?(?:作词|作曲|编曲|填词|词|曲|制作人|制作|监制|出品人?|发行|" +
+            "录音师?|混音师?|母带(?:工程师|处理)?|吉他|贝斯|鼓手?|键盘|和声|弦乐|" +
+            "统筹|企划|策划|OP|SP|Producer|Lyrics?|Composer|Arranger)\\s*[:：]",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** 过滤掉“作词：xxx / 作曲：xxx / 编曲：xxx”这类制作名单行，只保留真正演唱的歌词。 */
+    @JvmStatic
+    fun stripCreditLines(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.isEmpty()) return lines
+        val out = ArrayList<LyricLine>(lines.size)
+        for (line in lines) if (!CREDIT_LINE.containsMatchIn(line.text)) out.add(line)
+        return if (out.size == lines.size) lines else out
     }
 
     /**

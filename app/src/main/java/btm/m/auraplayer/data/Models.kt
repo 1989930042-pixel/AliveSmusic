@@ -30,7 +30,8 @@ data class Song(
      * 队列/收藏/播放记录里的稳定主键。
      * 网易云历史数据没有 provider（空串），QQ 用数字 songmid，酷狗用 32 位 hash。
      */
-    val key: String get() = when {
+    // 列表排序、收藏判断、缓存索引都会高频访问 key；创建 Song 时算一次，避免每次访问重复拼字符串。
+    val key: String = when {
         !cloud -> "local:$uri"
         provider == PROVIDER_QQ -> "cloud:qq:$id"
         provider == PROVIDER_KUGOU -> "cloud:kugou:" + uri.substringAfterLast('/').substringBefore('?')
@@ -118,7 +119,7 @@ data class MusicSearchRequest(val query: String = "", val cloud: Boolean = false
                               val source: String = "netease", val revision: Int = 0)
 data class MusicSearchHit(val id: Long, val kind: SearchCategory, val title: String, val subtitle: String,
                           val artwork: String = "", val song: Song? = null, val artistId: Long = 0, val cloud: Boolean = true) {
-    val key: String get() = "${if (cloud) "cloud" else "local:${song?.volume.orEmpty()}"}:${kind.name}:$id"
+    val key: String = "${if (cloud) "cloud" else "local:${song?.volume.orEmpty()}"}:${kind.name}:$id"
 }
 
 internal fun searchPreviews(pages: List<CloudPage<MusicSearchHit>>): CloudPage<MusicSearchHit> {

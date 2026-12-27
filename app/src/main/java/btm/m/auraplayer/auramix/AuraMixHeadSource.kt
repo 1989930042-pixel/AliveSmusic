@@ -10,6 +10,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import btm.m.auraplayer.data.NetworkTrafficPolicy
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
@@ -93,6 +94,7 @@ internal class AuraMixHeadSource(
 
     /** Cancels the decode. Never blocks the caller; the worker releases everything in its `finally`. */
     fun release() {
+        cancelWarm()
         cancelled.set(true)
         worker?.interrupt()
         worker = null
@@ -253,8 +255,14 @@ internal class AuraMixHeadSource(
             val factory = dataSourceFactory
             val ranged = rangedSource
             if (isRemote(uri) && !cancelled.get() && factory != null && ranged != null) {
-                val startPos = (ranged.warmStartPosition() - WARM_OVERLAP_BACK_BYTES).coerceAtLeast(0L)
-                startWarm(factory, uri, startPos)
+                // 缓存预热是纯为切歌省一次网络往返的提前下载。移动数据（计费网络）下关闭，
+                // 只保留解码头部本身的最小读取，不影响重叠混音与顺序衔接的正确性。
+                if (NetworkTrafficPolicy.isMetered(context)) {
+                    AuraMixDiag.log("cache warm skipped: metered network")
+                } else {
+                    val startPos = (ranged.warmStartPosition() - WARM_OVERLAP_BACK_BYTES).coerceAtLeast(0L)
+                    startWarm(factory, uri, startPos)
+                }
             }
         } catch (t: Throwable) {
             if (!cancelled.get()) {
@@ -274,6 +282,7 @@ internal class AuraMixHeadSource(
 
     /** Starts the background cache warm-up. Never throws; a failure only means a slower hand-off. */
     private fun startWarm(factory: DataSource.Factory, uri: Uri, startPosition: Long) {
+        if (NetworkTrafficPolicy.isMetered(context)) return
         if (warmCancelled.get() || !warmStarted.compareAndSet(false, true)) return
         val thread = Thread({ warmRun(factory, uri, startPosition) }, "aura-head-warm")
         thread.isDaemon = true
@@ -470,6 +479,9 @@ internal class AuraMixHeadSource(
         private var eofAt = -1L
         private var sizeProbed = false
         private var opens = 0
+        private var failedOpens = 0
+        @Volatile
+        private var openTerminallyFailed = false
         private var fetched = 0L
         private var firstBlockLogged = false
 
@@ -565,7 +577,10 @@ internal class AuraMixHeadSource(
 
         private fun openAt(position: Long): Boolean {
             closeSource()
-            if (cancelled.get()) return false
+            if (cancelled.get() || openTerminallyFailed) return false
+            // 取源确定性失败（无直链/不可播/超时）或连续打开失败时不再反复重开：MediaExtractor
+            // 会因 getSize/read 重试把一次失败放大成 20 次 open，既刷日志也白白重走取源。
+            if (failedOpens >= MAX_OPEN_FAILURES) return false
             return try {
                 val created = factory.createDataSource()
                 val length = created.open(
@@ -582,13 +597,26 @@ internal class AuraMixHeadSource(
                 }
                 true
             } catch (t: Throwable) {
-                AuraMixDiag.log(
-                    "remote open failed at $position (open #$opens fetched=$fetched): ${t.javaClass.simpleName}: ${t.message.orEmpty().take(80)}",
-                )
+                failedOpens++
+                val message = t.message.orEmpty()
+                if (isDeterministicOpenFailure(message)) openTerminallyFailed = true
+                if (failedOpens == 1 || failedOpens >= MAX_OPEN_FAILURES || openTerminallyFailed) {
+                    AuraMixDiag.log(
+                        "remote open failed at $position (open #$opens failed=$failedOpens fetched=$fetched): " +
+                            "${t.javaClass.simpleName}: ${message.take(80)}",
+                    )
+                }
                 source = null
                 sourcePos = -1L
                 false
             }
+        }
+
+        private fun isDeterministicOpenFailure(message: String): Boolean {
+            val m = message.uppercase()
+            return m.contains("KUGOU_NO_URL") || m.contains("UNAVAILABLE_SONG") ||
+                m.contains("RESOLVE_TIMEOUT") || m.contains("INVALID_SONG") ||
+                m.contains("NO_CANDIDATE") || m.contains("NOT_FOUND") || m.contains("EMPTY_BODY")
         }
 
         private fun closeSource() {
@@ -608,10 +636,11 @@ internal class AuraMixHeadSource(
         /** Hard cap on bytes pulled for one head, so a broken container can never run away. */
         const val MAX_FETCH_BYTES = 8L * 1024L * 1024L
         /** v83 cache warm-up: extra bytes cached after the head so the hand-off seek hits disk. */
-        const val WARM_EXTRA_BYTES = 3L * 1024L * 1024L
+        const val WARM_EXTRA_BYTES = 1536L * 1024L
         const val WARM_TIME_BUDGET_MS = 6_000L
         const val WARM_BUFFER_BYTES = 32 * 1024
         /** Re-read a little before the cursor so the cached range never leaves a hole at the seam. */
         const val WARM_OVERLAP_BACK_BYTES = 512L * 1024L
+        const val MAX_OPEN_FAILURES = 2
     }
 }

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.AuraMotion
+
+import btm.m.auraplayer.ui.iconSwapTransition
+
 import btm.m.auraplayer.ui.AuraMoreHorizontalIcon
 import android.media.AudioManager
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -132,7 +137,7 @@ internal fun rememberPlayerOneUiColors(
     }
     val aodStatic = LocalStaticAod.current
     val animSpec: androidx.compose.animation.core.FiniteAnimationSpec<Color> =
-        if (aodStatic) snap() else tween(700, easing = FastOutSlowInEasing)
+        if (aodStatic) snap() else AuraMotion.scaledTween(700, easing = FastOutSlowInEasing)
     return PlayerOneUiColors(
         dark = target.dark,
         background = animateColorAsState(target.background, animSpec, label = "oneBg").value,
@@ -273,12 +278,18 @@ internal fun OneUiPlayerPlayPauseButton(
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        Image(
-            painter = painterResource(if (playing) R.drawable.ic_player_pause else R.drawable.ic_player_play),
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
-            colorFilter = ColorFilter.tint(colors.onAccent),
-        )
+        AnimatedContent(
+            targetState = playing,
+            transitionSpec = { iconSwapTransition() },
+            label = "onePlayPauseIconSwap",
+        ) { isPlaying ->
+            Image(
+                painter = painterResource(if (isPlaying) R.drawable.ic_player_pause else R.drawable.ic_player_play),
+                contentDescription = null,
+                modifier = Modifier.size(iconSize),
+                colorFilter = ColorFilter.tint(colors.onAccent),
+            )
+        }
     }
 }
 
@@ -305,12 +316,18 @@ internal fun OneUiPlayerTransportButton(
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        Image(
-            painter = painterResource(icon),
-            contentDescription = null,
-            modifier = Modifier.size(iconSize),
-            colorFilter = ColorFilter.tint(colors.text),
-        )
+        AnimatedContent(
+            targetState = icon,
+            transitionSpec = { iconSwapTransition() },
+            label = "oneTransportIconSwap",
+        ) { iconRes ->
+            Image(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                modifier = Modifier.size(iconSize),
+                colorFilter = ColorFilter.tint(colors.text),
+            )
+        }
     }
 }
 
@@ -361,6 +378,7 @@ internal fun OneUiPlayerMoreButton(
     val interactionSource = remember { MutableInteractionSource() }
     val aodStatic = LocalStaticAod.current
     val pressed by interactionSource.collectIsPressedAsState()
+    rememberPressHaptic(interactionSource, enabled)
     val scale by animateFloatAsState(
         targetValue = if (pressed && !aodStatic) 0.90f else 1f,
         animationSpec = if (aodStatic) snap() else onePlayerSpring(),

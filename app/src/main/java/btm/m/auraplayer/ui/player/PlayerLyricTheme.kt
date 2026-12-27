@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.AuraMotion
+
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -477,7 +479,7 @@ internal fun PlayerLyricThemeBackdrop(
     val tintA = remember(palette) { Color(palette.primary.tone(68)) }
     val tintB = remember(palette) { Color(palette.tertiary.tone(72)) }
     Box(modifier.graphicsLayer { alpha = blend.coerceIn(0f, 1f) }) {
-        Crossfade(targetState = theme, animationSpec = tween(420), label = "lyricThemeCrossfade") { current ->
+        Crossfade(targetState = theme, animationSpec = AuraMotion.scaledTween(420), label = "lyricThemeCrossfade") { current ->
             if (current == LyricTheme.BLUR) return@Crossfade
             val shaderRenderer = remember(current) {
                 agslShaderSourceForLyricTheme(current)?.let(::LyricThemeShaderRenderer)

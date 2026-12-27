@@ -7,10 +7,14 @@ import btm.m.auraplayer.ui.WheelLazyColumn
 
 import btm.m.auraplayer.ui.AuraMoreHorizontalIcon
 import android.media.AudioManager
+import android.os.SystemClock
 import android.widget.Toast
+import androidx.compose.foundation.text.BasicText
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
@@ -50,6 +54,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -62,6 +68,7 @@ import btm.m.auraplayer.data.AppleMusicMotionCoverManager
 import btm.m.auraplayer.data.isKugou
 import btm.m.auraplayer.data.isQq
 import btm.m.auraplayer.data.kugouArtworkAt
+import btm.m.auraplayer.lyrics.LyricLine
 import btm.m.auraplayer.lyrics.PlayerLyricView
 import btm.m.auraplayer.lyrics.rememberSpatialGyroTilt
 import btm.m.auraplayer.lyrics.scaleSpatialParallaxTilt
@@ -73,6 +80,7 @@ import btm.m.auraplayer.spatialcover.SpatialCoverResolveState
 import btm.m.auraplayer.spatialcover.SpatialDepthModel
 import btm.m.auraplayer.spatialcover.SpatialMattingModel
 import btm.m.auraplayer.playback.StreamQuality
+import btm.m.auraplayer.playback.SleepTimerEnd
 import btm.m.auraplayer.playback.NowPlayingConfig
 import btm.m.auraplayer.playback.PlayerTheme
 import btm.m.auraplayer.playback.GlowProgressStyle
@@ -133,10 +141,26 @@ internal data class PlayerSurfaceStyle(
 
 internal val LocalPlayerSurfaceStyle = staticCompositionLocalOf { PlayerSurfaceStyle() }
 
+private fun GraphicsLayerScope.setCachedBlur(radiusPx: Float, shape: Shape? = null) {
+    if (radiusPx > 0.01f) {
+        clip = true
+        if (shape != null) this.shape = shape
+        renderEffect = if (AuraMotion.reduced) null else sharedBlurEffect(radiusPx)
+    } else {
+        renderEffect = null
+    }
+}
+
 private fun GraphicsLayerScope.setPlayerLayerBlur(radius: Dp) {
     val pixels = radius.toPx()
     clip = pixels > 0f
-    renderEffect = if (clip) BlurEffect(pixels, pixels, TileMode.Clamp) else null
+    renderEffect = if (pixels > 0.5f && !AuraMotion.reduced) sharedBlurEffect(pixels) else null
+}
+
+/** 无边界模糊：不改变上层 clip/shape，仅在需要时挂上缓存好的 RenderEffect。 */
+private fun GraphicsLayerScope.setCachedBlurUnbounded(radius: Dp) {
+    val pixels = radius.toPx()
+    renderEffect = if (pixels > 0.5f && !AuraMotion.reduced) sharedBlurEffect(pixels) else null
 }
 
 /** 在图层阶段解析动态形状并读取状态，避免共享封面圆角在展开时停留在初始轮廓。 */
@@ -350,7 +374,7 @@ private fun PlayerFrameRateCapEffect() {
 internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: Boolean,
                         navigationBackdrop: MiuixBackdrop?,
                         secondaryProgress: () -> Float = { 0f },
-                        chromeExitProgress: Float = 0f,
+                        chromeExitProgress: () -> Float = { 0f },
                         restoreLyricsRequest: Int = 0,
                         onExpansionProgress: (Float) -> Unit,
                         open: Boolean, onOpenChange: (Boolean) -> Unit, openPage: (String) -> Unit,
@@ -414,6 +438,26 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     var audioOutputOpen by remember { mutableStateOf(false) }
     var actionsBusy by remember { mutableStateOf(false) }
     var shareOpening by remember { mutableStateOf(false) }
+    // 倍速/定时等临时提示由播放页顶层持有：面板内滚动不会带走它；面板打开时只在面板顶部显示，
+    // 关闭面板后胶囊才在歌名歌手右侧出现，并从那之后开始计时，避免面板停留把提示耗尽。
+    var playerHintVisible by remember { mutableStateOf(false) }
+    var playerHintText by remember { mutableStateOf("") }
+    var playerHintSeq by remember { mutableIntStateOf(0) }
+    val showPlayerHint: (String) -> Unit = remember {
+        { text ->
+            playerHintText = text
+            playerHintVisible = true
+            playerHintSeq++
+        }
+    }
+    LaunchedEffect(playerHintSeq, playerHintVisible, actionsOpen, lyricsOpen, queueOpen, open) {
+        if (!playerHintVisible || actionsOpen || lyricsOpen || queueOpen || !open) return@LaunchedEffect
+        delay(2200)
+        playerHintVisible = false
+    }
+    LaunchedEffect(lyricsOpen, queueOpen, open) {
+        if (!open || lyricsOpen || queueOpen) playerHintVisible = false
+    }
     val lyricShareTransition = LocalLyricShareTransition.current
     val miniSwipeOffset = remember { Animatable(0f) }
     val miniDrag = remember { MiniPlayerDragState() }
@@ -478,7 +522,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         if (!gesturing && !shareOpening) lyricProgress.animateTo(if (compactOpen) 1f else 0f, spring(.86f, 280f, visibilityThreshold = .0005f))
     }
     LaunchedEffect(queueOpen, lyricsOpen) {
-        queueBlend.animateTo(if (queueOpen) 1f else 0f, tween(280, easing = FastOutSlowInEasing))
+        queueBlend.animateTo(if (queueOpen) 1f else 0f, AuraMotion.scaledTween(280, easing = FastOutSlowInEasing))
     }
     LaunchedEffect(restoreLyricsRequest) {
         if (restoreLyricsRequest > 0) {
@@ -502,7 +546,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         if (!secondary) backExiting = true
         try {
             events.collect { event -> target.snapTo(start * (1f - event.progress.coerceIn(0f, model.settings.value.maxBackProgress))) }
-            target.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
+            target.animateTo(0f, AuraMotion.scaledTween(220, easing = FastOutSlowInEasing))
             if (secondary) { lyricsOpen = false; queueOpen = false } else onOpenChange(false)
         } catch (cancel: CancellationException) {
             scope.launch { target.animateTo(1f, spring(.88f, 320f)) }
@@ -674,15 +718,15 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
             prepareBackground = true
         }
     }
-    val hostAlpha by animateFloatAsState(if (miniVisible || open) 1f else 0f, tween(280, easing = FastOutSlowInEasing), label = "playerHostVisibility")
+    val hostAlpha by animateFloatAsState(if (miniVisible || open) 1f else 0f, AuraMotion.scaledTween(280, easing = FastOutSlowInEasing), label = "playerHostVisibility")
     val chromeExitDistance = PlayerNavigationGeometry.barHeight +
         WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { hostWindowRect = it.boundsInWindow() }.graphicsLayer {
-        val exit = chromeExitProgress * (1f - expansion.value)
+        val exit = chromeExitProgress() * (1f - expansion.value)
         alpha = hostAlpha * (1f - exit)
         translationY = (1f - hostAlpha) * 18.dp.toPx() + exit * chromeExitDistance.toPx()
-        val radius = (exit * 6f).dp.toPx()
-        renderEffect = if (radius > .01f) BlurEffect(radius, radius, TileMode.Clamp) else null
+        // 退场只做位移/淡出，不再对迷你播放器玻璃层逐帧生成 RenderEffect 模糊。
+        renderEffect = null
     }) {
         val screenWidth = maxWidth; val screenHeight = maxHeight
         val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -768,9 +812,19 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         val hideWhenCollapsed by remember(expansion, miniSurfaceVisible) {
             derivedStateOf { !miniSurfaceVisible && expansion.value <= .05f }
         }
-        val backgroundModifier = remember(morphProgress, shareBgAlpha, shareBgBlur, playerBackdrop, miuixBackdrop) {
-            Modifier.fillMaxSize().graphicsLayer { alpha = morphProgress.value * shareBgAlpha }
-                .blur(shareBgBlur).layerBackdrop(playerBackdrop).miuixLayerBackdrop(miuixBackdrop)
+        val shareBgAlphaState = rememberUpdatedState(shareBgAlpha)
+        val shareBgBlurState = rememberUpdatedState(shareBgBlur)
+        val backgroundModifier = remember(playerBackdrop, miuixBackdrop) {
+            Modifier.fillMaxSize().graphicsLayer {
+                alpha = morphProgress.value * shareBgAlphaState.value
+                val blurPx = shareBgBlurState.value.toPx()
+                if (blurPx > 0.01f) {
+                    clip = true
+                    renderEffect = if (AuraMotion.reduced) null else sharedBlurEffect(blurPx)
+                } else {
+                    renderEffect = null
+                }
+            }.layerBackdrop(playerBackdrop).miuixLayerBackdrop(miuixBackdrop)
         }
         // Publish the actual morph, including drag/predictive back and cancelled gestures.
         // The shell blurs its own page layers so shared artwork/metadata stay sharp.
@@ -795,9 +849,15 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                 } finally { settlingSwipe = false; gesturing = false; playerSwipeGesturing = false }
             }
         }
-        val playerBaseColor = resolvePlayerBaseColor(
+        val targetPlayerBaseColor = resolvePlayerBaseColor(
             appearance.theme, appearance.materialBackground, coverPalette, effectivePlayerDark,
             activeExpressive, activeOneUi, oklabAmbient?.surface,
+        )
+        // 切歌时基底色与封面、主题背景同走 TrackChangeMs，避免表面颜色先跳变。
+        val playerBaseColor by animateColorAsState(
+            targetValue = targetPlayerBaseColor,
+            animationSpec = AuraMotion.scaledTween(AuraMotion.TrackChangeMs),
+            label = "playerBaseColor",
         )
         val settledFullScreenState = remember(morphProgress, open, playerSwipeGesturing, backExiting, settlingSwipe, expansion, miniDrag) {
             derivedStateOf {
@@ -807,7 +867,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         }
         val settledFullScreen by settledFullScreenState
         val restingCornerState = animateDpAsState(if (settledFullScreen) 0.dp else screenCorner,
-            animationSpec = if (settledFullScreen) tween(180, easing = FastOutSlowInEasing) else snap(),
+            animationSpec = if (settledFullScreen) AuraMotion.scaledTween(180, easing = FastOutSlowInEasing) else snap(),
             label = "playerRestingCorner")
         val morphGlassBackdrop = remember { mutableStateOf(backdrop) }
         PlayerMorphGlassBackdropSource(
@@ -1000,11 +1060,11 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                                     // 只滑出 26% 宽度：整屏横飞一来幅度过大，二来 180ms 太快，观感很生硬。
                                     miniSwipeOffset.animateTo(
                                         direction * screenWidthPx * .26f,
-                                        tween(240, easing = FastOutSlowInEasing),
+                                        AuraMotion.scaledTween(240, easing = FastOutSlowInEasing),
                                     )
                                     if (direction > 0) model.next() else model.previous()
                                     miniSwipeOffset.snapTo(direction * screenWidthPx * .18f)
-                                    miniSwipeOffset.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
+                                    miniSwipeOffset.animateTo(0f, AuraMotion.scaledTween(260, easing = FastOutSlowInEasing))
                                 } else {
                                     miniSwipeOffset.animateTo(0f, spring(dampingRatio = .9f, stiffness = 300f))
                                 }
@@ -1132,13 +1192,13 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                                             val anim = Animatable(0f)
                                             anim.animateTo(
                                                 targetValue = 1f,
-                                                animationSpec = tween(420, easing = FastOutSlowInEasing),
+                                                animationSpec = AuraMotion.scaledTween(420, easing = FastOutSlowInEasing),
                                             ) {
                                                 transition.progress = value
                                             }
                                             transition.progress = 1f
                                         } else {
-                                            lyricProgress.animateTo(0f, tween(190, easing = FastOutSlowInEasing))
+                                            lyricProgress.animateTo(0f, AuraMotion.scaledTween(190, easing = FastOutSlowInEasing))
                                             withFrameNanos { }
                                         }
                                         expansion.snapTo(0f)
@@ -1163,9 +1223,13 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
             }
             }
             if (miniControlLayerVisible) {
+                val openHaptics = LocalHapticFeedback.current
                 Box(Modifier.matchParentSize()
                     .clickable(enabled = !open && !shareOpening, interactionSource = remember { MutableInteractionSource() }, indication = null,
-                        onClick = { onOpenChange(true) }))
+                        onClick = {
+                            openHaptics.performAuraConfirm()
+                            onOpenChange(true)
+                        }))
             }
             if (miniControlLayerVisible) Box(Modifier.fillMaxWidth().playerMiniHeight { miniHeightAt(dockNow()) }
                 .graphicsLayer {
@@ -1193,7 +1257,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                     // 只在真正需要模糊时才加。
                     val blurPx = (dock * 8f).dp.toPx()
                     clip = blurPx > .01f
-                    renderEffect = if (clip) BlurEffect(blurPx, blurPx, TileMode.Clamp) else null
+                    renderEffect = if (clip && !AuraMotion.reduced) sharedBlurEffect(blurPx) else null
                 }) {
                     PlayerButton(R.drawable.ic_player_next, tr("next_track", "下一首"), miniColor,
                         38.dp * .8f * .92f, 40.dp, model::next)
@@ -1207,10 +1271,13 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                 }
                 val immersiveBackFade by animateFloatAsState(
                     if (playerImmersiveState || playerSimulatedAodState) 0f else 1f,
-                    tween(260, easing = FastOutSlowInEasing),
+                    AuraMotion.scaledTween(260, easing = FastOutSlowInEasing),
                     label = "immersiveBackFade",
                 )
                 if (railBackPresent && immersiveBackFade > 0.001f) {
+                    val backInteraction = remember { MutableInteractionSource() }
+                    val backPress = rememberPressBounce(backInteraction, immersiveBackFade > .5f)
+                    rememberPressHaptic(backInteraction, immersiveBackFade > .5f)
                     Box(
                         Modifier
                             .align(Alignment.TopStart)
@@ -1220,9 +1287,14 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                             .graphicsLayer {
                                 alpha = ((morphProgress.value - .62f) / .22f).coerceIn(0f, 1f) * immersiveBackFade
                             }
+                            .pressBounce(backPress)
                             .clip(CircleShape)
                             .background(surfaceStyle.activeInk.copy(alpha = .12f))
-                            .clickable(enabled = immersiveBackFade > .5f) { back() },
+                            .clickable(
+                                enabled = immersiveBackFade > .5f,
+                                interactionSource = backInteraction,
+                                indication = null,
+                            ) { back() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -1254,10 +1326,12 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         ) {
             PlayerActionsSheet(model, actionsOpen, playerBackdrop, lyricSizeInMoreSheet = appearance.lyricSizeInMoreSheet,
                 singAndTranslationInMoreSheet = appearance.singAndTranslationInMoreSheet,
+                vocalSepInMoreSheet = appearance.vocalSepInMoreSheet,
                 onAddToPlaylist = { actionsOpen = false; playlistPickerOpen = true },
                 onAudioOutput = { actionsOpen = false; audioOutputOpen = true },
                 dismiss = { actionsOpen = false }, openPage = openPage, closePlayer = { onOpenChange(false) },
-                onBusy = { actionsBusy = it }, expressive = activeExpressive)
+                onBusy = { actionsBusy = it }, expressive = activeExpressive,
+                statusHintVisible = playerHintVisible && actionsOpen, statusHintText = playerHintText, onStatusHint = showPlayerHint)
             if (playlistPickerOpen) model.current?.let { song ->
                 SongPlaylistPicker(model, song, show = true, backdrop = playerBackdrop,
                     dismiss = { playlistPickerOpen = false }, onDismissFinished = { playlistPickerOpen = false })
@@ -1268,10 +1342,12 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         CompositionLocalProvider(LocalDialogBackdrop provides playerBackdrop) {
             PlayerActionsSheet(model, actionsOpen, playerBackdrop, lyricSizeInMoreSheet = appearance.lyricSizeInMoreSheet,
                 singAndTranslationInMoreSheet = appearance.singAndTranslationInMoreSheet,
+                vocalSepInMoreSheet = appearance.vocalSepInMoreSheet,
                 onAddToPlaylist = { actionsOpen = false; playlistPickerOpen = true },
                 onAudioOutput = { actionsOpen = false; audioOutputOpen = true },
                 dismiss = { actionsOpen = false }, openPage = openPage, closePlayer = { onOpenChange(false) },
-                onBusy = { actionsBusy = it }, expressive = activeExpressive)
+                onBusy = { actionsBusy = it }, expressive = activeExpressive,
+                statusHintVisible = playerHintVisible && actionsOpen, statusHintText = playerHintText, onStatusHint = showPlayerHint)
             if (playlistPickerOpen) model.current?.let { song ->
                 SongPlaylistPicker(model, song, show = true, backdrop = playerBackdrop,
                     dismiss = { playlistPickerOpen = false }, onDismissFinished = { playlistPickerOpen = false })
@@ -1324,7 +1400,8 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                        headerBackVisible: Boolean = false,
                        hideWhenCollapsed: Boolean = false,
                        onImmersiveStateChanged: (Boolean, Boolean) -> Unit = { _, _ -> }) {
-    val song = model.current ?: return
+    // 收起/退场期间即使 current 被清空，也用最后一次歌曲信息把退出动画画完，避免内容瞬间消失。
+    val song = rememberLastNonNull(model.current) ?: return
     val hideCollapsed by remember(hideWhenCollapsed, expansion) {
         derivedStateOf { hideWhenCollapsed && expansion.value <= .05f }
     }
@@ -1391,7 +1468,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
     val coverMode = !lyricsOpen && !queueOpen
     val controlsVisibility by animateFloatAsState(
         if (immersive || (simulatedAod && !coverMode)) 0f else 1f,
-        tween(280, easing = FastOutSlowInEasing),
+        AuraMotion.scaledTween(280, easing = FastOutSlowInEasing),
         label = "immersiveControls",
     )
     LaunchedEffect(
@@ -1441,8 +1518,38 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
     }
     val aodProgress by animateFloatAsState(
         if (simulatedAod) 1f else 0f,
-        tween(450, easing = FastOutSlowInEasing),
+        AuraMotion.scaledTween(450, easing = FastOutSlowInEasing),
         label = "simulatedAodProgress",
+    )
+    // AOD 分层唤醒：
+    // 进入：控件/元数据先压暗 → 黑底快速合上 → 封面随后压暗；
+    // 唤醒：黑底先褪去 → 封面先亮起 → 元数据/控件最后恢复，避免整屏硬切换。
+    val aodBlackAlpha by animateFloatAsState(
+        targetValue = if (simulatedAod) 1f else 0f,
+        animationSpec = if (simulatedAod) {
+            AuraMotion.scaledTween(320, easing = FastOutSlowInEasing)
+        } else {
+            AuraMotion.scaledTween(280, easing = FastOutSlowInEasing)
+        },
+        label = "simulatedAodBlack",
+    )
+    val aodCoverDim by animateFloatAsState(
+        targetValue = if (simulatedAod) 1f else 0f,
+        animationSpec = if (simulatedAod) {
+            AuraMotion.scaledTween(340, delayMillis = 160, easing = FastOutSlowInEasing)
+        } else {
+            AuraMotion.scaledTween(420, delayMillis = 100, easing = FastOutSlowInEasing)
+        },
+        label = "simulatedAodCoverDim",
+    )
+    val aodChromeDim by animateFloatAsState(
+        targetValue = if (simulatedAod) 1f else 0f,
+        animationSpec = if (simulatedAod) {
+            AuraMotion.scaledTween(300, easing = FastOutSlowInEasing)
+        } else {
+            AuraMotion.scaledTween(420, delayMillis = 240, easing = FastOutSlowInEasing)
+        },
+        label = "simulatedAodChromeDim",
     )
     // AOD 防烧屏：进入模拟 AOD 后每 60 秒按 8 个方位循环平移 AOD 前景（最大 6dp），
     // 黑底保持不动，避免封面、歌词与按钮长时间停在同一像素上。退出 AOD 立即归零。
@@ -1600,14 +1707,14 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
         LaunchedEffect(m.activeCoverTheme, active, tiledWallDragging, p < 0.05f) {
             if (m.activeCoverTheme != CoverTheme.TILED || !active) tiledWallDragging = false
             val target = if (m.activeCoverTheme == CoverTheme.TILED && active && tiledWallDragging && p < 0.05f) 0f else 1f
-            tiledChromeVis.animateTo(target, tween(180))
+            tiledChromeVis.animateTo(target, AuraMotion.scaledTween(180))
         }
 
         // 模拟 AOD 纯黑底：盖住外层的主题/模糊背景，位于封面与歌词之下。
         Box(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = aodProgress }
+                .graphicsLayer { alpha = aodBlackAlpha }
                 .background(Color.Black),
         )
 
@@ -1633,7 +1740,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             )
         }
 
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - 0.24f * aodProgress }) {
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - 0.24f * aodCoverDim }) {
             FullPlayerArtworkLayer(
                 m = m,
                 miniMetrics = miniMetrics,
@@ -1654,7 +1761,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
         }
 
         if (m.coverflowActive && (stageVisible || prepareStage)) {
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - 0.24f * aodProgress }) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - 0.24f * aodCoverDim }) {
             FullPlayerCoverThemeStageLayer(
                 m = m,
                 model = model,
@@ -1702,7 +1809,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                 queueBlend = queueBlend,
                 immersive = immersive,
                 simulatedAod = simulatedAod,
-                aodProgress = aodProgress,
+                aodProgress = aodChromeDim,
                 lowPowerLyrics = lowPowerLyrics,
                 isMultiWindow = isMultiWindow,
                 tiledChromeAlpha = tiledChromeVis.value,
@@ -1720,7 +1827,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
         // 封面模式 AOD 保留顶部返回/更多与标题操作栏（压暗到与封面一致的 76% 亮度）；
         // 歌词/列表模式 AOD 仍隐藏元数据层。
         Box(Modifier.fillMaxSize().graphicsLayer {
-            alpha = if (simulatedAod && coverMode) 1f - 0.24f * aodProgress else 1f - aodProgress
+            alpha = if (simulatedAod && coverMode) 1f - 0.24f * aodChromeDim else 1f - aodChromeDim
         }) {
             FullPlayerMetadataAndActionsLayer(
                 m = m,
@@ -1744,6 +1851,8 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                 onToggleSpatialCover = onToggleSpatialCover,
                 onMore = onMore,
                 onLyricMenuExpanded = onLyricMenuExpanded,
+                statusCapsulesVisible = coverMode && !simulatedAod && active,
+                backdrop = backdrop,
             )
         }
         }
@@ -2204,7 +2313,7 @@ private fun FullPlayerGlassCardLayer(
             .offset(glassCardRect.left, glassTop)
             .size(glassCardRect.width, glassCardRect.height)
             .graphicsLayer { this.alpha = if (m.coverflowActive) 0f else m.alpha * (1f - m.p) * m.shareChromeAlpha }
-            .blur(m.shareChromeBlur)
+            .graphicsLayer { setPlayerLayerBlur(m.shareChromeBlur) }
             .then(cardMaterial)
             .clip(RoundedCornerShape(30.dp))
             .drawWithContent {
@@ -2257,7 +2366,7 @@ private fun FullPlayerArtworkLayer(
     val aodStatic = LocalStaticAod.current
     val pausedScale by animateFloatAsState(
         if (aodStatic || model.playbackRequested) 1f else 0.92f,
-        if (aodStatic) snap() else tween(220, easing = FastOutSlowInEasing), label = "coverPauseScale",
+        if (aodStatic) snap() else AuraMotion.scaledTween(220, easing = FastOutSlowInEasing), label = "coverPauseScale",
     )
     // 切歌淡入/回弹只保留一份状态，横竖屏/沉浸分支切换时封面动效不会重新起跳。
     val miniArtFade = remember { Animatable(1f) }
@@ -2267,7 +2376,7 @@ private fun FullPlayerArtworkLayer(
             miniArtFade.snapTo(.30f)
             miniArtScale.snapTo(.86f)
             launch { miniArtScale.animateTo(1f, spring(dampingRatio = .78f, stiffness = 520f)) }
-            miniArtFade.animateTo(1f, tween(280, easing = FastOutSlowInEasing))
+            miniArtFade.animateTo(1f, AuraMotion.scaledTween(280, easing = FastOutSlowInEasing))
         } else if (aodStatic) {
             miniArtFade.snapTo(1f)
             miniArtScale.snapTo(1f)
@@ -2326,7 +2435,7 @@ private fun FullPlayerArtworkLayer(
                     translationX = m.miniShift
                     this.alpha = m.miniAlpha * (if (aodStatic) 1f else miniArtFade.value) * (1f - m.coverflowReveal) * m.shareChromeAlpha
                 }
-                .then(if (m.shareChromeBlur > 0.dp) Modifier.blur(m.shareChromeBlur, BlurredEdgeTreatment.Unbounded) else Modifier)
+                .then(if (m.shareChromeBlur > 0.dp) Modifier.graphicsLayer { setCachedBlurUnbounded(m.shareChromeBlur) } else Modifier)
                 .playerTrackSwipe(appearance.swipeTracks && active && m.p < .01f && !m.coverflowActive, model::next, model::previous),
             radius = immCurTopStartRadius,
             topEndRadius = immCurTopEndRadius,
@@ -2338,6 +2447,7 @@ private fun FullPlayerArtworkLayer(
             animate = active && !lowPower && m.e > .99f && m.coverflowReveal < 0.5f,
             vinylSpin = appearance.coverTheme == CoverTheme.VINYL,
             spinActive = model.playing && !aodStatic && !lowPower && m.coverflowReveal < 0.5f &&
+                !btm.m.auraplayer.ui.LocalSeamlessAnimationActive.current.value &&
                 ((active && m.e > .99f) || m.e < .45f),
             transitionKey = song.key,
             mixVisual = mixVisual,
@@ -2371,7 +2481,7 @@ private fun FullPlayerArtworkLayer(
                             translationX = m.miniShift
                             this.alpha = immScrimStrength * m.shareChromeAlpha
                         }
-                        .blur(m.shareChromeBlur)
+                        .graphicsLayer { setPlayerLayerBlur(m.shareChromeBlur) }
                         .background(
                             Brush.horizontalGradient(
                                 0f to Color.Transparent,
@@ -2393,7 +2503,7 @@ private fun FullPlayerArtworkLayer(
                             translationX = m.miniShift
                             this.alpha = immScrimStrength * m.shareChromeAlpha
                         }
-                        .blur(m.shareChromeBlur)
+                        .graphicsLayer { setPlayerLayerBlur(m.shareChromeBlur) }
                         .background(
                             Brush.verticalGradient(
                                 0f to Color.Transparent,
@@ -2428,9 +2538,10 @@ private fun FullPlayerArtworkLayer(
         val animateCover by remember(m, active, lowPower) {
             derivedStateOf { active && !lowPower && m.e > .99f && m.coverflowSharedVis > 0.05f }
         }
+        val seamlessPageActive = btm.m.auraplayer.ui.LocalSeamlessAnimationActive.current
         val spinCover by remember(m, active, lowPower, aodStatic) {
             derivedStateOf {
-                model.playing && !aodStatic && !lowPower && m.coverflowSharedVis > 0.05f &&
+                model.playing && !aodStatic && !lowPower && !seamlessPageActive.value && m.coverflowSharedVis > 0.05f &&
                     ((active && m.e > .99f) || m.e < .45f)
             }
         }
@@ -2490,7 +2601,7 @@ private fun FullPlayerArtworkLayer(
                     scaleX = pausedScale * if (aodStatic) 1f else miniArtScale.value
                     scaleY = pausedScale * if (aodStatic) 1f else miniArtScale.value
                 }
-                .then(if (m.shareChromeBlur > 0.dp) Modifier.blur(m.shareChromeBlur, BlurredEdgeTreatment.Unbounded) else Modifier)
+                .then(if (m.shareChromeBlur > 0.dp) Modifier.graphicsLayer { setCachedBlurUnbounded(m.shareChromeBlur) } else Modifier)
                 .playerTrackSwipe(trackSwipeEnabled, model::next, model::previous),
             radius = stageCoverHeroRadius,
             coverShapeProvider = sharedShapeProvider,
@@ -2720,8 +2831,9 @@ private fun FullPlayerChromeAndLyricsLayer(
                     .graphicsLayer {
                         this.alpha = m.alpha * m.p * queueBlend * (1f - 0.38f * aodProgress)
                         translationY = (1f - m.p) * 24.dp.toPx()
-                    }
-                    .blur(((1f - m.p) * 12f + queueBlend * (1f - queueBlend) * 20f).dp),
+                        val blurPx = ((1f - m.p) * 12f + queueBlend * (1f - queueBlend) * 20f).dp.toPx()
+                        setCachedBlur(blurPx)
+                    },
             )
         }
         if (landscapeGeom != null) {
@@ -2951,7 +3063,35 @@ private fun FullPlayerChromeAndLyricsLayer(
             }
         }
     }
-    if (m.p > 0f && queueBlend < .999f) {
+    // 切歌时歌词跟随封面/背景同一条 300ms 时间线淡入，减少动效和 AOD 下立即切换。
+    val lyricTrackFade = remember { Animatable(1f) }
+    var lyricFadeSongKey by remember { mutableStateOf(song.key) }
+    val lyricFadeStatic = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
+    LaunchedEffect(song.key) {
+        if (lyricFadeSongKey == song.key) return@LaunchedEffect
+        lyricFadeSongKey = song.key
+        if (lyricFadeStatic) {
+            lyricTrackFade.snapTo(1f)
+        } else {
+            lyricTrackFade.snapTo(0f)
+            lyricTrackFade.animateTo(1f, AuraMotion.scaledTween(AuraMotion.TrackChangeMs))
+        }
+    }
+    // 歌词层显隐单独走一条快进快出的时间线：只跟随“歌词页”(lyricsOpen && !queueOpen)。
+    // 之前用 lyricProgress*(1-queueBlend) 控制透明度，导致两类残留：
+    // ① 歌词页→封面时与封面弹簧同速(≈250ms)淡出，第一行歌词正好压在放大的封面上，明显拖尾；
+    // ② 队列淡出/淡入时 (1-queueBlend) 反向回升，把歌词短暂“露”出来（切队列或返回封面时闪现）。
+    val lyricsLayerVisible = lyricsOpen && !queueOpen
+    val lyricsReveal = remember { Animatable(if (lyricsLayerVisible) 1f else 0f) }
+    LaunchedEffect(lyricsLayerVisible) {
+        if (lyricsLayerVisible) {
+            lyricsReveal.animateTo(1f, AuraMotion.scaledTween(150, easing = FastOutSlowInEasing))
+        } else {
+            // 退出（回封面/切队列）立即收掉：90ms 内归零，不等封面弹簧走完。
+            lyricsReveal.animateTo(0f, AuraMotion.scaledTween(90, easing = FastOutLinearInEasing))
+        }
+    }
+    if (m.p > 0f && queueBlend < .999f && lyricsReveal.value > .001f) {
         val lyricBoxModifier = if (landscapeGeom != null) {
             val bottomReserve = 52.dp * m.controlsVisibility
             Modifier
@@ -2986,9 +3126,11 @@ private fun FullPlayerChromeAndLyricsLayer(
                 .graphicsLayer {
                     val morphAlpha = m.alpha
                     val shareExitAlpha = if (m.shareActive) 1f - lyricShareSmoothStep(.06f, .62f, m.shareP) else 1f
-                    this.alpha = morphAlpha * m.p * (1f - queueBlend) * shareExitAlpha
+                    val trackAlpha = lyricTrackFade.value
+                    val revealAlpha = lyricsReveal.value
+                    this.alpha = morphAlpha * m.p * (1f - queueBlend) * revealAlpha * shareExitAlpha * trackAlpha
                     var tx = 0f
-                    var ty = (1f - m.p) * 24.dp.toPx()
+                    var ty = (1f - m.p) * 24.dp.toPx() + (1f - trackAlpha) * 8.dp.toPx()
                     if (m.shareActive && shareTransition != null) {
                         val vp = shareTransition.sourceViewportBounds
                         val srcCenter = shareTransition.sourceRowBounds?.center ?: vp?.center
@@ -3053,7 +3195,8 @@ private fun FullPlayerChromeAndLyricsLayer(
                                 bgTextScale = bgLyricScale,
                             )
                             it.setPlaybackSpeed(model.playbackSpeed)
-                            it.position(model.position, model.playing)
+                            // 正偏移 = 歌词整体延后，因此把传给逐字视图的播放头向前减掉偏移量。
+                            it.position(model.position - model.lyricOffsetMs, model.playing)
                             it.requestRedraw()
                             it.doubleTapSeek = appearance.lyricDoubleTapSeek
                             it.onSeek = model::seekTo
@@ -3167,14 +3310,126 @@ private fun PlayerMetadataArtistLine(
     fontSize: androidx.compose.ui.unit.TextUnit,
     lineHeight: androidx.compose.ui.unit.TextUnit,
     static: Boolean,
+    active: Boolean = true,
 ) {
+    val lyricLines = remember(model.lyrics) { model.lyrics }
+    // 静态 AOD 没有逐帧时钟，仍沿用轮询行；迷你歌词则由本地时间线判断换行，不再等 1s 的全局轮询。
+    val fallbackText = when {
+        overrideText != null -> overrideText.ifBlank { songArtist }
+        static -> model.currentLyricLine.ifBlank { songArtist }
+        else -> songArtist
+    }
     MiniLyricLine(
-        text = overrideText?.ifBlank { songArtist } ?: model.currentLyricLine.ifBlank { songArtist },
+        fallbackText = fallbackText,
         color = color,
         fontSize = fontSize,
         lineHeight = lineHeight,
         static = static,
+        active = active,
+        lyricLines = if (overrideText == null && !static) lyricLines else emptyList(),
+        position = { model.position },
+        positionSampledAt = { model.positionSampledAtUptime },
+        // 只在真正播放时推进逐字游标；缓冲/焦点暂停时不再凭墙钟抢跑。
+        playing = model.playing,
+        speed = model.playbackSpeed,
     )
+}
+
+/**
+ * 播放页歌名/歌手右侧的状态胶囊：只在“更多”里开启了倍速（非 1×）或定时关闭后才显示并常驻。
+ * 倍速胶囊点击循环切换倍速；定时胶囊点击打开操作面板里的定时选项。
+ * 倒计时/倍速都用 derivedStateOf 只暴露格式化后的短文案，100ms 轮询不会重组整块元数据层。
+ */
+@Composable
+private fun PlayerPersistentStatusCapsules(
+    model: AuraViewModel,
+    backdrop: Backdrop,
+    miuixBackdrop: MiuixBackdrop,
+    enabled: Boolean,
+    foreground: Color,
+    onTimerClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = LocalHapticFeedback.current
+    val speedActive by remember(model) { derivedStateOf { kotlin.math.abs(model.playbackSpeed - 1f) > .01f } }
+    val timerActive by remember(model) { derivedStateOf { model.sleepRemaining > 0L || model.sleepTimerEnd != null } }
+    if (!speedActive && !timerActive) return
+    val speedLabel by remember(model) { derivedStateOf { speedText(model.playbackSpeed) } }
+    val albumShort = tr("sleep_timer_album_short", "专辑")
+    val queueShort = tr("sleep_timer_queue_short", "列表")
+    val trackShort = tr("sleep_timer_track_short", "本曲")
+    val timerOff = tr("sleep_timer", "定时")
+    val timerLabel by remember(model, albumShort, queueShort, trackShort, timerOff) {
+        derivedStateOf {
+            when (model.sleepTimerEnd) {
+                SleepTimerEnd.ALBUM -> albumShort
+                SleepTimerEnd.QUEUE -> queueShort
+                SleepTimerEnd.TRACK -> trackShort
+                null -> if (model.sleepRemaining > 0L) timerText(model.sleepRemaining) else timerOff
+            }
+        }
+    }
+    val shape = RoundedCornerShape(999.dp)
+    val fallback = MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = .92f)
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (speedActive) {
+            val speedInteraction = remember { MutableInteractionSource() }
+            val speedPress = rememberPressBounce(speedInteraction, enabled)
+            Box(
+                Modifier
+                    .pressBounce(speedPress)
+                    .clip(shape)
+                    .clickable(
+                        interactionSource = speedInteraction,
+                        indication = null,
+                        enabled = enabled,
+                    ) {
+                        haptics.performAuraConfirm()
+                        model.cyclePlaybackSpeed()
+                    },
+            ) {
+                PlayerStatusCapsule(
+                    text = speedLabel,
+                    model = model,
+                    backdrop = backdrop,
+                    miuixBackdrop = miuixBackdrop,
+                    foreground = foreground,
+                    fallbackBackground = fallback,
+                )
+            }
+        }
+        if (timerActive) {
+            val timerInteraction = remember { MutableInteractionSource() }
+            val timerPress = rememberPressBounce(timerInteraction, enabled)
+            Box(
+                Modifier
+                    .pressBounce(timerPress)
+                    .clip(shape)
+                    .clickable(
+                        interactionSource = timerInteraction,
+                        indication = null,
+                        enabled = enabled,
+                        onClick = {
+                            haptics.performAuraConfirm()
+                            onTimerClick()
+                        },
+                    ),
+            ) {
+                PlayerStatusCapsule(
+                    text = timerLabel,
+                    model = model,
+                    backdrop = backdrop,
+                    miuixBackdrop = miuixBackdrop,
+                    foreground = foreground,
+                    fallbackBackground = fallback,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -3200,6 +3455,8 @@ private fun FullPlayerMetadataAndActionsLayer(
     onToggleSpatialCover: () -> Unit,
     onMore: () -> Unit,
     onLyricMenuExpanded: (Boolean) -> Unit,
+    statusCapsulesVisible: Boolean,
+    backdrop: Backdrop,
 ) {
     val landscapeGeom = m.landscapeGeom
     val immGeom = m.immGeom
@@ -3321,13 +3578,32 @@ private fun FullPlayerMetadataAndActionsLayer(
     )
     val trackFade = remember { Animatable(1f) }
     val trackShift = remember { Animatable(0f) }
-    LaunchedEffect(song.key, aodStatic) {
-        if (mixVisual == null && !aodStatic) {
+    // 倍速/定时胶囊只在更多面板开启后出现：按实际激活数量预留视觉宽度（不压缩迷你态标题）。
+    val activeStatusCapsuleCount by remember(model) {
+        derivedStateOf {
+            val speedActive = kotlin.math.abs(model.playbackSpeed - 1f) > .01f
+            val timerActive = model.sleepRemaining > 0L || model.sleepTimerEnd != null
+            (if (speedActive) 1 else 0) + (if (timerActive) 1 else 0)
+        }
+    }
+    val statusCapsuleReserve = when (activeStatusCapsuleCount) {
+        2 -> 128.dp
+        1 -> 72.dp
+        else -> 0.dp
+    }
+    // 迷你态/过渡前段 alpha 还没上来、或倍速/定时都未开启时不组合 Alive 玻璃胶囊。
+    val statusCapsulesRevealed by remember(m, statusCapsulesVisible) {
+        derivedStateOf { activeStatusCapsuleCount > 0 && statusCapsulesVisible && m.alpha > 0.02f }
+    }
+    val trackMotionStatic = aodStatic || LocalReduceMotion.current || AuraMotion.reduced
+    LaunchedEffect(song.key, trackMotionStatic) {
+        if (mixVisual == null && !trackMotionStatic) {
             trackFade.snapTo(0f)
             trackShift.snapTo(10f)
-            launch { trackShift.animateTo(0f, tween(560, easing = FastOutSlowInEasing)) }
-            trackFade.animateTo(1f, tween(560, easing = FastOutSlowInEasing))
-        } else if (aodStatic) {
+            // 与封面、背景、歌词共用 TrackChangeMs，标题不再比封面晚半拍。
+            launch { trackShift.animateTo(0f, AuraMotion.scaledTween(AuraMotion.TrackChangeMs)) }
+            trackFade.animateTo(1f, AuraMotion.scaledTween(AuraMotion.TrackChangeMs))
+        } else {
             trackFade.snapTo(1f)
             trackShift.snapTo(0f)
         }
@@ -3379,74 +3655,33 @@ private fun FullPlayerMetadataAndActionsLayer(
                     this.alpha = m.miniAlpha * if (aodStatic) 1f else if (mixVisual == null) trackFade.value else mixFromAlpha
                 },
         ) {
-            Box(Modifier.fillMaxWidth()) {
-                Text(
-                    mixVisual?.fromTitle ?: song.title,
-                    color = miniColor,
-                    fontSize = 20.sp,
-                    lineHeight = 25.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    mixVisual?.fromTitle ?: song.title,
-                    color = m.lyricInk,
-                    fontSize = 20.sp,
-                    lineHeight = 25.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.graphicsLayer { alpha = m.e.coerceIn(0f, 1f) },
-                )
-            }
-            Box(Modifier.fillMaxWidth()) {
-                if (showMiniArtist) {
-                    Box(
-                        Modifier.graphicsLayer {
-                            alpha = (1f - m.e * 2f).coerceIn(0f, 1f)
-                        },
-                    ) {
-                        PlayerMetadataArtistLine(
-                            model = model,
-                            songArtist = song.artist,
-                            overrideText = mixVisual?.fromArtist,
-                            color = miniColor.copy(alpha = .8f),
-                            fontSize = 16.sp,
-                            lineHeight = 21.sp,
-                            static = aodStatic,
+            // 标题/歌手文字列：封面页展开到位后按胶囊实际视觉宽度收窄，避免长歌名被常驻胶囊压住；
+            // 迷你态不预留空间（按 m.alpha 渐入），保持迷你播放器标题宽度不变。
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .layout { measurable, constraints ->
+                        val geometry = morphGeometry()
+                        val reveal = if (statusCapsulesVisible) m.alpha.coerceIn(0f, 1f) else 0f
+                        val scale = geometry.scale.coerceAtLeast(0.01f)
+                        val reservePx = (statusCapsuleReserve.toPx() * reveal / scale).roundToInt()
+                            .coerceIn(0, (constraints.maxWidth - 1).coerceAtLeast(0))
+                        val contentWidth = (constraints.maxWidth - reservePx).coerceAtLeast(1)
+                        val placeable = measurable.measure(
+                            Constraints(
+                                minWidth = contentWidth,
+                                maxWidth = contentWidth,
+                                minHeight = 0,
+                                maxHeight = Constraints.Infinity,
+                            ),
                         )
-                    }
-                }
-                Text(
-                    song.artist,
-                    color = artistColor,
-                    fontSize = 16.sp,
-                    lineHeight = 21.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.graphicsLayer {
-                        alpha = ((m.e - .5f) * 2f).coerceIn(0f, 1f)
+                        layout(constraints.maxWidth, placeable.height) { placeable.place(0, 0) }
                     },
-                )
-            }
-            if (mixVisual != null) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .wrapContentHeight()
-                        .graphicsLayer {
-                            val scale = morphGeometry().scale
-                            transformOrigin = TransformOrigin(0f, 0f)
-                            scaleX = scale
-                            scaleY = scale
-                            this.alpha = m.miniAlpha * mixToAlpha
-                        },
-                ) {
+            ) {
+                Box(Modifier.fillMaxWidth()) {
                     Text(
-                        mixVisual.toTitle,
-                        color = m.lyricInk,
+                        mixVisual?.fromTitle ?: song.title,
+                        color = miniColor,
                         fontSize = 20.sp,
                         lineHeight = 25.sp,
                         fontWeight = FontWeight.Bold,
@@ -3454,17 +3689,85 @@ private fun FullPlayerMetadataAndActionsLayer(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        mixVisual.toArtist,
+                        mixVisual?.fromTitle ?: song.title,
+                        color = m.lyricInk,
+                        fontSize = 20.sp,
+                        lineHeight = 25.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer { alpha = m.e.coerceIn(0f, 1f) },
+                    )
+                }
+                Box(Modifier.fillMaxWidth()) {
+                    if (showMiniArtist) {
+                        Box(
+                            Modifier.graphicsLayer {
+                                alpha = (1f - m.e * 2f).coerceIn(0f, 1f)
+                            },
+                        ) {
+                            PlayerMetadataArtistLine(
+                                model = model,
+                                songArtist = song.artist,
+                                overrideText = mixVisual?.fromArtist,
+                                color = miniColor.copy(alpha = .8f),
+                                fontSize = 16.sp,
+                                lineHeight = 21.sp,
+                                static = aodStatic,
+                                // 展开/换页导致迷你歌词不可见时停掉逐帧卡拉 OK 游标。
+                                active = m.e < 0.02f && !aodStatic,
+                            )
+                        }
+                    }
+                    Text(
+                        song.artist,
                         color = artistColor,
                         fontSize = 16.sp,
                         lineHeight = 21.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = ((m.e - .5f) * 2f).coerceIn(0f, 1f)
+                        },
                     )
+                }
+                if (mixVisual != null) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                            .graphicsLayer {
+                                val scale = morphGeometry().scale
+                                transformOrigin = TransformOrigin(0f, 0f)
+                                scaleX = scale
+                                scaleY = scale
+                                this.alpha = m.miniAlpha * mixToAlpha
+                            },
+                    ) {
+                        Text(
+                            mixVisual.toTitle,
+                            color = m.lyricInk,
+                            fontSize = 20.sp,
+                            lineHeight = 25.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            mixVisual.toArtist,
+                            color = artistColor,
+                            fontSize = 16.sp,
+                            lineHeight = 21.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
+        // 点击层放在胶囊下方：点歌名歌手仍然触发原来的展开/更多操作，点胶囊由胶囊自己消费。
         Box(
             Modifier
                 .matchParentSize()
@@ -3475,6 +3778,31 @@ private fun FullPlayerMetadataAndActionsLayer(
                     onClick = m.sharedClick,
                 ),
         )
+        // 只在封面页存在：切到歌词页/列表页时整块移除，不残留在 compact 元数据旁。
+        if (statusCapsulesRevealed) {
+            // 与歌名歌手共用同一套缩放/位移，胶囊落在元数据列右端并在两行文字之间垂直居中。
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        val scale = morphGeometry().scale
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = m.alpha
+                    },
+            ) {
+                PlayerPersistentStatusCapsules(
+                    model = model,
+                    backdrop = backdrop,
+                    miuixBackdrop = miuixBackdrop,
+                    enabled = metaInteractive,
+                    foreground = m.lyricInk,
+                    onTimerClick = onMore,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
+            }
+        }
     }
 
     if (actionsVisible) {
@@ -3603,7 +3931,7 @@ private fun FullPlayerMetadataAndActionsLayer(
         }
     }
 
-    if (singVisible && !appearance.singAndTranslationInMoreSheet) {
+    if (singVisible) {
         val lowerMenuAnchorX = if (landscapeGeom != null) {
             landscapeGeom.rightPaneX
         } else if (m.squareCardFullscreen) {
@@ -3617,41 +3945,45 @@ private fun FullPlayerMetadataAndActionsLayer(
             m.seekY - 50.dp
         }
         val menuMaxTop = if (landscapeGeom != null) landscapeGeom.usableTop else m.effectiveStatus + 8.dp
-        // Restore the lyric options puck above the seek bar: translation / pronunciation /
-        // translation source (and lyric size when it is not hosted by the overflow sheet).
-        LyricOptionsMenu(
-            model = model,
-            backdrop = miuixBackdrop,
-            monetTint = menuTint,
-            anchorX = lowerMenuAnchorX,
-            anchorY = lowerMenuAnchorY,
-            screenWidth = m.w,
-            topInset = menuMaxTop,
-            showLyricSize = !appearance.lyricSizeInMoreSheet,
-            onExpandedChange = onLyricMenuExpanded,
-            modifier = Modifier.graphicsLayer {
-                this.alpha = m.alpha * m.p * m.controlsVisibility * m.shareChromeAlpha
-                setPlayerLayerBlur(m.shareChromeBlur)
-            },
-        )
-        val singAnchorX = if (landscapeGeom != null) {
-            landscapeGeom.rightPaneX + landscapeGeom.rightPaneWidth - 44.dp
-        } else {
-            m.w - m.margin - 44.dp
-        }
-        AuraSingControl(
-            backdrop = miuixBackdrop,
-            monetTint = menuTint,
-            anchorX = singAnchorX,
-            anchorY = lowerMenuAnchorY,
-            topInset = menuMaxTop,
-            paneLeftX = lowerMenuAnchorX,
-            modifier = Modifier
-                .graphicsLayer {
+        if (!appearance.singAndTranslationInMoreSheet) {
+            // Restore the lyric options puck above the seek bar: translation / pronunciation /
+            // translation source (and lyric size when it is not hosted by the overflow sheet).
+            LyricOptionsMenu(
+                model = model,
+                backdrop = miuixBackdrop,
+                monetTint = menuTint,
+                anchorX = lowerMenuAnchorX,
+                anchorY = lowerMenuAnchorY,
+                screenWidth = m.w,
+                topInset = menuMaxTop,
+                showLyricSize = !appearance.lyricSizeInMoreSheet,
+                onExpandedChange = onLyricMenuExpanded,
+                modifier = Modifier.graphicsLayer {
                     this.alpha = m.alpha * m.p * m.controlsVisibility * m.shareChromeAlpha
                     setPlayerLayerBlur(m.shareChromeBlur)
                 },
-        )
+            )
+        }
+        if (!appearance.vocalSepInMoreSheet) {
+            val singAnchorX = if (landscapeGeom != null) {
+                landscapeGeom.rightPaneX + landscapeGeom.rightPaneWidth - 44.dp
+            } else {
+                m.w - m.margin - 44.dp
+            }
+            VocalSeparationControl(
+                backdrop = miuixBackdrop,
+                monetTint = menuTint,
+                anchorX = singAnchorX,
+                anchorY = lowerMenuAnchorY,
+                topInset = menuMaxTop,
+                navigationStyle = model.settings.value.navigation,
+                modifier = Modifier
+                    .graphicsLayer {
+                        this.alpha = m.alpha * m.p * m.controlsVisibility * m.shareChromeAlpha
+                        setPlayerLayerBlur(m.shareChromeBlur)
+                    },
+            )
+        }
     }
 }
 
@@ -3681,6 +4013,24 @@ private fun PlayerProgressSliderHost(
     val playing = model.playing && scrub == null
     val surfaceStyle = LocalPlayerSurfaceStyle.current
     val aodStatic = LocalStaticAod.current
+    val sliderMotionStatic = aodStatic || LocalReduceMotion.current || AuraMotion.reduced
+    val sliderTrackBlend = remember { Animatable(1f) }
+    var sliderBlendKey by remember { mutableStateOf(songKey) }
+    LaunchedEffect(songKey) {
+        if (sliderBlendKey == songKey) return@LaunchedEffect
+        sliderBlendKey = songKey
+        if (sliderMotionStatic) {
+            sliderTrackBlend.snapTo(1f)
+        } else {
+            sliderTrackBlend.snapTo(0f)
+            sliderTrackBlend.animateTo(1f, AuraMotion.scaledTween(AuraMotion.TrackChangeMs))
+        }
+    }
+    val alignedSliderMod = sliderMod.graphicsLayer {
+        val p = sliderTrackBlend.value
+        alpha = p
+        translationY = (1f - p) * 6.dp.toPx()
+    }
     // 切歌时重建滑块及其手势状态，避免旧歌的 dragging/dragFraction 残留到新歌。
     key(songKey) {
         when {
@@ -3688,7 +4038,7 @@ private fun PlayerProgressSliderHost(
             aodStatic -> PillSlider(
                 value = value,
                 label = tr("playback_progress", "播放进度"),
-                modifier = sliderMod,
+                modifier = alignedSliderMod,
                 onChange = onScrub,
                 onFinished = onFinish,
                 onCancelled = onCancel,
@@ -3719,7 +4069,7 @@ private fun PlayerProgressSliderHost(
                     isLightSurface = isLightGlowSurface,
                     waveform = model.app.effects.outputWaveform,
                     active = active && !queueOpen && controlsVisibility > .01f,
-                    modifier = sliderMod,
+                    modifier = alignedSliderMod,
                     onChange = onScrub,
                     onFinished = onFinish,
                     onCancelled = onCancel,
@@ -3733,7 +4083,7 @@ private fun PlayerProgressSliderHost(
                 label = tr("playback_progress", "播放进度"),
                 activeColor = expressive.primary,
                 trackColor = expressive.surfaceContainerHighest.copy(alpha = if (expressive.dark) .55f else .85f),
-                modifier = sliderMod,
+                modifier = alignedSliderMod,
                 onChange = onScrub,
                 onFinished = onFinish,
                 onCancelled = onCancel,
@@ -3744,7 +4094,7 @@ private fun PlayerProgressSliderHost(
                 value = value,
                 label = tr("playback_progress", "播放进度"),
                 colors = oneUi,
-                modifier = sliderMod,
+                modifier = alignedSliderMod,
                 onChange = onScrub,
                 onFinished = onFinish,
                 onCancelled = onCancel,
@@ -3754,7 +4104,7 @@ private fun PlayerProgressSliderHost(
             else -> PillSlider(
                 value = value,
                 label = tr("playback_progress", "播放进度"),
-                modifier = sliderMod,
+                modifier = alignedSliderMod,
                 onChange = onScrub,
                 onFinished = onFinish,
                 onCancelled = onCancel,
@@ -4014,11 +4364,11 @@ internal fun PlayerVolumeSection(
     height: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val volMod = Modifier.then(modifier).fillMaxWidth().height(height)
+    val volModifier = Modifier.then(modifier).fillMaxWidth().height(height)
     when {
-        expressive != null -> MaterialExpressiveVolumeSlider(colors = expressive, modifier = volMod)
-        oneUi != null -> OneUiPlayerVolumeSlider(colors = oneUi, modifier = volMod)
-        else -> VolumeControl(volMod)
+        expressive != null -> MaterialExpressiveVolumeSlider(colors = expressive, modifier = volModifier)
+        oneUi != null -> OneUiPlayerVolumeSlider(colors = oneUi, modifier = volModifier)
+        else -> VolumeControl(volModifier)
     }
 }
 
@@ -4058,6 +4408,15 @@ private fun PlayerBottomActionsSection(
         }
         val revision = model.history.revision
         val favorite = model.isFavorite(song)
+        val favoriteScale by rememberFavoriteBounce(favorite)
+        val favoriteBounceModifier = Modifier.graphicsLayer {
+            scaleX = favoriteScale
+            scaleY = favoriteScale
+        }
+        // 触感统一由按钮自身的按压光晕（playerHyperPress）触发，这里不再重复发一次。
+        val toggleFavoriteWithFeedback: () -> Unit = {
+            model.toggleFavorite(song)
+        }
         if (expressive != null) {
             Box(Modifier.semantics { selected = lyricsOpen }) {
                 MaterialExpressiveBottomButton(
@@ -4068,11 +4427,13 @@ private fun PlayerBottomActionsSection(
             MaterialExpressiveBottomButton(
                 modeIcon, modeDescription, false, expressive, bottomTouch, bottomIcon * PlayerIconScale, onClick = model::cyclePlaybackMode,
             )
-            MaterialExpressiveBottomButton(
-                if (favorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite,
-                if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"),
-                favorite, expressive, bottomTouch, bottomIcon * PlayerIconScale, useTertiary = true,
-            ) { model.toggleFavorite(song) }
+            Box(favoriteBounceModifier) {
+                MaterialExpressiveBottomButton(
+                    if (favorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite,
+                    if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"),
+                    favorite, expressive, bottomTouch, bottomIcon * PlayerIconScale, useTertiary = true,
+                ) { toggleFavoriteWithFeedback() }
+            }
             Box(Modifier.semantics { selected = queueOpen }) {
                 MaterialExpressiveBottomButton(
                     if (queueOpen) R.drawable.ic_player_queue_on else R.drawable.ic_player_queue,
@@ -4089,11 +4450,13 @@ private fun PlayerBottomActionsSection(
             OneUiPlayerBottomButton(
                 modeIcon, modeDescription, false, oneUi, bottomTouch, bottomIcon * PlayerIconScale, onClick = model::cyclePlaybackMode,
             )
-            OneUiPlayerBottomButton(
-                if (favorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite,
-                if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"),
-                favorite, oneUi, bottomTouch, bottomIcon * PlayerIconScale,
-            ) { model.toggleFavorite(song) }
+            Box(favoriteBounceModifier) {
+                OneUiPlayerBottomButton(
+                    if (favorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite,
+                    if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"),
+                    favorite, oneUi, bottomTouch, bottomIcon * PlayerIconScale,
+                ) { toggleFavoriteWithFeedback() }
+            }
             Box(Modifier.semantics { selected = queueOpen }) {
                 OneUiPlayerBottomButton(
                     if (queueOpen) R.drawable.ic_player_queue_on else R.drawable.ic_player_queue,
@@ -4106,13 +4469,16 @@ private fun PlayerBottomActionsSection(
                 PlayerButton(if (lyricsOpen) R.drawable.ic_player_lyrics_on else R.drawable.ic_player_lyrics, tr("lyrics", "歌词"), ink, bottomIcon, bottomTouch, onLyrics)
             }
             PlayerButton(modeIcon, modeDescription, ink, bottomIcon, bottomTouch, model::cyclePlaybackMode)
-            PlayerButton(
-                if (favorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite,
-                if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"),
-                ink,
-                bottomIcon,
-                bottomTouch,
-            ) { model.toggleFavorite(song) }
+            Box(favoriteBounceModifier) {
+                PlayerButton(
+                    if (favorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite,
+                    if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"),
+                    ink,
+                    bottomIcon,
+                    bottomTouch,
+                    toggleFavoriteWithFeedback,
+                )
+            }
             Box(Modifier.semantics { selected = queueOpen }) {
                 PlayerButton(if (queueOpen) R.drawable.ic_player_queue_on else R.drawable.ic_player_queue, tr("play_queue", "播放队列"), ink, bottomIcon, bottomTouch, onQueue)
             }
@@ -4196,7 +4562,7 @@ private fun PlayerSpatialCubeButton(
             active -> 1f
             else -> 0.56f
         },
-        animationSpec = tween(220),
+        animationSpec = AuraMotion.scaledTween(220),
         label = "spatialCubeIconAlpha",
     )
     val isDarkSurface = LocalPlayerSurfaceStyle.current.isDark
@@ -4216,8 +4582,10 @@ private fun PlayerSpatialCubeButton(
         else -> inkColor
     }.copy(alpha = iconAlpha)
     val interactionSource = remember { MutableInteractionSource() }
+    val pressScale = rememberPressBounce(interactionSource, enabled)
+    rememberPressHaptic(interactionSource, enabled)
     Box(
-        modifier.clickable(
+        modifier.pressBounce(pressScale).clickable(
             enabled = enabled,
             interactionSource = interactionSource,
             indication = null,
@@ -4315,14 +4683,16 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                   immersiveHorizontal: Boolean = false,
                   motionVideoPath: String? = null,
                   motionPlaying: Boolean = animate,
-                  motionOverlayAlpha: Float = 1f) {
+                  motionOverlayAlpha: Float = 1f,
+                  decodeSize: Int = 1600) {
     val progress = mixVisual?.progress?.coerceIn(0f, 1f)
+    val reduceMotion = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
     val isGenerating = spatialActive && spatialState is SpatialCoverResolveState.Generating && mixVisual == null
     val generatingProgress = (spatialState as? SpatialCoverResolveState.Generating)?.progress ?: 0f
     val spatialAssets = (spatialState as? SpatialCoverResolveState.Ready)?.assets
     val coverBlurDp by animateFloatAsState(
         targetValue = if (isGenerating) 22f else 0f,
-        animationSpec = tween(durationMillis = if (isGenerating) 380 else 440, easing = FastOutSlowInEasing),
+        animationSpec = if (reduceMotion) snap() else tween(durationMillis = if (isGenerating) 380 else 440, easing = FastOutSlowInEasing),
         label = "spatialCoverComputeBlur",
     )
     val progressOverlayAlpha by animateFloatAsState(
@@ -4337,27 +4707,28 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
     )
     val showSpatial by animateFloatAsState(
         targetValue = if (spatialActive && spatialAssets != null && mixVisual == null) 1f else 0f,
-        animationSpec = tween(320, easing = FastOutSlowInEasing),
+        animationSpec = AuraMotion.scaledTween(320, easing = FastOutSlowInEasing),
         label = "spatialCoverCrossfade",
     )
     // 黑胶是圆形唱片，不需要矩形封面的羽化玻璃背板/底部模糊层，否则圆形外会露出圆角矩形。
     val feather = if (vinylSpin) 0f else immersiveFeather.coerceIn(0f, 1f)
-    val coverBackdrop = rememberMiuixBackdrop { drawContent() }
+    // 只有需要羽化底部实时玻璃时才创建/挂载 backdrop，普通封面不额外多一层玻璃采样。
+    val coverBackdrop = if (feather > 0.001f && LocalAdvancedMaterialEnabled.current) {
+        rememberMiuixBackdrop { drawContent() }
+    } else {
+        null
+    }
     val featherMask = if (feather > 0.001f) {
         Modifier
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
-                val fadeStart = 1f - 0.42f * feather
-                val mid1 = 1f - 0.28f * feather
-                val mid2 = 1f - 0.13f * feather
-                val endAlpha = 1f - feather
-                val stops = arrayOf(
-                    0f to Color.Black,
-                    fadeStart to Color.Black,
-                    mid1 to Color.Black.copy(alpha = 1f - 0.26f * feather),
-                    mid2 to Color.Black.copy(alpha = 1f - 0.76f * feather),
-                    1f to Color.Black.copy(alpha = endAlpha),
+                // 13 段 smoothstep 羽化，比原先 5 个硬切点更接近连续透明过渡。
+                val stops = smoothstepMaskStops(
+                    start = 1f - 0.42f * feather,
+                    end = 1f,
+                    startAlpha = 1f,
+                    endAlpha = 1f - feather,
                 )
                 drawRect(
                     brush = if (immersiveHorizontal) {
@@ -4416,7 +4787,16 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                     .fillMaxSize()
                     .then(
                         if (coverBlurDp > 0.01f) {
-                            Modifier.playerDynamicClip(resolvedCoverShape).blur(coverBlurDp.dp, BlurredEdgeTreatment(coverShape))
+                            Modifier.playerDynamicClip(resolvedCoverShape).graphicsLayer {
+                                val blurPx = coverBlurDp * density
+                                if (blurPx > 0.01f) {
+                                    shape = coverShape
+                                    clip = true
+                                    renderEffect = if (reduceMotion) null else sharedBlurEffect(blurPx)
+                                } else {
+                                    renderEffect = null
+                                }
+                            }
                         } else {
                             Modifier
                         },
@@ -4426,7 +4806,7 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .then(if (feather > 0.001f && advancedMaterial) Modifier.miuixLayerBackdrop(coverBackdrop) else Modifier),
+                        .then(if (feather > 0.001f && advancedMaterial && coverBackdrop != null) Modifier.miuixLayerBackdrop(coverBackdrop) else Modifier),
                 ) {
                     if (vinylSpin) {
                         val spinNow = spinAngle
@@ -4587,6 +4967,7 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                                         placeholderBackgroundColor = placeholderColor,
                                         slideDistancePx = null,
                                         onAspectRatioResolved = null,
+                                        decodeSize = decodeSize,
                                     )
                                 }
                             } else if (showPlaceholderBackground) {
@@ -4630,6 +5011,7 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                                     placeholderBackgroundColor = placeholderColor,
                                     slideDistancePx = slideDistancePx,
                                     onAspectRatioResolved = if (adaptIrregular) ({ measuredRatio = it }) else null,
+                                    decodeSize = decodeSize,
                                 )
                             } else if (showPlaceholderBackground) {
                                 Box(
@@ -4662,7 +5044,7 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                         }
                     }
                 }
-                if (feather > 0.01f && advancedMaterial) {
+                if (feather > 0.01f && advancedMaterial && coverBackdrop != null) {
                     Box(
                         Modifier
                             .matchParentSize()
@@ -4675,11 +5057,11 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                                 gradient = if (immersiveHorizontal) ProgressiveBlur.Right else ProgressiveBlur.Bottom,
                             ).drawWithContent {
                                 drawContent()
-                                val blurStops = arrayOf(
-                                    0f to Color.Transparent,
-                                    .54f to Color.Transparent,
-                                    .92f to Color.White.copy(alpha = feather),
-                                    1f to Color.White.copy(alpha = feather),
+                                val blurStops = smoothstepMaskStops(
+                                    start = .54f,
+                                    end = 1f,
+                                    startAlpha = 0f,
+                                    endAlpha = feather,
                                 )
                                 drawRect(
                                     if (immersiveHorizontal) Brush.horizontalGradient(*blurStops) else Brush.verticalGradient(*blurStops),
@@ -4744,11 +5126,21 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
             val toReq = remember(mixVisual.toArtwork, context) {
                 if (mixVisual.toArtwork.isNotBlank()) ImageRequest.Builder(context).data(mixVisual.toArtwork.kugouArtworkAt(1024)).size(1600).precision(Precision.INEXACT).build() else null
             }
-            Box(Modifier.fillMaxSize().playerDynamicClip(resolvedCoverShape).graphicsLayer { alpha = fromAlpha }.blur((progress * 14f).dp)) {
+            Box(
+                Modifier.fillMaxSize().playerDynamicClip(resolvedCoverShape).graphicsLayer {
+                    alpha = fromAlpha
+                    setCachedBlur(progress * 14f * density, resolvedCoverShape())
+                },
+            ) {
                 if (fromReq != null) AsyncImage(fromReq, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                else if (uri.isNotBlank()) AnimatedPlayerArtwork(uri, transitionKey, animation, animate, shape = coverShape, shapeProvider = resolvedCoverShape, placeholderBackgroundColor = placeholderColor)
+                else if (uri.isNotBlank()) AnimatedPlayerArtwork(uri, transitionKey, animation, animate, shape = coverShape, shapeProvider = resolvedCoverShape, placeholderBackgroundColor = placeholderColor, decodeSize = decodeSize)
             }
-            Box(Modifier.fillMaxSize().playerDynamicClip(resolvedCoverShape).graphicsLayer { alpha = toAlpha }.blur(((1f - progress) * 14f).dp)) {
+            Box(
+                Modifier.fillMaxSize().playerDynamicClip(resolvedCoverShape).graphicsLayer {
+                    alpha = toAlpha
+                    setCachedBlur((1f - progress) * 14f * density, resolvedCoverShape())
+                },
+            ) {
                 if (toReq != null) AsyncImage(toReq, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
         }
@@ -4853,7 +5245,8 @@ private fun QueueSwipeRow(
             Box(Modifier.padding(end = 16.dp).size(38.dp).graphicsLayer {
                 scaleX = .72f + .28f * progress; scaleY = .72f + .28f * progress
                 alpha = progress; this.alpha = progress
-            }.blur(((1f - progress) * 8f).dp).clip(CircleShape).background(ink.copy(alpha = .22f)), contentAlignment = Alignment.Center) {
+                setCachedBlur(with(density) { ((1f - progress) * 8f).dp.toPx() })
+            }.clip(CircleShape).background(ink.copy(alpha = .22f)), contentAlignment = Alignment.Center) {
                 Image(MiuixIcons.Symbol.Delete.toImageVector(), tr("delete", "删除"), Modifier.size(21.dp), colorFilter = ColorFilter.tint(ink))
             }
         }
@@ -4873,7 +5266,7 @@ private fun QueueSwipeRow(
                 )
             }.clickable(enabled = !dragging) { if (offset.value > -1f) model.queueTo(currentIndex) }
             .padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Cover(song.artwork, Modifier.size(44.dp), 8.dp)
+            Cover(song.artwork, Modifier.size(44.dp), 8.dp, decodeSize = 192)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(song.title, color = rowTitleInk, fontSize = 15.sp, fontWeight = if (current) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -4937,6 +5330,40 @@ private fun PlayerQueue(
     }
 
     val currentItems by rememberUpdatedState(displayItems)
+
+    // 长按拖拽到队列上下边缘时随越界距离渐进加速滚动，保证长队列也能拖到屏外。
+    LaunchedEffect(draggingId) {
+        val activeId = draggingId ?: return@LaunchedEffect
+        val edgePx = with(density) { 56.dp.toPx() }
+        val maxStepPx = with(density) { 16.dp.toPx() }
+        while (draggingId == activeId) {
+            val activeItems = currentItems
+            val currentIndex = activeItems.indexOfFirst { it.id == activeId }
+            if (currentIndex < 0) break
+            val visible = list.layoutInfo.visibleItemsInfo
+            val dragged = visible.firstOrNull { it.key == activeId }
+            val viewportHeight = list.layoutInfo.viewportSize.height
+            if (dragged != null && viewportHeight > 0) {
+                val center = dragged.offset + draggingOffsetY + dragged.size / 2f
+                val delta = when {
+                    center < edgePx -> {
+                        val f = ((edgePx - center) / edgePx).coerceIn(0f, 1f)
+                        -(0.12f + 0.88f * f * f) * maxStepPx
+                    }
+                    center > viewportHeight - edgePx -> {
+                        val f = ((center - (viewportHeight - edgePx)) / edgePx).coerceIn(0f, 1f)
+                        (0.12f + 0.88f * f * f) * maxStepPx
+                    }
+                    else -> 0f
+                }
+                if (delta != 0f) {
+                    val consumed = list.scrollBy(delta)
+                    if (consumed != 0f) draggingOffsetY += consumed
+                }
+            }
+            withFrameNanos { }
+        }
+    }
 
     // 当前曲目变化（自动切歌 / 外部播放 / 历史回退）时自动把队列滚回当前项并居中。
     LaunchedEffect(model.queueIndex, displayItems) {
@@ -5010,6 +5437,7 @@ private fun PlayerQueue(
         dragStartIndex = -1
         draggingOffsetY = 0f
         if (from >= 0 && to >= 0 && from != to) {
+            haptic.performAuraConfirm()
             pendingExpectedKeys = currentItems.map { it.song.key }
             model.moveQueue(from, to)
         }
@@ -5057,15 +5485,15 @@ private fun PlayerQueue(
             )
             val dragAlpha by animateFloatAsState(
                 targetValue = if (isDragging) 0.98f else 1f,
-                animationSpec = tween(150),
+                animationSpec = AuraMotion.scaledTween(150),
                 label = "queue_drag_alpha_${item.id}",
             )
             val placementModifier = if (isDragging) {
                 Modifier
             } else {
                 Modifier.animateItem(
-                    fadeInSpec = tween(220),
-                    fadeOutSpec = tween(200),
+                    fadeInSpec = AuraMotion.scaledTween(220),
+                    fadeOutSpec = AuraMotion.scaledTween(200),
                     placementSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
                         stiffness = Spring.StiffnessMediumLow,
@@ -5184,7 +5612,7 @@ private fun Modifier.playerSurfaceClick(
     val interactions = remember { MutableInteractionSource() }
     val hovered by interactions.collectIsHoveredAsState()
     val pressed by interactions.collectIsPressedAsState()
-    val feedback by animateFloatAsState(if (pressed) .14f else if (hovered) .07f else 0f, tween(120), label = "playerSurfaceFeedback")
+    val feedback by animateFloatAsState(if (pressed) .14f else if (hovered) .07f else 0f, AuraMotion.scaledTween(120), label = "playerSurfaceFeedback")
     val gesture: Modifier = if (onLongClick == null) {
         clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
     } else {
@@ -5221,15 +5649,38 @@ internal fun PlayerButton(icon: Int, label: String, color: Color, iconSize: Dp, 
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        Image(painterResource(icon), null, Modifier.size(iconSize * PlayerIconScale), colorFilter = ColorFilter.tint(color))
+        AnimatedContent(
+            targetState = icon,
+            transitionSpec = { iconSwapTransition() },
+            label = "playerButtonIconSwap",
+        ) { iconRes ->
+            Image(
+                painterResource(iconRes),
+                null,
+                Modifier.size(iconSize * PlayerIconScale),
+                colorFilter = ColorFilter.tint(color),
+            )
+        }
     }
 }
 
 @Composable
-private fun MiniLyricLine(text: String, color: Color, fontSize: androidx.compose.ui.unit.TextUnit, lineHeight: androidx.compose.ui.unit.TextUnit, static: Boolean = false) {
+private fun MiniLyricLine(
+    fallbackText: String,
+    color: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    lineHeight: androidx.compose.ui.unit.TextUnit,
+    static: Boolean = false,
+    active: Boolean = true,
+    lyricLines: List<LyricLine> = emptyList(),
+    position: () -> Long = { 0L },
+    positionSampledAt: () -> Long = { 0L },
+    playing: Boolean = false,
+    speed: Float = 1f,
+) {
     if (static) {
         Text(
-            text,
+            fallbackText,
             color = color,
             fontSize = fontSize,
             lineHeight = lineHeight,
@@ -5239,30 +5690,368 @@ private fun MiniLyricLine(text: String, color: Color, fontSize: androidx.compose
         )
         return
     }
-    // 单行歌词：进出都是小幅上滑 + 柔和淡出，模糊只做轻微柔化。
-    // 位移过大会和整块淡入叠加，看起来像两个图层在互相推挤。
+    val hasLyrics = lyricLines.isNotEmpty()
+    val activeSpeed = speed.coerceIn(.25f, 3f)
+    val clock = remember(lyricLines) { if (hasLyrics) MiniLyricClock() else null }
+    var currentLine by remember(lyricLines) { mutableStateOf<String?>(null) }
+    if (hasLyrics && clock != null) {
+        fun syncLine(nowMs: Long) {
+            // 采样时间补偿：即使 position 状态是 1s 前发布的，也能还原此刻的真实播放位置。
+            clock.sync(nowMs, position(), positionSampledAt(), playing, activeSpeed)
+            val next = miniLyricLineAt(lyricLines, clock.positionAt(nowMs))
+            if (next != currentLine) currentLine = next
+        }
+        LaunchedEffect(lyricLines, active, playing) {
+            if (active) syncLine(SystemClock.uptimeMillis())
+        }
+        // 换行判定 30fps（暂停 10fps 兜底 seek），只做一次二分与时钟同步；逐字游标仍由 60fps 驱动。
+        PlayerFrameEffect(
+            enabled = active,
+            fps = if (playing) PLAYER_FRAME_30_FPS else PLAYER_FRAME_10_FPS,
+        ) { nowMs -> syncLine(nowMs) }
+    }
+    val text = if (hasLyrics) currentLine ?: fallbackText else fallbackText
+    // 单行歌词：进出都是小幅上滑 + 柔和淡出，节奏缩短到 260ms，减少换行时的双图层叠加与等待。
+    // 真正唱到当前行时改用逐字游标 + 横向跟随滚动，左右边缘用透明渐隐收口。
     AnimatedContent(
         targetState = text,
         transitionSpec = {
-            (slideInVertically(tween(520, easing = FastOutSlowInEasing)) { it / 3 } + fadeIn(tween(520)))
-                .togetherWith(slideOutVertically(tween(420, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(380)))
+            (slideInVertically(AuraMotion.scaledTween(260, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(AuraMotion.scaledTween(220)))
+                .togetherWith(slideOutVertically(AuraMotion.scaledTween(180, easing = FastOutSlowInEasing)) { -it / 10 } + fadeOut(AuraMotion.scaledTween(160)))
         },
         label = "miniLyricLine",
     ) { line ->
-        val blur by transition.animateFloat(
-            transitionSpec = { tween(520, easing = FastOutSlowInEasing) },
-            label = "miniLyricBlur",
-        ) { state -> if (state == EnterExitState.Visible) 0f else 7f }
-        Text(
-            line,
-            color = color,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.blur(blur.dp),
+        val matchingLines = remember(line, lyricLines) {
+            if (lyricLines.isEmpty()) emptyList() else lyricLines.filter { it.text == line }
+        }
+        if (matchingLines.isNotEmpty() && clock != null) {
+            MiniKaraokeLine(
+                text = line,
+                matchingLines = matchingLines,
+                color = color,
+                fontSize = fontSize,
+                lineHeight = lineHeight,
+                clock = clock,
+                position = position,
+                positionSampledAt = positionSampledAt,
+                playing = playing,
+                speed = speed,
+                // 退场中的旧行不再跑逐字帧循环，避免换行时两行同时 60fps 重绘。
+                active = active && line == text,
+            )
+        } else {
+            val blur by transition.animateFloat(
+                transitionSpec = { AuraMotion.scaledTween(260, easing = FastOutSlowInEasing) },
+                label = "miniLyricBlur",
+            ) { state -> if (state == EnterExitState.Visible) 0f else 5f }
+            Text(
+                line,
+                color = color,
+                fontSize = fontSize,
+                lineHeight = lineHeight,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (blur > 0.01f) Modifier.graphicsLayer { setCachedBlur(blur * density) } else Modifier,
+            )
+        }
+    }
+}
+
+private data class MiniKaraokeCharTiming(val start: Int, val end: Int)
+
+/** 把一行歌词的逐字时间展开到字符级别；没有逐字数据时按整行时长均匀分配。 */
+private fun miniKaraokeCharTimings(line: LyricLine): List<MiniKaraokeCharTiming> {
+    val textLen = line.text.length
+    if (textLen <= 0) return emptyList()
+    val starts = line.syllableStarts
+    val ends = line.syllableEnds
+    val charEnds = line.characterEnds
+    if (starts != null && ends != null && charEnds != null &&
+        starts.size == ends.size && starts.size == charEnds.size && starts.isNotEmpty()
+    ) {
+        val result = ArrayList<MiniKaraokeCharTiming>(textLen)
+        var previousCharEnd = 0
+        for (k in starts.indices) {
+            val from = previousCharEnd.coerceIn(0, textLen)
+            val to = charEnds[k].coerceIn(from, textLen)
+            val count = to - from
+            if (count > 0) {
+                val span = (ends[k] - starts[k]).coerceAtLeast(1)
+                for (c in 0 until count) {
+                    result += MiniKaraokeCharTiming(
+                        starts[k] + span * c / count,
+                        starts[k] + span * (c + 1) / count,
+                    )
+                }
+            }
+            previousCharEnd = to
+        }
+        if (result.size >= textLen) return result.take(textLen)
+        val span = (line.end - line.start).coerceAtLeast(1)
+        while (result.size < textLen) {
+            val index = result.size
+            result += MiniKaraokeCharTiming(
+                line.start + span * index / textLen,
+                line.start + span * (index + 1) / textLen,
+            )
+        }
+        return result
+    }
+    val span = (line.end - line.start).coerceAtLeast(1)
+    return List(textLen) { index ->
+        MiniKaraokeCharTiming(
+            line.start + span * index / textLen,
+            line.start + span * (index + 1) / textLen,
         )
+    }
+}
+
+private fun miniKaraokeCursorXs(
+    layout: TextLayoutResult,
+    timingCount: Int,
+): FloatArray {
+    val textLength = layout.layoutInput.text.length
+    return FloatArray(timingCount + 1) { offset ->
+        layout.getHorizontalPosition(offset.coerceIn(0, textLength), usePrimaryDirection = true)
+    }
+}
+
+private fun miniKaraokeCursorX(
+    cursorXs: FloatArray,
+    timings: List<MiniKaraokeCharTiming>,
+    positionMs: Long,
+): Float {
+    if (timings.isEmpty() || cursorXs.isEmpty()) return 0f
+    if (positionMs <= timings.first().start.toLong()) return cursorXs.first()
+    if (positionMs >= timings.last().end.toLong()) return cursorXs.last()
+    var index = timings.indexOfFirst { positionMs < it.end.toLong() }
+    if (index < 0) index = timings.lastIndex
+    val timing = timings[index]
+    val fraction = if (timing.end > timing.start) {
+        ((positionMs - timing.start).toFloat() / (timing.end - timing.start)).coerceIn(0f, 1f)
+    } else 1f
+    val x0 = cursorXs[index.coerceIn(0, cursorXs.lastIndex)]
+    val x1 = cursorXs[(index + 1).coerceIn(0, cursorXs.lastIndex)]
+    return x0 + (x1 - x0) * fraction
+}
+
+private fun miniKaraokeScrollTarget(
+    cursorX: Float,
+    viewportWidth: Float,
+    textWidth: Float,
+    endPadding: Float,
+): Float {
+    if (viewportWidth <= 0f || textWidth <= 0f) return 0f
+    val minOffset = min(0f, viewportWidth - textWidth - endPadding)
+    return (viewportWidth / 2f - cursorX).coerceIn(minOffset, 0f)
+}
+
+private fun miniLyricLineAt(lines: List<LyricLine>, positionMs: Long): String? {
+    if (lines.isEmpty()) return null
+    var low = 0
+    var high = lines.lastIndex
+    var index = -1
+    while (low <= high) {
+        val mid = (low + high) ushr 1
+        if (lines[mid].start <= positionMs) {
+            index = mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    if (index < 0) return null
+    return lines[index].text.trim().ifBlank { null }
+}
+
+/**
+ * 迷你歌词共享时钟：以带采样时间的位置为锚点，用 uptime 外推到当前帧。
+ * 只读全局 position 状态（可能陈旧到 1s），不提高 AuraViewModel 的轮询频率。
+ */
+private class MiniLyricClock {
+    private var anchorPos = 0L
+    private var anchorAtMs = 0L
+    private var lastSeen = 0L
+    private var playing = false
+    private var speed = 1f
+    private var initialized = false
+
+    fun sync(
+        nowMs: Long,
+        rawPosition: Long,
+        sampledAtUptime: Long,
+        playingNow: Boolean,
+        speedNow: Float,
+    ) {
+        val corrected = if (playingNow && sampledAtUptime > 0L) {
+            val age = (nowMs - sampledAtUptime).coerceIn(0L, 1500L)
+            rawPosition + (age * speedNow).toLong()
+        } else {
+            rawPosition
+        }
+        if (!initialized || playingNow != playing || speedNow != speed) {
+            anchorPos = corrected
+            anchorAtMs = nowMs
+            lastSeen = rawPosition
+            playing = playingNow
+            speed = speedNow
+            initialized = true
+            return
+        }
+        val expected = positionAt(nowMs)
+        if (rawPosition != lastSeen || abs(corrected - expected) > 24L) {
+            if (!playingNow || abs(corrected - expected) > 24L) {
+                anchorPos = corrected
+                anchorAtMs = nowMs
+            }
+            lastSeen = rawPosition
+        }
+    }
+
+    fun positionAt(nowMs: Long): Long =
+        anchorPos + if (playing) ((nowMs - anchorAtMs) * speed).toLong() else 0L
+}
+
+@Composable
+private fun MiniKaraokeLine(
+    text: String,
+    matchingLines: List<LyricLine>,
+    color: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    lineHeight: androidx.compose.ui.unit.TextUnit,
+    clock: MiniLyricClock,
+    position: () -> Long,
+    positionSampledAt: () -> Long,
+    playing: Boolean,
+    speed: Float,
+    active: Boolean = true,
+) {
+    val density = LocalDensity.current
+    val timingPairs = remember(matchingLines) {
+        matchingLines.map { it to miniKaraokeCharTimings(it) }
+    }
+    val viewportWidth = remember { mutableFloatStateOf(0f) }
+    val cursorX = remember { mutableFloatStateOf(0f) }
+    val scrollX = remember { mutableFloatStateOf(0f) }
+    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    // 布局完成时一次性缓存每个字符的水平坐标，帧循环只做线性插值，不再逐帧查询文本布局。
+    val cursorXs = remember(layoutResult, timingPairs) {
+        val layout = layoutResult
+        if (layout == null) emptyList() else timingPairs.map { (_, timings) ->
+            miniKaraokeCursorXs(layout, timings.size)
+        }
+    }
+    val endPaddingPx = with(density) { 12.dp.toPx() }
+    val activeSpeed = speed.coerceIn(.25f, 3f)
+    // 暂停时只在 seek 导致位置变化时重组并刷新游标；播放中不读 position，避免 100ms 轮询触发重组。
+    val pausedPosition = if (!playing) position() else null
+    val lastFrameMs = remember { LongArray(1) }
+    val canRun = layoutResult != null && timingPairs.isNotEmpty() && cursorXs.isNotEmpty()
+
+    fun update(nowMs: Long) {
+        val layout = layoutResult ?: return
+        if (timingPairs.isEmpty() || cursorXs.isEmpty()) return
+        val raw = clock.positionAt(nowMs)
+        var activeIndex = -1
+        for (i in timingPairs.indices) {
+            val line = timingPairs[i].first
+            if (raw >= line.start && raw <= line.end) { activeIndex = i; break }
+        }
+        if (activeIndex < 0) activeIndex = 0
+        val activeLine = timingPairs[activeIndex].first
+        val safePos = raw.coerceIn(activeLine.start.toLong(), activeLine.end.toLong())
+        val cx = miniKaraokeCursorX(cursorXs[activeIndex], timingPairs[activeIndex].second, safePos)
+        if (abs(cursorX.floatValue - cx) > 0.02f) cursorX.floatValue = cx
+        val target = miniKaraokeScrollTarget(
+            cursorX = cx,
+            viewportWidth = viewportWidth.floatValue,
+            textWidth = layout.size.width.toFloat(),
+            endPadding = endPaddingPx,
+        )
+        val previousFrameMs = lastFrameMs[0]
+        val dtSeconds = if (previousFrameMs == 0L) 0f else ((nowMs - previousFrameMs) / 1000f).coerceIn(0f, .05f)
+        lastFrameMs[0] = nowMs
+        val blend = if (playing && dtSeconds > 0f) 1f - exp(-dtSeconds / .25f) else 1f
+        val nextScroll = scrollX.floatValue + (target - scrollX.floatValue) * blend
+        if (abs(nextScroll - scrollX.floatValue) > 0.02f) scrollX.floatValue = nextScroll
+    }
+
+    LaunchedEffect(layoutResult, timingPairs, cursorXs, text, playing, activeSpeed, pausedPosition, active, clock) {
+        if (!canRun || !active) return@LaunchedEffect
+        val nowMs = SystemClock.uptimeMillis()
+        clock.sync(nowMs, pausedPosition ?: position(), positionSampledAt(), playing, activeSpeed)
+        lastFrameMs[0] = 0L
+        update(nowMs)
+    }
+    // 改用共享 60fps 帧驱动：不再每帧跟随 vsync，切后台自动停表，展开/隐藏时由 active 关闭。
+    PlayerFrameEffect(enabled = active && playing && canRun, fps = PLAYER_FRAME_60_FPS) { nowMs ->
+        update(nowMs)
+    }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .onSizeChanged { viewportWidth.floatValue = it.width.toFloat() },
+    ) {
+        Box(
+            Modifier
+                .wrapContentWidth(unbounded = true)
+                .graphicsLayer { translationX = scrollX.floatValue },
+        ) {
+            val baseStyle = TextStyle(
+                color = color.copy(alpha = .30f),
+                fontSize = fontSize,
+                lineHeight = lineHeight,
+                fontWeight = FontWeight.SemiBold,
+            )
+            val sungStyle = baseStyle.copy(color = color)
+            BasicText(
+                text = text,
+                style = baseStyle,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+                onTextLayout = { next ->
+                    // 文本布局未变时不回写 State，避免每次 measure 触发一次无意义重组。
+                    val previous = layoutResult
+                    if (previous == null || previous.size != next.size || previous.layoutInput.text != next.layoutInput.text) {
+                        layoutResult = next
+                    }
+                },
+            )
+            BasicText(
+                text = text,
+                style = sungStyle,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+                modifier = Modifier
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        val width = size.width.coerceAtLeast(1f)
+                        val cx = cursorX.floatValue.coerceIn(0f, width)
+                        if (cx <= .5f) {
+                            drawRect(Color.Transparent, blendMode = BlendMode.DstIn)
+                            return@drawWithContent
+                        }
+                        val edgePx = (fontSize.toPx() * .35f).coerceAtLeast(1f)
+                        val start = ((cx - edgePx) / width).coerceIn(0f, 1f)
+                        val end = (cx / width).coerceIn(0f, 1f)
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0f to Color.White,
+                                start to Color.White,
+                                end to Color.Transparent,
+                                1f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            )
+        }
     }
 }
 
@@ -5277,7 +6066,7 @@ internal fun PillSlider(value: Float, label: String, modifier: Modifier, onChang
     var dragging by remember { mutableStateOf(false) }
     val hyperGlow by animateFloatAsState(
         if (!staticOnly && dragging) 1f else 0f,
-        if (staticOnly) snap() else tween(160, easing = FastOutSlowInEasing),
+        if (staticOnly) snap() else AuraMotion.scaledTween(160, easing = FastOutSlowInEasing),
         label = "volumeHyperGlow",
     )
     Canvas(modifier.semantics {
@@ -5416,6 +6205,7 @@ private fun Speaker(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    rememberPressHaptic(interactionSource, enabled)
     val ink = LocalPlayerSurfaceStyle.current.activeInk
     Image(
         painter = painterResource(if (loud) R.drawable.ic_player_volume_full else R.drawable.ic_player_volume_muted),

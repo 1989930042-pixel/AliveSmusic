@@ -30,7 +30,7 @@ class CacheGovernanceTest {
         val plan = appCacheResetPlan(lastVersionCode = 3000202, currentVersionCode = 3000203)
         assertNotNull(plan)
         assertTrue(plan!!.clearCloudMetadata)
-        assertTrue(plan.clearArtworkDisk)
+        assertFalse(plan.clearArtworkDisk)
         assertTrue(plan.clearSpatialCover)
         assertFalse(plan.clearSingTemps.not())
     }

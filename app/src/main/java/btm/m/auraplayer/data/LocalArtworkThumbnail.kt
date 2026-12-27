@@ -23,7 +23,7 @@ import kotlinx.coroutines.coroutineScope
 import java.io.IOException
 
 internal data class LocalArtworkThumbnail(val uri: String, val cacheOnly: Boolean = false) {
-    private val key: String get() = "aura-art-thumbnail:v1:$uri"
+    private val key: String = "aura-art-thumbnail:v1:$uri"
 
     fun cachedBitmap(imageLoader: ImageLoader): Bitmap? =
         (imageLoader.memoryCache?.get(MemoryCache.Key(key))?.image as? BitmapImage)?.bitmap

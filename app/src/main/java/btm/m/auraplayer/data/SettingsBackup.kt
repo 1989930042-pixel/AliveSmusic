@@ -36,7 +36,7 @@ object SettingsBackup {
         "aura.hyper_island_lyrics",
         "aura.cutout_ring",
         "aura.lyric-share.v1",
-        "aura.sing.v1",
+        "aura.vocalsep.v1",
         "aura.song.sort",
         "aura.playlist.sort",
         "aura.desktop-widget.v1",

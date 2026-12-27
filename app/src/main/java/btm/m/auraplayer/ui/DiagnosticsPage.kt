@@ -5,6 +5,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,6 +24,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.auramix.AuraMixDiag
 import btm.m.auraplayer.data.SettingsBackup
@@ -46,6 +52,112 @@ fun DiagnosticsPage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var mixDiagExporting by remember { mutableStateOf(false) }
+    var bundleExporting by remember { mutableStateOf(false) }
+    var trafficExporting by remember { mutableStateOf(false) }
+    var usageAccessGranted by remember { mutableStateOf(btm.m.auraplayer.data.TrafficUsageReport.hasUsageAccess(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                usageAccessGranted = btm.m.auraplayer.data.TrafficUsageReport.hasUsageAccess(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun openUsageAccessSettings() {
+        val candidates = listOf(
+            Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:${context.packageName}")),
+            Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS),
+        )
+        var opened = false
+        for (intent in candidates) {
+            if (runCatching { context.startActivity(intent) }.isSuccess) {
+                opened = true
+                break
+            }
+        }
+        if (!opened) {
+            Toast.makeText(context, "无法打开使用情况访问设置，请到系统设置中手动开启", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun exportDiagnosticsBundle() {
+        if (bundleExporting) return
+        scope.launch {
+            bundleExporting = true
+            val built = withContext(Dispatchers.IO) { runCatching { btm.m.auraplayer.data.DiagnosticsBundle.build(context) } }
+            built.onSuccess { report ->
+                val shared = runCatching {
+                    val dir = withContext(Dispatchers.IO) {
+                        context.cacheDir.resolve("diagnostics-share").apply { mkdirs() }
+                    }
+                    val file = withContext(Dispatchers.IO) {
+                        dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 3L * 86400000L }?.forEach { it.delete() }
+                        dir.resolve(btm.m.auraplayer.data.DiagnosticsBundle.suggestedFileName()).apply { writeText(report) }
+                    }
+                    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.preset-files", file)
+                    val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_SUBJECT, "AliveSmusic 诊断包")
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    intent.clipData = ClipData.newRawUri("DiagnosticsBundle", uri)
+                    context.startActivity(Intent.createChooser(intent, tr("diagnostics_bundle_share", "导出诊断包")))
+                    true
+                }.getOrDefault(false)
+                if (!shared) {
+                    runCatching {
+                        val clip = context.getSystemService(ClipboardManager::class.java)
+                        clip?.setPrimaryClip(ClipData.newPlainText("AliveSmusic Diagnostics", report))
+                    }
+                    Toast.makeText(context, "无法打开分享面板，诊断包已复制到剪贴板", Toast.LENGTH_LONG).show()
+                }
+            }.onFailure { e ->
+                Toast.makeText(context, "诊断包生成失败：${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+            }
+            bundleExporting = false
+        }
+    }
+
+    fun exportTrafficReport() {
+        if (trafficExporting) return
+        scope.launch {
+            trafficExporting = true
+            val built = withContext(Dispatchers.IO) {
+                runCatching { btm.m.auraplayer.data.TrafficUsageReport.build(context) }
+            }
+            built.onSuccess { report ->
+                val shared = runCatching {
+                    val dir = withContext(Dispatchers.IO) {
+                        context.cacheDir.resolve("diagnostics-share").apply { mkdirs() }
+                    }
+                    val file = withContext(Dispatchers.IO) {
+                        dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 3L * 86400000L }?.forEach { it.delete() }
+                        dir.resolve(btm.m.auraplayer.data.TrafficUsageReport.suggestedFileName()).apply { writeText(report) }
+                    }
+                    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.preset-files", file)
+                    val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_SUBJECT, "AliveSmusic 流量消耗报告")
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    intent.clipData = ClipData.newRawUri("TrafficUsageReport", uri)
+                    context.startActivity(Intent.createChooser(intent, tr("traffic_report_export", "导出流量消耗")))
+                    true
+                }.getOrDefault(false)
+                if (!shared) {
+                    runCatching {
+                        val clip = context.getSystemService(ClipboardManager::class.java)
+                        clip?.setPrimaryClip(ClipData.newPlainText("AliveSmusic Traffic", report))
+                    }
+                    Toast.makeText(context, "无法打开分享面板，流量报告已复制到剪贴板", Toast.LENGTH_LONG).show()
+                }
+            }.onFailure { e ->
+                Toast.makeText(context, "流量报告生成失败：${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+            }
+            trafficExporting = false
+        }
+    }
 
     fun exportAuraMixLog() {
         if (mixDiagExporting) return
@@ -143,6 +255,30 @@ fun DiagnosticsPage(
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            Group(tr("diag_group_bundle", "一键诊断")) {
+                Preference(
+                    title = tr("usage_access_title", "使用情况访问权限"),
+                    summary = if (usageAccessGranted) {
+                        tr("usage_access_granted", "已授权：流量导出包含 Wi-Fi / 移动网络拆分与时间桶明细；点击可前往系统设置")
+                    } else {
+                        tr("usage_access_needed", "未授权：只能导出应用合计流量；点击前往系统设置授权，可查看 Wi-Fi / 移动网络与时段明细")
+                    },
+                ) { openUsageAccessSettings() }
+                Preference(
+                    title = tr("diagnostics_bundle_export", "导出诊断包"),
+                    summary = if (bundleExporting) tr("diagnostics_bundle_busy", "正在生成诊断包…")
+                    else tr("diagnostics_bundle_summary", "合并帧率/卡顿、播放停滞、混音日志、最近崩溃记录与流量消耗，一次导出分享或保存"),
+                    enabled = !bundleExporting,
+                ) { exportDiagnosticsBundle() }
+                Preference(
+                    title = tr("traffic_report_export", "导出流量消耗"),
+                    summary = if (trafficExporting) tr("traffic_report_busy", "正在生成流量报告…")
+                    else tr("traffic_report_summary", "导出本应用自开机累计与本次启动以来的收发流量、当前网络类型和流量相关设置；授权使用情况访问后附带 Wi-Fi / 移动网络与时间桶明细"),
+                    enabled = !trafficExporting,
+                ) { exportTrafficReport() }
+            }
+        }
         item {
             Group(tr("diag_group_mix", "混音诊断")) {
                 Preference(

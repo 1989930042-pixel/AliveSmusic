@@ -1,6 +1,7 @@
 package btm.m.auraplayer.playback
 
 import android.content.Context
+import btm.m.auraplayer.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
@@ -162,8 +163,10 @@ data class NowPlayingConfig(
     val lyricCopyMode: LyricCopyMode = LyricCopyMode.ASK_EVERY_TIME,
     val colorThemes: Map<PlayerTheme, PlayerColorTheme> = emptyMap(),
     val lyricSizeInMoreSheet: Boolean = false,
-    /** 将歌词翻译选项与 Aura Sing 伴奏分离收进「更多」面板，隐藏播放页上的两个悬浮按钮。 */
+    /** 将歌词翻译/发音按钮收进「更多」面板，隐藏播放页上的翻译按钮；歌词大小会随之一并进入「更多」。 */
     val singAndTranslationInMoreSheet: Boolean = false,
+    /** 将人声与伴奏分离胶囊收进「更多」面板，隐藏播放页右侧的分离控件。 */
+    val vocalSepInMoreSheet: Boolean = false,
     val preferEmbeddedLyrics: Boolean = true,
     val preferLyricLibrary: Boolean = true,
     /** 蓝牙歌词：把当前歌词行写入媒体会话 TITLE，让蓝牙耳机/车机显示歌词。 */
@@ -205,17 +208,24 @@ class NowPlayingSettings(context: Context) {
     val state = mutable.asStateFlow()
 
     private fun loadInitial(): NowPlayingConfig {
-        val decoded = NowPlayingCodec.decode(prefs.getString("config", "{}")!!)
+        var current = NowPlayingCodec.decode(prefs.getString("config", "{}")!!)
         // 回退上一版误加的一次性默认开启迁移：被它改成 true 的配置恢复为默认关闭。
         if (prefs.getBoolean("migration.single_tap_default_on", false)) {
-            val restored = if (decoded.singleTapPlaysOnlySong) decoded.copy(singleTapPlaysOnlySong = false) else decoded
+            current = if (current.singleTapPlaysOnlySong) current.copy(singleTapPlaysOnlySong = false) else current
             prefs.edit()
-                .putString("config", NowPlayingCodec.encode(restored))
+                .putString("config", NowPlayingCodec.encode(current))
                 .remove("migration.single_tap_default_on")
                 .apply()
-            return restored
         }
-        return decoded
+        // ColorOS 锁屏歌词支线（酷狗/Apple 等 flavor）首次启动/升级后默认打开 ColorOS 锁屏歌词，只迁移一次，之后尊重用户开关。
+        if (BuildConfig.DEFAULT_COLOR_OS_LYRICS && !prefs.getBoolean("migration.coloros_lyrics_branch_on", false)) {
+            current = current.copy(colorOsLyrics = true)
+            prefs.edit()
+                .putString("config", NowPlayingCodec.encode(current))
+                .putBoolean("migration.coloros_lyrics_branch_on", true)
+                .apply()
+        }
+        return current
     }
 
     fun update(change: (NowPlayingConfig) -> NowPlayingConfig) {
@@ -294,6 +304,7 @@ internal object NowPlayingCodec {
         put("lyricCopyMode", c.lyricCopyMode.name)
         put("lyricSizeInMoreSheet", c.lyricSizeInMoreSheet)
         put("singAndTranslationInMoreSheet", c.singAndTranslationInMoreSheet)
+        put("vocalSepInMoreSheet", c.vocalSepInMoreSheet)
         put("preferEmbeddedLyrics", c.preferEmbeddedLyrics)
         put("preferLyricLibrary", c.preferLyricLibrary)
         put("bluetoothLyrics", c.bluetoothLyrics)
@@ -392,6 +403,7 @@ internal object NowPlayingCodec {
                 ?: defaults.lyricCopyMode,
             lyricSizeInMoreSheet = j.optBoolean("lyricSizeInMoreSheet", defaults.lyricSizeInMoreSheet),
             singAndTranslationInMoreSheet = j.optBoolean("singAndTranslationInMoreSheet", defaults.singAndTranslationInMoreSheet),
+            vocalSepInMoreSheet = j.optBoolean("vocalSepInMoreSheet", defaults.vocalSepInMoreSheet),
             preferEmbeddedLyrics = j.optBoolean("preferEmbeddedLyrics", defaults.preferEmbeddedLyrics),
             preferLyricLibrary = j.optBoolean("preferLyricLibrary", defaults.preferLyricLibrary),
             bluetoothLyrics = j.optBoolean("bluetoothLyrics", defaults.bluetoothLyrics),

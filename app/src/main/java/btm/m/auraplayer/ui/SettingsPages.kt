@@ -154,21 +154,23 @@ fun SettingsPage(
             } else {
                 matchedByCategory.forEach { (category, entries) ->
                     item(key = "settings_search_group_${category.name}") {
-                        Group(settingsSearchCategoryTitle(category)) {
-                            entries.forEach { entry ->
-                                Preference(
-                                    title = entry.title,
-                                    summary = formatSettingsSearchSummary(entry),
-                                ) {
-                                    keyboard?.hide()
-                                    when (val target = entry.target) {
-                                        is SettingsSearchTarget.Inline -> {
-                                            highlightController?.request(entry.id)
-                                            onDismissSearch()
-                                        }
-                                        is SettingsSearchTarget.Route -> {
-                                            highlightController?.request(entry.id)
-                                            open(target.route)
+                        Box(Modifier.fillMaxWidth().animateItem()) {
+                            Group(settingsSearchCategoryTitle(category)) {
+                                entries.forEach { entry ->
+                                    Preference(
+                                        title = entry.title,
+                                        summary = formatSettingsSearchSummary(entry),
+                                    ) {
+                                        keyboard?.hide()
+                                        when (val target = entry.target) {
+                                            is SettingsSearchTarget.Inline -> {
+                                                highlightController?.request(entry.id)
+                                                onDismissSearch()
+                                            }
+                                            is SettingsSearchTarget.Route -> {
+                                                highlightController?.request(entry.id)
+                                                open(target.route)
+                                            }
                                         }
                                     }
                                 }
@@ -681,7 +683,7 @@ fun ThemePage(model: AuraViewModel, padding: PaddingValues) {
                     }
                 }
                 AnimatedVisibility(value.dynamicColorEnabled,
-                    enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = .96f),
+                    enter = fadeIn(AuraMotion.scaledTween(180)) + scaleIn(AuraMotion.scaledTween(180), initialScale = .96f),
                     exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = .96f)) {
                     Column {
                         GlassDropdownPreference(tr("color_theme", "颜色主题"), colorNames, colorIds.indexOf(value.color).coerceAtLeast(0), backdrop = LocalToolbarBackdrop.current) { index ->
@@ -692,13 +694,13 @@ fun ThemePage(model: AuraViewModel, padding: PaddingValues) {
                             tr("palette_expressive", "丰富表现"), tr("palette_rainbow", "彩虹"), tr("palette_fruit", "水果沙拉"), tr("palette_mono", "单色"), tr("palette_fidelity", "保真"), tr("palette_content", "内容")),
                             value.palette.coerceIn(0, 8), backdrop = LocalToolbarBackdrop.current) { index -> model.updateSettings { it.copy(palette = index) } }
                         AnimatedVisibility(value.colorExtractionMode == btm.m.auraplayer.data.ColorExtractionMode.MONET,
-                            enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = .96f),
+                            enter = fadeIn(AuraMotion.scaledTween(180)) + scaleIn(AuraMotion.scaledTween(180), initialScale = .96f),
                             exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = .96f)) {
                             GlassDropdownPreference(tr("color_spec", "色彩规范"), listOf(tr("spec_2021", "经典（2021）"), tr("spec_2025", "丰富表现（2025）")),
                                 value.colorSpec.coerceIn(0, 1), backdrop = LocalToolbarBackdrop.current) { index -> model.updateSettings { it.copy(colorSpec = index) } }
                         }
                         AnimatedVisibility(value.color == "custom",
-                            enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = .96f),
+                            enter = fadeIn(AuraMotion.scaledTween(180)) + scaleIn(AuraMotion.scaledTween(180), initialScale = .96f),
                             exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = .96f)) {
                             ThemeSeedColorPreference(tr("choose_color", "选择颜色"), model.settings.previewColor ?: value.customColor,
                                 onPreviewColor = { model.settings.previewColor = it },
@@ -739,7 +741,7 @@ fun ThemePage(model: AuraViewModel, padding: PaddingValues) {
                 }
                 AnimatedVisibility(
                     value.pageBackgroundMode == btm.m.auraplayer.data.PageBackgroundMode.CUSTOM,
-                    enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = .96f),
+                    enter = fadeIn(AuraMotion.scaledTween(180)) + scaleIn(AuraMotion.scaledTween(180), initialScale = .96f),
                     exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = .96f),
                 ) {
                     ThemeSeedColorPreference(
@@ -943,27 +945,31 @@ private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
     }
     item(key = "cloud_general_cache") {
         Group(tr("cache_and_traffic", "流量与缓存")) {
-            val cellularOptions = listOf(
-                btm.m.auraplayer.playback.StreamQuality.STANDARD,
-                btm.m.auraplayer.playback.StreamQuality.HIGHER,
-                btm.m.auraplayer.playback.StreamQuality.HIGH,
-                btm.m.auraplayer.playback.StreamQuality.LOSSLESS,
-                null,
+            SwitchPreference(
+                title = tr("cellular_auto_downgrade", "移动网络自动降档"),
+                summary = tr(
+                    "cellular_auto_downgrade_summary",
+                    "移动数据下自动把高于上限的音质降档到上限（Wi-Fi 仍按各音源默认音质），避免按母带/无损整首下载",
+                ),
+                checked = model.cellularAutoDowngrade,
+                onCheckedChange = model::changeCellularAutoDowngrade,
             )
-            val cellularLabels = listOf(
-                tr("quality_standard", "标准"),
-                tr("quality_higher", "较高"),
-                tr("quality_high", "极高"),
-                tr("quality_lossless", "无损"),
-                tr("cellular_quality_follow", "跟随默认音质"),
-            )
-            GlassDropdownPreference(
-                title = tr("cellular_quality", "移动网络音质"),
-                items = cellularLabels,
-                selectedIndex = cellularOptions.indexOf(model.cellularQuality).coerceAtLeast(0),
-                backdrop = LocalToolbarBackdrop.current,
-            ) { index ->
-                model.changeCellularQuality(cellularOptions[index])
+            if (model.cellularAutoDowngrade) {
+                val cellularOptions = btm.m.auraplayer.playback.PlaybackPreferences.CELLULAR_DOWNGRADE_OPTIONS
+                val cellularLabels = listOf(
+                    tr("quality_standard", "标准"),
+                    tr("quality_higher", "较高"),
+                    tr("quality_high", "极高"),
+                    tr("quality_lossless", "无损"),
+                )
+                GlassDropdownPreference(
+                    title = tr("cellular_quality_cap", "移动网络音质上限"),
+                    items = cellularLabels,
+                    selectedIndex = cellularOptions.indexOf(model.cellularQuality).coerceAtLeast(0),
+                    backdrop = LocalToolbarBackdrop.current,
+                ) { index ->
+                    model.changeCellularQuality(cellularOptions[index])
+                }
             }
             SwitchPreference(
                 title = tr("wifi_only_motion_cover", "仅在 Wi-Fi 下加载动态封面"),

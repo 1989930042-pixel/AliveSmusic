@@ -404,7 +404,7 @@ private fun RailMiniCapsule(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (song != null) {
-                Cover(song.artwork, Modifier.size(coverSize), 13.dp * scale)
+                Cover(song.artwork, Modifier.size(coverSize), 13.dp * scale, decodeSize = 256)
             } else {
                 Box(
                     Modifier
@@ -455,8 +455,8 @@ private fun RailVerticalLyric(model: AuraViewModel, modifier: Modifier, scale: F
         targetState = current,
         modifier = modifier,
         transitionSpec = {
-            (slideInVertically(tween(260)) { it } + fadeIn(tween(200))).togetherWith(
-                slideOutVertically(tween(260)) { -it } + fadeOut(tween(150)),
+            (slideInVertically(AuraMotion.scaledTween(260)) { it } + fadeIn(AuraMotion.scaledTween(200))).togetherWith(
+                slideOutVertically(AuraMotion.scaledTween(260)) { -it } + fadeOut(tween(150)),
             )
         },
         label = "railLyricLine",

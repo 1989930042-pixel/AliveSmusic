@@ -354,12 +354,13 @@ internal object ListeningProfileAggregator {
         val localSongsByKey = localSongs.associateBy { it.key }
         val backfillSongStats = LinkedHashMap<String, Pair<Song, Int>>()
         if (ListeningSource.LOCAL in activeSources) {
+            val localHistorySnapshot = history.playbackHistorySnapshot()
             for (song in localSongs) {
-                val totalHistoricalCount = history.count(song)
+                val totalHistoricalCount = localHistorySnapshot.counts[song.key] ?: 0
                 val trackedCount = trackedLocalCounts[song.key] ?: 0
                 val missingCount = (totalHistoricalCount - trackedCount).coerceAtLeast(0)
                 if (missingCount <= 0) continue
-                val recentTs = history.recent(song)
+                val recentTs = localHistorySnapshot.recent[song.key] ?: 0L
                 val inPeriod = when (period) {
                     ArchivePeriod.ALL -> true
                     else -> recentTs in startMs..nowMs

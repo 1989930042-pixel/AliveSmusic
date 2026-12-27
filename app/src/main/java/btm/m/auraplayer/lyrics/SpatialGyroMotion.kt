@@ -20,7 +20,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import btm.m.auraplayer.ui.player.PLAYER_FRAME_60_FPS
+import btm.m.auraplayer.ui.player.PLAYER_FRAME_30_FPS
 import btm.m.auraplayer.ui.player.PlayerFrameEffect
 import btm.m.auraplayer.ui.player.rememberPlayerReducedMotion
 import kotlin.math.abs
@@ -194,7 +194,7 @@ internal fun rememberSpatialGyroTilt(enabled: Boolean): State<Offset> {
     LaunchedEffect(driverEnabled) {
         if (!driverEnabled) lastFrameAt = 0L
     }
-    PlayerFrameEffect(enabled = driverEnabled, fps = PLAYER_FRAME_60_FPS) { nowMs ->
+    PlayerFrameEffect(enabled = driverEnabled, fps = PLAYER_FRAME_30_FPS) { nowMs ->
         val last = lastFrameAt
         lastFrameAt = nowMs
         val dtSec = if (last != 0L) ((nowMs - last) / 1000f).coerceIn(0f, 0.05f) else 0f

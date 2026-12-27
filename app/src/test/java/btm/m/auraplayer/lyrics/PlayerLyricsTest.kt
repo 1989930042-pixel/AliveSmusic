@@ -70,6 +70,24 @@ class PlayerLyricsTest {
         assertTrue(LyricText.titleTagMatches("[00:01.00]まだ何か", "一番星"))
     }
 
+    @Test fun titleTagAcceptsTranslationAliasOnEitherSide() {
+        assertTrue(LyricText.titleTagMatches("[ti:アイドル]\n[00:01.00]無敵の笑顔", "偶像 (アイドル)"))
+        assertTrue(LyricText.titleTagMatches("[ti:偶像]\n[00:01.00]無敵の笑顔", "アイドル (偶像)"))
+        assertTrue(LyricText.titleTagMatches("[ti:アイドル (偶像)]\n[00:01.00]無敵の笑顔", "偶像"))
+        assertFalse(LyricText.titleTagMatches("[ti:Live]\n[00:01.00]無敵の笑顔", "アイドル (偶像)"))
+    }
+
+    @Test fun bilingualTitleAliasCountsAsTitleMatchInScoring() {
+        val wanted = LyricMatch.Wanted(NcmLyrics.Query("偶像", "YOASOBI", "", 210_000L))
+        val candidate = LyricMatch.Candidate("1", "アイドル (偶像)", "YOASOBI", "", 210_000L, "")
+        assertTrue(LyricMatch.score(candidate, wanted) >= 95)
+        assertTrue(LyricMatch.best(listOf(candidate), wanted).passes())
+
+        val wantedBilingual = LyricMatch.Wanted(NcmLyrics.Query("アイドル (偶像)", "YOASOBI", "", 210_000L))
+        val plainCandidate = LyricMatch.Candidate("2", "偶像", "YOASOBI", "", 210_000L, "")
+        assertTrue(LyricMatch.best(listOf(plainCandidate), wantedBilingual).passes())
+    }
+
     @Test fun decodesGbkSidecarText() {
         val bytes = "[ti:一番星]\n[00:01.00]まだ何か伝えられるはず".toByteArray(java.nio.charset.Charset.forName("GB18030"))
         val text = LyricText.decode(bytes)

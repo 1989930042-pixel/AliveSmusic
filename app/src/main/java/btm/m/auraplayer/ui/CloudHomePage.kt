@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -40,12 +41,17 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -55,6 +61,8 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import btm.m.auraplayer.ui.player.PLAYER_FRAME_30_FPS
+import btm.m.auraplayer.ui.player.PlayerFrameEffect
 import btm.m.auraplayer.ui.player.homePressBloom
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
@@ -93,6 +101,14 @@ import top.yukonga.miuix.kmp.icon.symbol.Notes
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.roundToInt
+
+/** 首页今日精选卡片封面的固定解码尺寸：与预热请求共用同一尺寸，命中 Coil 内存缓存后首帧即可同步直出。 */
+internal const val CloudHomeSpotlightArtworkPx = 560
+
+/** 私人 FM 卡片（96dp 封面）的实际解码尺寸：预热与卡片使用同一个 key，避免重复解码和揭罩后补图。 */
+internal fun personalFmArtworkRequestPx(density: Float): Int =
+    (96f * density).roundToInt().coerceIn(144, 512)
 
 /** NetEase home arranged as lightweight, horizontally scrolling sections. */
 @Composable
@@ -134,6 +150,9 @@ internal fun CloudHomePage(
     val activeBannerTheme = if (coloredHomeBg) rememberHomeBannerTheme(bannerConfig.imagePath) else null
     var homeRefresh by remember { mutableIntStateOf(0) }
     LaunchedEffect(user?.userId, homeRefresh) { model.refreshCloudHome(force = homeRefresh > 0) }
+    LaunchedEffect(user?.userId, homeLayout) {
+        if (user != null && "liked" !in homeLayout.hidden) model.ensureCloudLikedLoaded()
+    }
     val recentSongs = model.cloudRecentSongs
     val playlists = model.cloudRecommendedPlaylists.filter { it.section == "recommended" }
     val feature = model.cloudRecommendedPlaylists.filter { it.section == "daily" || it.section == "feature" }
@@ -146,9 +165,7 @@ internal fun CloudHomePage(
         }
     } else null
     LaunchedEffect(user?.userId) {
-        if (user != null && model.roamingPreviewSong == null) {
-            model.refreshRoamingPreview()
-        }
+        if (user != null) model.refreshRoamingPreview()
     }
     val recommendedKeys = remember(singles?.tracks) {
         singles?.tracks.orEmpty().mapTo(hashSetOf()) { it.key }
@@ -157,20 +174,22 @@ internal fun CloudHomePage(
         recentSongs.filterNot { it.key in recommendedKeys }.take(CloudRecentCount)
     }
     val spotlightCards = rememberSpotlightCards(model, user != null, feature, radar)
-    // 私人FM：单独的提取色玻璃卡分区（排序页可隐藏/移动）；未登录或预览未就绪时不显示。
-    val personalFmSong = if (user != null) model.roamingPreviewSong else null
+    // 私人FM：单独的提取色玻璃卡分区（排序页可隐藏/移动）；未登录时不显示。
+    // 预览曲的封面与取色预热完成（visualReady）后才挂真实卡片，避免卡片先用默认主题/占位图合成、
+    // 揭罩后再补图或整卡变色；预热期间显示同尺寸占位骨架，由冷启动遮罩盖住。
+    val personalFmSong = if (user != null && model.roamingPreviewVisualReady) model.roamingPreviewSong else null
     // 随手播放：从本地歌库随机抽 5 首，点击任意一张即把整组作为队列播放；换一批只换随机种子。
     var shuffleSeed by remember { mutableIntStateOf(kotlin.random.Random.nextInt()) }
     val shuffleSongs = remember(model.songs, shuffleSeed) { pickShuffleSongs(model.songs, 5, shuffleSeed) }
-    val homeInitialLoading = model.cloudHomeLoading && !model.cloudHomeFailed &&
-        spotlightCards.isEmpty() && recentDisplaySongs.isEmpty() && playlists.isEmpty() &&
-        charts.isEmpty() && albums.isEmpty() && model.cloudPublicBanners.isEmpty() &&
-        model.cloudFollowedAlbums.isEmpty()
+    // 冷启动遮罩统一由 AuraShell 根层负责，首页只渲染真实内容，不再各自持有一层遮罩。
     val renderedSections = homeLayout.order.filter { sectionId ->
         if (sectionId in homeLayout.hidden) return@filter false
         when (sectionId) {
             "daily_radar" -> spotlightCards.isNotEmpty()
-            "personal_fm" -> personalFmSong != null
+            "liked" -> true
+            // 登录后始终占位：有缓存/会话曲立即显示卡片，首次无缓存则先渲染同尺寸占位卡，
+            // 等预览返回后原地淡入，避免其它分区加载完遮罩消失后私人 FM 才突然插入。
+            "personal_fm" -> user != null
             "shuffle_pick" -> shuffleSongs.isNotEmpty()
             "singles" -> true
             "recent" -> recentDisplaySongs.isNotEmpty()
@@ -191,7 +210,7 @@ internal fun CloudHomePage(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
     ) {
-        item("welcome") {
+        item("welcome", contentType = "home_profile") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HomeProfileHeader(
                     avatarUri = user?.avatar.orEmpty(),
@@ -215,37 +234,63 @@ internal fun CloudHomePage(
                 }
             }
         }
-        if (model.cloudHomeFailed) item("load_error") {
+        if (model.cloudHomeFailed && !model.cloudHomeLoading) item("load_error", contentType = "home_footer") {
             Box(Modifier.padding(horizontal = itemHorizontalPadding)) { CloudPagingFooter(false, true) { homeRefresh++ } }
         }
-        if (homeInitialLoading) item("home_skeleton") {
-            HomeSkeletonPlaceholder(horizontalPadding = itemHorizontalPadding)
-        }
-        if (!homeInitialLoading) renderedSections.forEachIndexed { visibleIndex, sectionId ->
+        renderedSections.forEachIndexed { visibleIndex, sectionId ->
             val showTitle = visibleIndex > 0
             when (sectionId) {
-                "personal_fm" -> item("personal_fm") {
+                "liked" -> item("home_liked_songs", contentType = "home_liked") {
+                    val liked = user?.let { u -> model.cloudPlaylists.firstOrNull { it.specialType == 5 && it.creatorId == u.userId } }
+                    HomeLikedSongsCard(
+                        model = model,
+                        artwork = rememberLikedPlaylistCover(model, liked),
+                        subtitle = homeLikedSubtitle(user != null, liked?.count ?: 0, model.cloudPlaylistsLoading),
+                        loggedIn = user != null,
+                        isKugou = false,
+                        modifier = Modifier.padding(horizontal = itemHorizontalPadding),
+                        onClick = {
+                            when {
+                                user == null -> login()
+                                liked != null -> model.openCloudPlaylist(liked)
+                            }
+                        },
+                    )
+                }
+                "personal_fm" -> item("personal_fm", contentType = "home_personal_fm") {
                     // 漫游(FM)进行中时卡片跟随当前播放歌曲，否则展示预览曲。任一音源的私人FM在播都算进行中，
                     // 避免跨音源首页/恢复会话后误判为未开始而重建队列从头播。
                     val fmActive = model.roamingActiveProvider != null
-                    val fmPreview: Song = personalFmSong ?: (if (fmActive) model.current else null) ?: return@item
-                    val fmSong = if (fmActive) model.current ?: fmPreview else fmPreview
+                    val fmSong: Song? = if (fmActive) model.current ?: personalFmSong else personalFmSong
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (showTitle) {
                             Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                                 CloudHomeHeader(tr("personal_fm", "私人FM"))
                             }
                         }
-                        PersonalFmGlassCard(
-                            model = model,
-                            song = fmSong,
-                            fmActive = fmActive,
+                        Crossfade(
+                            targetState = fmSong != null,
+                            animationSpec = tween(100, easing = FastOutSlowInEasing),
+                            label = "fmCardReady",
                             modifier = Modifier.padding(horizontal = itemHorizontalPadding),
-                            onStart = { model.startRoamingMode() },
-                        )
+                        ) { ready ->
+                            val song = fmSong
+                            if (ready && song != null) {
+                                PersonalFmGlassCard(
+                                    model = model,
+                                    song = song,
+                                    fmActive = fmActive,
+                                    artworkUriOverride = model.roamingPreviewArtworkLocalUri
+                                        .takeIf { song.key == model.roamingPreviewSong?.key },
+                                    onStart = { model.startRoamingMode() },
+                                )
+                            } else {
+                                PersonalFmGlassCardPlaceholder(onClick = { model.startRoamingMode() })
+                            }
+                        }
                     }
                 }
-                "shuffle_pick" -> item("shuffle_pick") {
+                "shuffle_pick" -> item("shuffle_pick", contentType = "home_shuffle_pick") {
                     ShufflePickSection(
                         songs = shuffleSongs,
                         model = model,
@@ -256,7 +301,7 @@ internal fun CloudHomePage(
                         onShuffle = { shuffleSeed = kotlin.random.Random.nextInt() },
                     )
                 }
-                "daily_radar" -> item("daily_radar") {
+                "daily_radar" -> item("daily_radar", contentType = "home_spotlight") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (showTitle) {
                             Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
@@ -268,7 +313,7 @@ internal fun CloudHomePage(
                         }
                     }
                 }
-                "singles" -> item("singles") {
+                "singles" -> item("singles", contentType = "home_singles") {
                     val singlesState = singles ?: return@item
                     CloudSinglesSection(
                         model = model,
@@ -278,7 +323,7 @@ internal fun CloudHomePage(
                         showTitle = showTitle,
                     )
                 }
-                "recent" -> item("recent") {
+                "recent" -> item("recent", contentType = "home_recent") {
                     val sectionAccent = activeBannerTheme?.takeIf { it.isCustom }?.accent ?: MiuixTheme.colorScheme.primary
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (showTitle) {
@@ -312,14 +357,14 @@ internal fun CloudHomePage(
                     }
                 }
                 "recommend" -> {
-                    if (showTitle) item("recommend_title") {
+                    if (showTitle) item("recommend_title", contentType = "home_section_title") {
                         Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(tr("recommended_playlists", "推荐歌单"), arrow = true, accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent, onClick = onRecommended)
                         }
                     }
-                    item("recommend") { CloudHomeItemRow(playlists.take(6), model, contentPadding = rowContentPadding) }
+                    item("recommend", contentType = "home_item_row") { CloudHomeItemRow(playlists.take(6), model, contentPadding = rowContentPadding) }
                 }
-                "charts" -> item("charts") {
+                "charts" -> item("charts", contentType = "home_charts") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
@@ -337,7 +382,7 @@ internal fun CloudHomePage(
                         )
                     }
                 }
-                "banners" -> item("banners") {
+                "banners" -> item("banners", contentType = "home_banners") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (showTitle) {
                             Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
@@ -350,14 +395,14 @@ internal fun CloudHomePage(
                     }
                 }
                 "follow" -> {
-                    if (showTitle) item("follow_title") {
+                    if (showTitle) item("follow_title", contentType = "home_section_title") {
                         Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(tr("followed_artist_updates", "你关注的艺人的新动向"))
                         }
                     }
-                    item("follow") { CloudHomeItemRow(model.cloudFollowedAlbums.take(8), model, contentPadding = rowContentPadding) }
+                    item("follow", contentType = "home_item_row") { CloudHomeItemRow(model.cloudFollowedAlbums.take(8), model, contentPadding = rowContentPadding) }
                 }
-                "discover_albums" -> item("discover_albums") {
+                "discover_albums" -> item("discover_albums", contentType = "home_discover_albums") {
                     val refreshTint = activeBannerTheme?.takeIf { it.isCustom }?.accent ?: MiuixTheme.colorScheme.primary
                     val refreshing = model.cloudDiscoverAlbumsRefreshing
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -384,6 +429,45 @@ internal fun CloudHomePage(
 
 private const val CloudSingleCount = 25
 private const val CloudRecentCount = 9
+
+/** 首屏交错淡入只作用于排名前几项：6 项 × 22ms 步进 + 180ms 动画 = 290ms，控制在 300ms 内。 */
+internal const val HOME_STAGGER_MAX_INDEX = 5
+private const val HOME_STAGGER_STEP_MS = 22L
+private const val HOME_STAGGER_DURATION_MS = 180
+
+/** 第 [index] 项的交错延迟；超出前几项返回 -1 表示不参与首屏交错动画。 */
+internal fun homeStaggerDelayMs(index: Int): Long =
+    if (index in 0..HOME_STAGGER_MAX_INDEX) index * HOME_STAGGER_STEP_MS else -1L
+
+/** 首屏交错淡入整体时长：最后一项的延迟 + 单卡动画时长。 */
+internal fun homeStaggerTotalDurationMs(): Long =
+    HOME_STAGGER_MAX_INDEX * HOME_STAGGER_STEP_MS + HOME_STAGGER_DURATION_MS
+
+/**
+ * 首页排行榜/推荐卡片的首屏交错淡入：仅前 [HOME_STAGGER_MAX_INDEX] 项、每项只播一次。
+ * [played] 由所在横滑行持有，列表复用滚回来不会重播；位移动画在 graphicsLayer 阶段读取，
+ * 动画结束后立即移除图层，不产生常驻 RenderNode。
+ */
+@Composable
+internal fun Modifier.homeStaggerReveal(played: MutableSet<String>, key: String, index: Int): Modifier {
+    val shouldPlay = remember(key) { index <= HOME_STAGGER_MAX_INDEX && played.add(key) }
+    if (!shouldPlay) return this
+    val alpha = remember(key) { Animatable(0f) }
+    var animating by remember(key) { mutableStateOf(true) }
+    LaunchedEffect(key) {
+        val delayMs = homeStaggerDelayMs(index)
+        if (delayMs > 0) delay(delayMs)
+        alpha.animateTo(1f, tween(HOME_STAGGER_DURATION_MS, easing = FastOutSlowInEasing))
+        animating = false
+    }
+    return if (animating) {
+        graphicsLayer {
+            val a = alpha.value.coerceIn(0f, 1f)
+            this.alpha = a
+            translationY = (1f - a) * 10.dp.toPx()
+        }
+    } else this
+}
 
 private class CloudSinglesState {
     var tracks by mutableStateOf<List<Song>>(emptyList())
@@ -429,17 +513,60 @@ private fun CloudSinglesSection(
     val tracks = state.tracks
     val loading = state.loading
     val refreshTint = accentOverride ?: MiuixTheme.colorScheme.primary
+    val haptics = LocalHapticFeedback.current
+    val spinAngle = rememberRefreshSpinAngle(state.refresh)
+    val noMotion = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
+    val reveal = remember { Animatable(1f) }
+    var firstLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(loading, tracks, noMotion) {
+        if (noMotion) {
+            reveal.snapTo(1f)
+            firstLoaded = true
+            return@LaunchedEffect
+        }
+        if (!firstLoaded) {
+            if (!loading) firstLoaded = true
+            return@LaunchedEffect
+        }
+        if (loading) {
+            reveal.animateTo(.72f, tween(120, easing = FastOutSlowInEasing))
+        } else if (tracks.isNotEmpty()) {
+            reveal.snapTo(reveal.value.coerceAtMost(.72f))
+            reveal.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (showTitle) {
             Row(Modifier.padding(horizontal = horizontalPadding), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { CloudHomeHeader(tr("recommended_singles", "为你推荐的单曲")) }
-                IconButton(onClick = { if (!loading) state.refresh++ }, modifier = Modifier.size(44.dp)) {
-                    Image(MiuixIcons.Symbol.Refresh.toImageVector(), tr("refresh", "刷新"), Modifier.size(22.dp),
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .homePressBloom(
+                            glowColor = refreshTint,
+                            pressScale = 1.12f,
+                            flashAlpha = .30f,
+                            enabled = !loading,
+                            onClick = {
+                                if (!loading) {
+                                    haptics.performAuraConfirm()
+                                    state.refresh++
+                                }
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(MiuixIcons.Symbol.Refresh.toImageVector(), tr("refresh", "刷新"), Modifier.size(22.dp)
+                        .graphicsLayer { rotationZ = spinAngle },
                         colorFilter = ColorFilter.tint(refreshTint.copy(alpha = if (loading) .45f else 1f)))
                 }
             }
         }
-        if (tracks.isNotEmpty()) PopularSongStrip(tracks, model, margin = horizontalPadding, accent = refreshTint, subtitle = { it.artist }, scrollState = state.scrollState) { model.playFromListTap(tracks, it) }
+        if (tracks.isNotEmpty()) {
+            Box(Modifier.graphicsLayer { alpha = reveal.value.coerceIn(0f, 1f) }) {
+                PopularSongStrip(tracks, model, margin = horizontalPadding, accent = refreshTint, subtitle = { it.artist }, scrollState = state.scrollState) { model.playFromListTap(tracks, it) }
+            }
+        }
         else Text(if (loading) tr("loading", "加载中…") else tr("no_songs", "暂无歌曲"), Modifier.padding(horizontal = horizontalPadding), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
 }
@@ -484,10 +611,12 @@ internal fun QqHomePage(
     val spotlightCards = qqSpotlightCards(model, login)
     var qqShuffleSeed by remember { mutableIntStateOf(kotlin.random.Random.nextInt()) }
     val qqShuffleSongs = remember(model.songs, qqShuffleSeed) { pickShuffleSongs(model.songs, 5, qqShuffleSeed) }
-    val showQqSkeleton = model.qqLoading && recommended.isEmpty() &&
-        model.qqDailySongs.isEmpty() && model.qqNewSongs.isEmpty() &&
-        model.qqCharts.isEmpty() && model.qqDiscoverAlbums.isEmpty()
-    val needQqFeed = "singles" in visibleSections || "playlists" in visibleSections
+    val needQqFeed = "singles" in visibleSections || "playlists" in visibleSections || "liked" in visibleSections
+    val singles = if ("singles" in visibleSections) key(model.app.qqEndpoint, user?.userId) {
+        rememberCloudSingles(shuffleOnRefresh = false, load = model::loadQqRecommendedSingles)
+    } else null
+    val qqHomeLoading = model.qqLoading || model.qqSpotlightLoading ||
+        model.qqChartsLoading || model.qqDiscoverAlbumsLoading
     LaunchedEffect(model.app.qqEndpoint, user?.userId, needQqFeed) {
         if (needQqFeed && recommended.isEmpty()) model.refreshQq()
     }
@@ -496,9 +625,6 @@ internal fun QqHomePage(
         if ("charts" in visibleSections) model.refreshQqCharts()
         if ("discover_albums" in visibleSections) model.refreshQqDiscoverAlbums()
     }
-    val singles = if ("singles" in visibleSections) key(model.app.qqEndpoint, user?.userId, recommended) {
-        rememberCloudSingles(shuffleOnRefresh = false, load = model::loadQqRecommendedSingles)
-    } else null
     val immersivePull = rememberImmersiveHomePullState(enabled = immersiveBanner)
     WheelLazyColumn(
         modifier = pageContentModifier(),
@@ -506,7 +632,7 @@ internal fun QqHomePage(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
     ) {
-        item("qq_welcome") {
+        item("qq_welcome", contentType = "home_profile") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HomeProfileHeader(
                     avatarUri = qqAccountAvatar(user),
@@ -530,13 +656,28 @@ internal fun QqHomePage(
                 }
             }
         }
-        if (showQqSkeleton) item("qq_home_skeleton") {
-            HomeSkeletonPlaceholder(horizontalPadding = itemHorizontalPadding)
-        }
-        if (!showQqSkeleton) visibleSections.forEachIndexed { visibleIndex, sectionId ->
+        visibleSections.forEachIndexed { visibleIndex, sectionId ->
             val showTitle = visibleIndex > 0
             when (sectionId) {
-                "shuffle_pick" -> if (qqShuffleSongs.isNotEmpty()) item("qq_shuffle_pick") {
+                "liked" -> item("qq_liked_songs", contentType = "home_liked") {
+                    val qqHasUser = user != null || model.app.qqUin.isNotBlank() || model.app.qqCookie.isNotBlank()
+                    val liked = model.qqPlaylists.firstOrNull { it.specialType == 5 }
+                    HomeLikedSongsCard(
+                        model = model,
+                        artwork = rememberLikedPlaylistCover(model, liked),
+                        subtitle = homeLikedSubtitle(qqHasUser, liked?.count ?: 0, model.qqLoading),
+                        loggedIn = qqHasUser,
+                        isKugou = false,
+                        modifier = Modifier.padding(horizontal = itemHorizontalPadding),
+                        onClick = {
+                            when {
+                                !qqHasUser -> login()
+                                liked != null -> model.openCloudPlaylist(liked)
+                            }
+                        },
+                    )
+                }
+                "shuffle_pick" -> if (qqShuffleSongs.isNotEmpty()) item("qq_shuffle_pick", contentType = "home_shuffle_pick") {
                     ShufflePickSection(
                         songs = qqShuffleSongs,
                         model = model,
@@ -547,7 +688,7 @@ internal fun QqHomePage(
                         onShuffle = { qqShuffleSeed = kotlin.random.Random.nextInt() },
                     )
                 }
-                "daily_radar" -> item("qq_daily_radar") {
+                "daily_radar" -> if (spotlightCards.isNotEmpty()) item("qq_daily_radar", contentType = "home_spotlight") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (showTitle) {
                             Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
@@ -559,7 +700,7 @@ internal fun QqHomePage(
                         }
                     }
                 }
-                "singles" -> if (singles != null) item("qq_singles") {
+                "singles" -> if (singles != null) item("qq_singles", contentType = "home_singles") {
                     CloudSinglesSection(
                         model = model,
                         state = singles,
@@ -568,7 +709,8 @@ internal fun QqHomePage(
                         showTitle = showTitle,
                     )
                 }
-                "playlists" -> if (recommended.isNotEmpty()) item("qq_playlists") {
+                "playlists" -> if (recommended.isNotEmpty()) item("qq_playlists", contentType = "home_qq_playlists") {
+                    val staggerPlayed = remember { mutableSetOf<String>() }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (showTitle) {
                             Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
@@ -576,13 +718,17 @@ internal fun QqHomePage(
                             }
                         }
                         LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(recommended.take(12), key = { it.id }) { playlist ->
-                                CloudFeatureCard(playlist.name, playlist.artwork, Modifier.width(142.dp)) { model.openCloudPlaylist(playlist) }
+                            itemsIndexed(recommended.take(12), key = { _, it -> it.id }, contentType = { _, _ -> "cloud_feature_card" }) { index, playlist ->
+                                CloudFeatureCard(
+                                    playlist.name,
+                                    rememberPlaylistCover(model, playlist),
+                                    Modifier.width(142.dp).homeStaggerReveal(staggerPlayed, "qq-${playlist.id}", index),
+                                ) { model.openCloudPlaylist(playlist) }
                             }
                         }
                     }
                 }
-                "charts" -> item("qq_charts") {
+                "charts" -> if (model.qqCharts.any { it.charts.isNotEmpty() }) item("qq_charts", contentType = "home_charts") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
@@ -599,7 +745,7 @@ internal fun QqHomePage(
                         )
                     }
                 }
-                "discover_albums" -> item("qq_discover_albums") {
+                "discover_albums" -> if (model.qqDiscoverAlbums.isNotEmpty() || model.qqDiscoverAlbumsFailed) item("qq_discover_albums", contentType = "home_discover_albums") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.padding(horizontal = itemHorizontalPadding), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f)) { CloudHomeHeader(tr("discover_albums", "发现专辑")) }
@@ -622,7 +768,7 @@ internal fun QqHomePage(
                 }
             }
         }
-        if (needQqFeed && recommended.isEmpty() && (model.qqLoading || model.qqFailed)) item("qq_loading") {
+        if (needQqFeed && recommended.isEmpty() && !qqHomeLoading && (model.qqLoading || model.qqFailed)) item("qq_loading", contentType = "home_footer") {
             Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                 CloudPagingFooter(model.qqLoading, model.qqFailed, model::refreshQq)
             }
@@ -733,8 +879,12 @@ private fun CloudHomeHeader(
 @Composable
 internal fun CloudRecommendedPage(model: AuraViewModel, padding: PaddingValues) {
     WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { Text(tr("recommended_playlists", "推荐歌单"), style = MiuixTheme.textStyles.title3, fontWeight = FontWeight.Bold) }
-        items(model.cloudRecommendedPlaylists.filter { it.section == "recommended" }, key = { "recommended-${it.id}" }) { item ->
+        item(contentType = "recommended_header") { Text(tr("recommended_playlists", "推荐歌单"), style = MiuixTheme.textStyles.title3, fontWeight = FontWeight.Bold) }
+        items(
+            model.cloudRecommendedPlaylists.filter { it.section == "recommended" },
+            key = { "recommended-${it.id}" },
+            contentType = { "recommended_row" },
+        ) { item ->
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                 .background(MiuixTheme.colorScheme.surfaceContainer).clickable { model.openCloudHomeItem(item) }.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Artwork(item.artwork, Modifier.size(64.dp), cornerRadius = 12.dp)
@@ -752,7 +902,7 @@ internal fun CloudRecommendedPage(model: AuraViewModel, padding: PaddingValues) 
 @Composable
 internal fun KugouRecommendedPage(model: AuraViewModel, padding: PaddingValues) {
     WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(model.kugouRecommended, key = { "kugou-rec-${it.id}" }) { item ->
+        items(model.kugouRecommended, key = { "kugou-rec-${it.id}" }, contentType = { "kugou_recommended_row" }) { item ->
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                     .background(MiuixTheme.colorScheme.surfaceContainer)
@@ -805,7 +955,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.spotlightItems(
     isBlurBg: Boolean,
 ) {
     // 模型在 item lambda 内传入：只有正在播放的卡片会读取 playing，避免整行随播放状态重组。
-    items(cards, key = { it.key }) { card -> CloudSpotlightTile(card, model, bannerTheme, isBlurBg) }
+    items(cards, key = { it.key }, contentType = { "home_spotlight_tile" }) { card -> CloudSpotlightTile(card, model, bannerTheme, isBlurBg) }
 }
 
 @Composable
@@ -841,7 +991,7 @@ private fun qqSpotlightCards(model: AuraViewModel, login: () -> Unit): List<Clou
         trackCard("daily", tr("qq_daily_30", "每日推荐 30 首"), model.qqDailySongs, requiresLogin = true),
         CloudSpotlightCard(
             "collected", collectedPlaylist?.name ?: if (model.qqSpotlightLoading) loading else retry,
-            collectedTitle, collectedPlaylist?.artwork.orEmpty(),
+            collectedTitle, collectedPlaylist?.let { rememberPlaylistCover(model, it) }.orEmpty(),
             onOpen = { if (collectedPlaylist == null) retryLoad() else model.openCloudPlaylist(collectedPlaylist) },
             onPlay = { if (collectedPlaylist == null) retryLoad() else model.playQqHomePlaylist(collectedPlaylist) },
         ),
@@ -931,7 +1081,7 @@ private fun kugouSpotlightCards(model: AuraViewModel, login: () -> Unit): List<C
                     key = "kugou-playlist-${playlist.id}",
                     eyebrow = today,
                     title = playlist.name.ifBlank { playlistTitle },
-                    artwork = playlist.artwork,
+                    artwork = rememberPlaylistCover(model, playlist),
                     onOpen = { model.openCloudPlaylist(playlist) },
                     onPlay = { model.playKugouHomePlaylist(playlist) },
                 )
@@ -1061,6 +1211,7 @@ private fun CloudSpotlightTile(
                 .clip(RoundedCornerShape(13.dp))
                 .clickable { seamlessSource.runClick(card.onOpen) },
             cornerRadius = 13.dp,
+            requestSizePx = CloudHomeSpotlightArtworkPx,
         )
         Spacer(Modifier.height(10.dp))
         Row(
@@ -1122,6 +1273,36 @@ private fun CloudSpotlightTile(
     }
 }
 
+/** 三音源首页共用的「我喜欢的音乐」卡片：直接复用收藏页同款大卡与一镜展开转场。 */
+@Composable
+private fun HomeLikedSongsCard(
+    model: AuraViewModel,
+    artwork: String,
+    subtitle: String,
+    loggedIn: Boolean,
+    isKugou: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    LikedMusicHeroCard(
+        model = model,
+        artwork = artwork,
+        subtitle = subtitle,
+        loggedIn = loggedIn,
+        isKugou = isKugou,
+        onClick = onClick,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun homeLikedSubtitle(loggedIn: Boolean, count: Int, loading: Boolean): String = when {
+    !loggedIn -> tr("login_to_sync_favorites", "登录后同步收藏")
+    count > 0 -> "$count ${tr("song_count", "首歌曲")}"
+    loading -> tr("syncing", "正在同步…")
+    else -> tr("no_songs_yet", "暂无歌曲")
+}
+
 @Composable
 private fun CloudFeatureCard(title: String, artwork: String, modifier: Modifier, onClick: () -> Unit) {
     val seamlessSource = rememberSeamlessCardSource(
@@ -1134,7 +1315,7 @@ private fun CloudFeatureCard(title: String, artwork: String, modifier: Modifier,
             .clip(RoundedCornerShape(18.dp))
             .clickable { seamlessSource.runClick(onClick) },
     ) {
-        Artwork(artwork, Modifier.fillMaxSize(), cornerRadius = 18.dp, adaptIrregular = false)
+        Artwork(artwork, Modifier.fillMaxSize(), cornerRadius = 18.dp, adaptIrregular = false, requestSizePx = PlaylistCoverRequestPx)
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent, Color.Black.copy(alpha = .78f)))))
         Text(title, Modifier.align(Alignment.BottomStart).padding(13.dp), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
@@ -1146,16 +1327,22 @@ private fun CloudHomeItemRow(
     model: AuraViewModel,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
+    val staggerPlayed = remember { mutableSetOf<String>() }
     LazyRow(contentPadding = contentPadding, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
-        items(items, key = { "home-${it.kind}-${it.id}" }) { item ->
+        itemsIndexed(
+            items,
+            key = { _, it -> "home-${it.kind}-${it.id}" },
+            contentType = { _, _ -> "home_item_card" },
+        ) { index, item ->
+            val itemKey = "home-${item.kind}-${item.id}"
             val seamlessSource = rememberSeamlessCardSource(
                 cornerRadius = 16.dp,
                 containerColor = MiuixTheme.colorScheme.surfaceContainer,
             )
-            Column(Modifier.width(124.dp).clickable {
+            Column(Modifier.width(124.dp).homeStaggerReveal(staggerPlayed, itemKey, index).clickable {
                 seamlessSource.runClick { model.openCloudHomeItem(item) }
             }) {
-                Artwork(item.artwork, Modifier.fillMaxWidth().aspectRatio(1f).then(seamlessSource?.modifier ?: Modifier), requestSize = 384)
+                Artwork(item.artwork, Modifier.fillMaxWidth().aspectRatio(1f).then(seamlessSource?.modifier ?: Modifier))
                 Text(item.title, Modifier.padding(top = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.body2)
                 if (item.subtitle.isNotBlank()) Text(item.subtitle, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -1179,6 +1366,7 @@ private fun CloudHomeBannerStack(items: List<CloudHomeItem>, model: AuraViewMode
 
     val drag = remember(items) { Animatable(0f) }
     val promote = remember(items) { Animatable(0f) }
+    val settle = remember(items) { Animatable(1f) }
     var index by remember(items) { mutableIntStateOf(0) }
     var isDragging by remember(items) { mutableStateOf(false) }
     var overviewTriggered by remember(items) { mutableStateOf(false) }
@@ -1193,6 +1381,15 @@ private fun CloudHomeBannerStack(items: List<CloudHomeItem>, model: AuraViewMode
             openUrl(context, item.subtitle)
         } else {
             model.openCloudHomeItem(item)
+        }
+    }
+
+    // 落位弹性：新卡从轻微放大 1.035 回落到 1.0，只由切页动作触发。
+    fun playBannerSettle() {
+        scope.launch {
+            settle.stop()
+            settle.snapTo(1.035f)
+            settle.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
         }
     }
 
@@ -1271,6 +1468,7 @@ private fun CloudHomeBannerStack(items: List<CloudHomeItem>, model: AuraViewMode
                                                 index = selectedIdx.coerceIn(0, items.lastIndex)
                                                 recentlySwitched = true
                                                 interactionTick++
+                                                playBannerSettle()
                                             },
                                             onOpenItem = ::openBannerItem,
                                         ),
@@ -1293,7 +1491,7 @@ private fun CloudHomeBannerStack(items: List<CloudHomeItem>, model: AuraViewMode
                                 scope.launch {
                                     coroutineScope {
                                         launch { drag.animateTo(0f, AuraMotion.snappy()) }
-                                        launch { promote.animateTo(0f, tween(200)) }
+                                        launch { promote.animateTo(0f, AuraMotion.scaledTween(200)) }
                                     }
                                 }
                             },
@@ -1326,10 +1524,11 @@ private fun CloudHomeBannerStack(items: List<CloudHomeItem>, model: AuraViewMode
                                         index = (index + 1) % items.size
                                         drag.snapTo(0f)
                                         promote.snapTo(0f)
+                                        playBannerSettle()
                                     } else {
                                         coroutineScope {
                                             launch { drag.animateTo(0f, AuraMotion.snappy()) }
-                                            launch { promote.animateTo(0f, tween(200)) }
+                                            launch { promote.animateTo(0f, AuraMotion.scaledTween(200)) }
                                         }
                                     }
                                 }
@@ -1423,6 +1622,7 @@ private fun CloudHomeBannerStack(items: List<CloudHomeItem>, model: AuraViewMode
                 // Front card (#1)：只把高频拖拽/peek 状态放到 graphicsLayer 内读取。
                 CloudHomeBannerCard(
                     item = current,
+                    imageParallax = { (drag.value / cardWidthPx).coerceIn(-1f, 1f) },
                     modifier = cardSlotModifier
                         .zIndex(3f)
                         .then(bannerSource?.modifier ?: Modifier)
@@ -1438,7 +1638,7 @@ private fun CloudHomeBannerStack(items: List<CloudHomeItem>, model: AuraViewMode
                             translationX = dragValue
                             translationY = with(density) { (-7.dp * fan).toPx() }
                             rotationZ = dragRatio * 5.5f
-                            val activeScale = 1f + 0.012f * fan
+                            val activeScale = (1f + 0.012f * fan) * settle.value
                             scaleX = activeScale
                             scaleY = activeScale
                             alpha = 1f - kotlin.math.abs(dragRatio) * 0.14f
@@ -1494,6 +1694,7 @@ private fun CloudHomeBannerStack(items: List<CloudHomeItem>, model: AuraViewMode
                                     if (peekState.value > 0.35f) {
                                         if (dotIndex != safeIndex) {
                                             index = dotIndex
+                                            playBannerSettle()
                                         }
                                         recentlySwitched = true
                                         interactionTick++
@@ -1604,6 +1805,7 @@ internal fun CloudHomeBannerCard(
     item: CloudHomeItem,
     modifier: Modifier = Modifier,
     enableGlassBackdrop: Boolean = true,
+    imageParallax: (() -> Float)? = null,
 ) {
     val surfaceColor = MiuixTheme.colorScheme.surfaceContainerHigh
     val useGlassBackdrop = enableGlassBackdrop && LocalAdvancedMaterialEnabled.current
@@ -1629,7 +1831,18 @@ internal fun CloudHomeBannerCard(
         ) {
             Artwork(
                 item.artwork,
-                Modifier.fillMaxSize(),
+                if (imageParallax != null) {
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = imageParallax()
+                            translationX = -p * 14.dp.toPx()
+                            scaleX = 1.05f
+                            scaleY = 1.05f
+                        }
+                } else {
+                    Modifier.fillMaxSize()
+                },
                 cornerRadius = 18.dp,
             )
             if (showTitleLine) {
@@ -1695,15 +1908,20 @@ internal fun CloudHomeBannerCard(
 private fun CloudPlaylistRow(playlists: List<CloudPlaylist>, model: AuraViewModel) {
     val context = LocalContext.current
     LazyRow(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
-        items(playlists, key = { it.id }) { playlist ->
+        items(playlists, key = { it.id }, contentType = { "cloud_playlist_card" }) { playlist ->
+            val cover = rememberPlaylistCover(model, playlist)
             val seamlessSource = rememberSeamlessCardSource(
                 cornerRadius = 16.dp,
                 containerColor = MiuixTheme.colorScheme.surfaceContainer,
                 // 按下就预取封面主色，展开落地时直接命中缓存。
-                onPress = { prefetchHomeBannerTheme(context, playlist.artwork) },
+                onPress = { prefetchHomeBannerTheme(context, cover) },
             )
             Column(Modifier.width(124.dp).clickable { seamlessSource.runClick { model.openCloudPlaylist(playlist) } }) {
-                Artwork(playlist.artwork, Modifier.fillMaxWidth().aspectRatio(1f).then(seamlessSource?.modifier ?: Modifier), requestSize = 384)
+                Artwork(
+                    cover,
+                    Modifier.fillMaxWidth().aspectRatio(1f).then(seamlessSource?.modifier ?: Modifier),
+                    requestSizePx = PlaylistCoverRequestPx,
+                )
                 Text(playlist.name, Modifier.padding(top = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.body2)
             }
         }
@@ -1713,7 +1931,7 @@ private fun CloudPlaylistRow(playlists: List<CloudPlaylist>, model: AuraViewMode
 @Composable
 private fun CloudAlbumRow(albums: List<CatalogAlbum>, model: AuraViewModel, padding: PaddingValues = PaddingValues(0.dp)) {
     LazyRow(contentPadding = padding, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
-        items(albums, key = { it.id }) { album ->
+        items(albums, key = { it.id }, contentType = { "catalog_album_card" }) { album ->
             val seamlessSource = rememberSeamlessCardSource(
                 cornerRadius = 16.dp,
                 containerColor = MiuixTheme.colorScheme.surfaceContainer,
@@ -1771,9 +1989,11 @@ internal fun KugouHomePage(
     val visibleSections = kugouHomeLayout.order.filter { it !in kugouHomeLayout.hidden }
     var kugouShuffleSeed by remember { mutableIntStateOf(kotlin.random.Random.nextInt()) }
     val kugouShuffleSongs = remember(model.songs, kugouShuffleSeed) { pickShuffleSongs(model.songs, 5, kugouShuffleSeed) }
-    val showKugouSkeleton = model.kugouLoading && recommended.isEmpty() && daily.isEmpty() && fresh.isEmpty() && model.kugouCharts.isEmpty()
     val needKugouHome = "daily_radar" in visibleSections || "singles" in visibleSections || "today_pick" in visibleSections
-    val needKugouPlaylists = "playlists" in visibleSections || "today_pick" in visibleSections
+    // 与根级冷启动遮罩保持同一口径：首页主分区就绪即释放遮罩，不再等待私人 FM 预览。
+    val kugouHomeLoading = model.kugouLoading || model.kugouHomeLoading ||
+        model.kugouChartsLoading || model.kugouGuessLoading
+    val needKugouPlaylists = "playlists" in visibleSections || "today_pick" in visibleSections || "liked" in visibleSections
     val needKugouCharts = "charts" in visibleSections || "today_pick" in visibleSections
     val needKugouGuess = "today_pick" in visibleSections
     val needKugouFm = "personal_fm" in visibleSections
@@ -1810,7 +2030,6 @@ internal fun KugouHomePage(
             }
         }
     }
-    Box(Modifier.fillMaxSize()) {
     WheelLazyColumn(
         modifier = pageContentModifier().immersivePullGestureGate(immersivePull) {
             listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
@@ -1820,7 +2039,7 @@ internal fun KugouHomePage(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
     ) {
-        item("kugou_home_welcome") {
+        item("kugou_home_welcome", contentType = "home_profile") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HomeProfileHeader(
                     avatarUri = user?.avatar.orEmpty(),
@@ -1846,12 +2065,27 @@ internal fun KugouHomePage(
                 }
             }
         }
-        if (showKugouSkeleton) item("kugou_home_skeleton") {
-            HomeSkeletonPlaceholder(horizontalPadding = itemHorizontalPadding)
-        }
-        if (!showKugouSkeleton) visibleSections.forEach { sectionId ->
+        visibleSections.forEach { sectionId ->
             when (sectionId) {
-                "shuffle_pick" -> if (kugouShuffleSongs.isNotEmpty()) item("kugou_shuffle_pick") {
+                "liked" -> item("kugou_liked_songs", contentType = "home_liked") {
+                    val hasUser = model.kugouLoggedIn
+                    val liked = model.kugouPlaylists.firstOrNull { it.specialType == 5 }
+                    HomeLikedSongsCard(
+                        model = model,
+                        artwork = rememberLikedPlaylistCover(model, liked),
+                        subtitle = homeLikedSubtitle(hasUser, liked?.count ?: 0, model.kugouLoading),
+                        loggedIn = hasUser,
+                        isKugou = true,
+                        modifier = Modifier.padding(horizontal = itemHorizontalPadding),
+                        onClick = {
+                            when {
+                                !hasUser -> login()
+                                liked != null -> model.openCloudPlaylist(liked)
+                            }
+                        },
+                    )
+                }
+                "shuffle_pick" -> if (kugouShuffleSongs.isNotEmpty()) item("kugou_shuffle_pick", contentType = "home_shuffle_pick") {
                     ShufflePickSection(
                         songs = kugouShuffleSongs,
                         model = model,
@@ -1862,7 +2096,7 @@ internal fun KugouHomePage(
                         onShuffle = { kugouShuffleSeed = kotlin.random.Random.nextInt() },
                     )
                 }
-                "personal_fm" -> item("kugou_personal_fm") {
+                "personal_fm" -> item("kugou_personal_fm", contentType = "home_personal_fm") {
                     val fmActive = model.roamingActiveProvider != null
                     val fmPreview: Song = model.kugouFmPreviewSong
                         ?: (if (fmActive) model.current else null) ?: return@item
@@ -1880,7 +2114,7 @@ internal fun KugouHomePage(
                         )
                     }
                 }
-                "today_pick" -> item("kugou_home_today_pick") {
+                "today_pick" -> if (kugouSpotlightCards.isNotEmpty()) item("kugou_home_today_pick", contentType = "home_spotlight") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
@@ -1893,41 +2127,62 @@ internal fun KugouHomePage(
                         }
                     }
                 }
-                "daily_radar" -> if (daily.isNotEmpty()) item("kugou_home_daily") {
+                "daily_radar" -> if (daily.isNotEmpty() || (model.kugouLoggedIn && (model.kugouHomeLoading || model.kugouHomeFailed))) item("kugou_home_daily", contentType = "home_kugou_daily") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
                                 tr("daily_recommend", "每日推荐"), arrow = true,
                                 accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
-                                onClick = { model.openKugouDaily() },
+                                onClick = {
+                                    if (daily.isEmpty()) model.refreshKugouHome(force = true) else model.openKugouDaily()
+                                },
                             )
                         }
-                        LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            items(daily.take(20), key = { it.key }) { song ->
-                                KugouHomeSongCard(song) { model.playFromListTap(daily, daily.indexOf(song)) }
+                        if (daily.isNotEmpty()) {
+                            LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                items(daily.take(20), key = { it.key }, contentType = { "kugou_home_song_card" }) { song ->
+                                    KugouHomeSongCard(song) { model.playFromListTap(daily, daily.indexOf(song)) }
+                                }
+                            }
+                        } else {
+                            Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                                CloudPagingFooter(model.kugouHomeLoading, model.kugouHomeFailed) {
+                                    model.refreshKugouHome(force = true)
+                                }
                             }
                         }
                     }
                 }
 
-                "singles" -> if (fresh.isNotEmpty()) item("kugou_home_new") {
+                "singles" -> if (fresh.isNotEmpty() || model.kugouHomeLoading || model.kugouHomeFailed) item("kugou_home_new", contentType = "home_kugou_new") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
                                 tr("new_songs", "新歌速递"), arrow = true,
                                 accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
-                                onClick = { model.openKugouNew() },
+                                onClick = {
+                                    if (fresh.isEmpty()) model.refreshKugouHome(force = true) else model.openKugouNew()
+                                },
                             )
                         }
-                        LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            items(fresh.take(20), key = { it.key }) { song ->
-                                KugouHomeSongCard(song) { model.playFromListTap(fresh, fresh.indexOf(song)) }
+                        if (fresh.isNotEmpty()) {
+                            LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                items(fresh.take(20), key = { it.key }, contentType = { "kugou_home_song_card" }) { song ->
+                                    KugouHomeSongCard(song) { model.playFromListTap(fresh, fresh.indexOf(song)) }
+                                }
+                            }
+                        } else {
+                            Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                                CloudPagingFooter(model.kugouHomeLoading, model.kugouHomeFailed) {
+                                    model.refreshKugouHome(force = true)
+                                }
                             }
                         }
                     }
                 }
 
-                "playlists" -> if (recommended.isNotEmpty()) item("kugou_home_playlists") {
+                "playlists" -> if (recommended.isNotEmpty() || model.kugouLoading || model.kugouFailed) item("kugou_home_playlists", contentType = "home_kugou_playlists") {
+                    val staggerPlayed = remember { mutableSetOf<String>() }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
@@ -1935,15 +2190,27 @@ internal fun KugouHomePage(
                                 accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
                             )
                         }
-                        LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(recommended.take(12), key = { it.id }) { playlist ->
-                                CloudFeatureCard(playlist.name, playlist.artwork, Modifier.width(142.dp)) { model.openCloudPlaylist(playlist) }
+                        if (recommended.isNotEmpty()) {
+                            LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                itemsIndexed(recommended.take(12), key = { _, it -> it.id }, contentType = { _, _ -> "cloud_feature_card" }) { index, playlist ->
+                                    CloudFeatureCard(
+                                        playlist.name,
+                                        rememberPlaylistCover(model, playlist),
+                                        Modifier.width(142.dp).homeStaggerReveal(staggerPlayed, "kugou-${playlist.id}", index),
+                                    ) { model.openCloudPlaylist(playlist) }
+                                }
+                            }
+                        } else {
+                            Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                                CloudPagingFooter(model.kugouLoading, model.kugouFailed) {
+                                    model.refreshKugou(force = true)
+                                }
                             }
                         }
                     }
                 }
 
-                "charts" -> item("kugou_home_charts") {
+                "charts" -> if (model.kugouCharts.isNotEmpty() || model.kugouChartsFailed) item("kugou_home_charts", contentType = "home_charts") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
@@ -1968,14 +2235,15 @@ internal fun KugouHomePage(
                 }
             }
         }
-        if (!showKugouSkeleton && recommended.isEmpty() && daily.isEmpty() && fresh.isEmpty() && (model.kugouLoading || model.kugouFailed)) {
-            item("kugou_home_loading") {
+        if (recommended.isEmpty() && daily.isEmpty() && fresh.isEmpty() && !kugouHomeLoading &&
+            !model.kugouHomeFailed && !model.kugouHomeLoading && (model.kugouLoading || model.kugouFailed)
+        ) {
+            item("kugou_home_loading", contentType = "home_footer") {
                 Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                     CloudPagingFooter(model.kugouLoading, model.kugouFailed, model::refreshKugou)
                 }
             }
         }
-    }
     }
 }
 
@@ -2025,6 +2293,11 @@ private fun ShufflePickSection(
     onShuffle: () -> Unit,
 ) {
     if (songs.isEmpty()) return
+    val haptics = LocalHapticFeedback.current
+    val tint = accentOverride ?: MiuixTheme.colorScheme.primary
+    var shuffleVersion by remember { mutableIntStateOf(0) }
+    var shuffleSpin by remember { mutableIntStateOf(0) }
+    val spinAngle = rememberRefreshSpinAngle(shuffleSpin)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (showTitle) {
             Row(
@@ -2034,19 +2307,40 @@ private fun ShufflePickSection(
                 Box(Modifier.weight(1f)) {
                     CloudHomeHeader(tr("shuffle_pick", "随手播放"), accentOverride = accentOverride)
                 }
-                IconButton(onClick = onShuffle, modifier = Modifier.size(40.dp)) {
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .homePressBloom(
+                            glowColor = tint,
+                            pressScale = 1.14f,
+                            flashAlpha = .30f,
+                            onClick = {
+                                haptics.performAuraConfirm()
+                                shuffleVersion++
+                                shuffleSpin++
+                                onShuffle()
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Image(
                         MiuixIcons.Symbol.Refresh.toImageVector(),
                         tr("shuffle_pick_refresh", "换一批"),
-                        Modifier.size(20.dp),
-                        colorFilter = ColorFilter.tint(accentOverride ?: MiuixTheme.colorScheme.primary),
+                        Modifier.size(20.dp).graphicsLayer { rotationZ = spinAngle },
+                        colorFilter = ColorFilter.tint(tint),
                     )
                 }
             }
         }
         LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            itemsIndexed(songs, key = { _, song -> "shuffle-pick-${song.key}" }) { index, song ->
-                ShufflePickCard(song, Modifier.width(136.dp)) { model.playFromListTap(songs, index) }
+            itemsIndexed(songs, key = { _, song -> "shuffle-pick-${song.key}" }, contentType = { _, _ -> "shuffle_pick_card" }) { index, song ->
+                AuraStaggeredEntry(
+                    key = shuffleVersion to song.key,
+                    index = index,
+                    modifier = Modifier.width(136.dp),
+                ) {
+                    ShufflePickCard(song, Modifier.fillMaxWidth()) { model.playFromListTap(songs, index) }
+                }
             }
         }
     }
@@ -2055,7 +2349,7 @@ private fun ShufflePickSection(
 @Composable
 private fun ShufflePickCard(song: Song, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Column(modifier.cardPressClickable(onClick = onClick)) {
-        Artwork(song.artwork, Modifier.fillMaxWidth().aspectRatio(1f), cornerRadius = 16.dp, requestSize = 384)
+        Artwork(song.artwork, Modifier.fillMaxWidth().aspectRatio(1f), cornerRadius = 16.dp)
         Text(
             song.title,
             Modifier.padding(top = 8.dp),
@@ -2078,15 +2372,90 @@ private fun ShufflePickCard(song: Song, modifier: Modifier = Modifier, onClick: 
  * 私人FM 提取色玻璃卡：主色直接复用首页横幅的封面色提取（IO 解码 + 缓存），
  * 卡片只用渐变 + 高光描边模拟玻璃质感，不引入实时模糊/重采样。
  */
+/** 首次启动无预览缓存时的同尺寸占位卡：保持分区存在与高度稳定，数据回来后在原地淡入真实卡片。 */
+@Composable
+private fun PersonalFmGlassCardPlaceholder(
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit = {},
+) {
+    val shape = RoundedCornerShape(26.dp)
+    val container = MiuixTheme.colorScheme.surfaceContainer
+    val surface = MiuixTheme.colorScheme.surface
+    val ink = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val brush = Brush.linearGradient(listOf(container, lerpColorAmount(container, surface, 0.45f)))
+    val block = ink.copy(alpha = 0.12f)
+    Box(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick)
+            .heroHighlightSurface(shape, 26.dp, brush),
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(96.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(block),
+            )
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_player_roaming),
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        colorFilter = ColorFilter.tint(ink),
+                    )
+                    Text(
+                        text = tr("personal_fm", "私人FM"),
+                        color = ink,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+                Text(
+                    text = tr("loading", "正在加载…"),
+                    color = ink.copy(alpha = 0.72f),
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = tr("personal_fm_subtitle", "为你私人定制的电台"),
+                    color = ink.copy(alpha = 0.55f),
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(34.dp).clip(CircleShape).background(block))
+                    Box(Modifier.size(36.dp).clip(CircleShape).background(block))
+                    Box(Modifier.size(34.dp).clip(CircleShape).background(block))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PersonalFmGlassCard(
     model: AuraViewModel,
     song: Song,
     fmActive: Boolean,
+    artworkUriOverride: String? = null,
     modifier: Modifier = Modifier,
     onStart: () -> Unit,
 ) {
     val context = LocalContext.current
+    // 与 warmRoamingPreviewVisuals 的预热请求保持同一尺寸，命中内存缓存后同步直出封面。
+    val fmArtworkPx = personalFmArtworkRequestPx(LocalDensity.current.density)
     val theme = rememberHomeBannerTheme(song.artwork)
     val shape = RoundedCornerShape(26.dp)
     val radius = 26.dp
@@ -2112,8 +2481,12 @@ private fun PersonalFmGlassCard(
         }
     }
     val toggle: () -> Unit = { if (fmActive) model.togglePlayback() else onStart() }
-    val skipPrevious: () -> Unit = { if (fmActive) model.previous() else onStart() }
-    val skipNext: () -> Unit = { if (fmActive) model.next() else onStart() }
+    val skipPrevious: () -> Unit = {
+        if (fmActive) model.previous() else onStart()
+    }
+    val skipNext: () -> Unit = {
+        if (fmActive) model.next() else onStart()
+    }
     Box(
         modifier
             .fillMaxWidth()
@@ -2127,14 +2500,14 @@ private fun PersonalFmGlassCard(
         ) { shown ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Artwork(
-                    shown.artwork,
+                    if (shown.key == song.key && artworkUriOverride != null) artworkUriOverride else shown.artwork,
                     Modifier
                         .size(96.dp)
                         .shadow(9.dp, RoundedCornerShape(22.dp), clip = false)
                         .clip(RoundedCornerShape(22.dp))
                         .clickable(onClick = openOrStart),
                     cornerRadius = 22.dp,
-                    requestSize = 384,
+                    requestSizePx = fmArtworkPx,
                 )
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -2262,20 +2635,28 @@ private fun lerpColorAmount(from: Color, to: Color, fraction: Float): Color {
  */
 @Composable
 private fun HomeSkeletonPlaceholder(horizontalPadding: Dp) {
-    val transition = rememberInfiniteTransition(label = "home_skeleton")
-    val pulse = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "home_skeleton_pulse",
-    )
+    // 骨架呼吸走共享 30fps 帧驱动；首页被详情页/搜索/播放器盖住时直接停表，不再空转 120Hz 无限动画。
+    val covered = LocalHomeCovered.current.value || LocalPlayerOverlayActive.current.value
+    val pulse = remember { mutableFloatStateOf(0f) }
+    val phase = remember { mutableFloatStateOf(0f) }
+    val lastFrameMs = remember { mutableLongStateOf(0L) }
+    PlayerFrameEffect(enabled = !covered, fps = PLAYER_FRAME_30_FPS) { nowMs ->
+        if (lastFrameMs.longValue == 0L) lastFrameMs.longValue = nowMs
+        val dt = ((nowMs - lastFrameMs.longValue) / 1000f).coerceIn(0f, .1f)
+        lastFrameMs.longValue = nowMs
+        // 900ms 往返一次，对应原 infiniteRepeatable(Reverse)。
+        val next = (phase.floatValue + dt / 1.8f) % 1f
+        phase.floatValue = next
+        pulse.floatValue = if (next < .5f) next * 2f else (1f - next) * 2f
+    }
+    LaunchedEffect(covered) { if (covered) lastFrameMs.longValue = 0L }
     val block = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val corner = RoundedCornerShape(8.dp)
     Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = horizontalPadding)
-            .graphicsLayer { alpha = 0.55f + 0.35f * pulse.value },
+            .graphicsLayer { alpha = 0.55f + 0.35f * pulse.floatValue },
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Box(Modifier.width(118.dp).height(20.dp).clip(corner).background(block))

@@ -10,6 +10,18 @@ import org.json.JSONObject
 import java.io.IOException
 
 /** Official QQ Music endpoints used when no self-hosted QQMusicApi service is configured. */
+/** 从 QQ 音乐网页的列表项中提取「每日推荐 / 今日私享」歌单 id，不假设它一定在第一个 mod_for_u 区块。 */
+internal fun parseQqDailyPlaylistId(html: String): Long? {
+    if (html.isBlank()) return null
+    val dailyLabel = Regex("""今日私享|每日推荐|每日30首|Daily\s*30""", RegexOption.IGNORE_CASE)
+    return Regex("""<li\b[^>]*>(.*?)</li>""", RegexOption.DOT_MATCHES_ALL)
+        .findAll(html)
+        .firstNotNullOfOrNull { item ->
+            if (!dailyLabel.containsMatchIn(item.value)) return@firstNotNullOfOrNull null
+            Regex("""data-rid\s*=\s*["'](\d+)["']""").find(item.value)?.groupValues?.get(1)?.toLongOrNull()
+        }
+}
+
 internal class OfficialQqClient(
     private val cookie: () -> String,
     private val uin: () -> String,
@@ -107,6 +119,33 @@ internal class OfficialQqClient(
         }.getOrNull()
         if (fallback != null) runCatching { rememberTrackInfo(songmid, fallback) }
         return fallback
+    }
+
+    /**
+     * V3.9.68: remove tracks from a user-owned QQ Music playlist through the same
+     * musicasset write module used by the current QQ Music web player.
+     * [dirId] is the playlist directory id returned by the playlist APIs (liked songs = 201),
+     * and [songIds] are numeric QQ song ids.
+     */
+    internal fun removeSongsFromPlaylist(dirId: Long, songIds: List<Long>): Boolean {
+        val ids = songIds.filter { it > 0L }.distinct()
+        if (dirId <= 0L || ids.isEmpty()) return false
+        val session = QqSession(cookie())
+        if (!session.hasCredentials && effectiveUin(session) == "0") throw CloudApiException(301, "LOGIN_REQUIRED")
+        val songInfo = JSONArray().apply {
+            ids.forEach { id ->
+                put(JSONObject().put("songType", 0).put("songId", id))
+            }
+        }
+        val block = JSONObject()
+            .put("module", "music.musicasset.PlaylistDetailWrite")
+            .put("method", "DelSonglist")
+            .put("param", JSONObject().put("dirId", dirId).put("v_songInfo", songInfo))
+        val response = musicu(mapOf("req_0" to block))
+        val result = response.optJSONObject("req_0") ?: throw IOException("INVALID_RESPONSE")
+        val code = result.optInt("code", -1)
+        if (code != 0) throw CloudApiException(code, "QQ playlist remove $code")
+        return true
     }
 
     private fun cookies(): Map<String, String> = QqSession(cookie()).cookies
@@ -387,6 +426,7 @@ internal class OfficialQqClient(
                     specialType = 5,
                     creatorId = ownerId,
                     provider = PROVIDER_QQ,
+                    remoteId = "201",
                 )
             }
         }
@@ -399,14 +439,16 @@ internal class OfficialQqClient(
                 for (i in 0 until list.length()) {
                     val o = list.getJSONObject(i)
                     val id = o.optLong("tid", o.optLong("dissid"))
+                    val dirId = o.optLong("dirid", 0L)
                     if (id > 0L) result += CloudPlaylist(
                         id = id,
                         name = o.optString("diss_name", o.optString("dissname")),
                         count = o.optInt("song_cnt", o.optInt("songnum")),
                         artwork = o.optString("diss_cover", o.optString("imgurl")).https(),
-                        specialType = if (o.optInt("dirid") == 201) 5 else 0,
+                        specialType = if (dirId == 201L) 5 else 0,
                         creatorId = ownerId,
                         provider = PROVIDER_QQ,
+                        remoteId = dirId.takeIf { it > 0L }?.toString().orEmpty(),
                     )
                 }
             }
@@ -444,14 +486,7 @@ internal class OfficialQqClient(
             if (!response.isSuccessful) throw CloudApiException(response.code, "HTTP ${response.code}")
             response.body?.string().orEmpty()
         }
-        val forYou = html.substringAfter("mod_for_u", "").substringBefore("</ul>")
-        return Regex("""<li\b[^>]*>(.*?)</li>""", RegexOption.DOT_MATCHES_ALL)
-            .findAll(forYou).firstNotNullOfOrNull { item ->
-                if (!Regex("""今日私享|每日推荐|每日30首|Daily\s*30""", RegexOption.IGNORE_CASE).containsMatchIn(item.value)) {
-                    return@firstNotNullOfOrNull null
-                }
-                Regex("""data-rid\s*=\s*["'](\d+)["']""").find(item.value)?.groupValues?.get(1)?.toLongOrNull()
-            }
+        return parseQqDailyPlaylistId(html)
     }
 
     fun recommendedPlaylists(): List<CloudPlaylist> {

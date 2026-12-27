@@ -229,6 +229,17 @@ class QqMusicApi(
     private suspend fun request(path: String, values: Map<String, String> = emptyMap()) =
         withContext(Dispatchers.IO) { requestBlocking(path, values) }
 
+    suspend fun removeSongsFromPlaylist(dirId: Long, songIds: List<Long>): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!usingCustomEndpoint) {
+                official.removeSongsFromPlaylist(dirId, songIds)
+            } else {
+                // Self-hosted QQMusicApi deployments in the wild expose different removal paths;
+                // fail clearly instead of pretending the cloud playlist changed.
+                throw CloudApiException(-1, "CUSTOM_QQ_REMOVE_UNSUPPORTED")
+            }
+        }
+
     fun userUin(): String {
         val explicit = QqSession.normalizeUin(uin())
         if (explicit.isNotEmpty()) return explicit

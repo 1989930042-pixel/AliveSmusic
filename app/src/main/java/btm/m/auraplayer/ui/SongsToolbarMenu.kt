@@ -136,11 +136,11 @@ internal fun SongsToolbarMenu(
                     visible = sortExpanded,
                     modifier = Modifier.fillMaxWidth(),
                     enter = expandVertically(tween(300, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) +
-                        fadeIn(tween(240)) + scaleIn(tween(300), initialScale = .9f, transformOrigin = TransformOrigin(.5f, 0f)),
+                        fadeIn(AuraMotion.scaledTween(240)) + scaleIn(AuraMotion.scaledTween(300), initialScale = .9f, transformOrigin = TransformOrigin(.5f, 0f)),
                     exit = shrinkVertically(tween(260, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top) +
-                        fadeOut(tween(200)) + scaleOut(tween(260), targetScale = .9f, transformOrigin = TransformOrigin(.5f, 0f)),
+                        fadeOut(AuraMotion.scaledTween(200)) + scaleOut(AuraMotion.scaledTween(260), targetScale = .9f, transformOrigin = TransformOrigin(.5f, 0f)),
                 ) {
-                    val blur by transition.animateFloat(transitionSpec = { tween(240) }, label = "sortOptionsBlur") { state ->
+                    val blur by transition.animateFloat(transitionSpec = { AuraMotion.scaledTween(240) }, label = "sortOptionsBlur") { state ->
                         if (state == EnterExitState.Visible) 0f else 10f
                     }
                     Column(Modifier.fillMaxWidth().graphicsLayer {

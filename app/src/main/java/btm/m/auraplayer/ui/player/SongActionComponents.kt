@@ -119,6 +119,14 @@ internal fun SheetActionRow(
     onClick: () -> Unit,
 ) {
     val errorColor = MiuixTheme.colorScheme.error
+    // 播放页面板里的操作行统一补一次确认触感（Miuix 的 BasicComponent 分支自定义 onClick 同样走这里）。
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val hapticClick: () -> Unit = {
+        if (enabled) {
+            haptics.performAuraConfirm()
+            onClick()
+        }
+    }
     if (expressive != null) {
         val disabledAlpha = if (enabled) 1f else .38f
         val iconContainerColor = if (destructive) errorColor.copy(alpha = 0.14f * disabledAlpha) else expressive.secondaryContainer.copy(alpha = disabledAlpha)
@@ -129,7 +137,7 @@ internal fun SheetActionRow(
                 .fillMaxWidth()
                 .clip(sheetGroupShape(position))
                 .background(expressive.surfaceContainer)
-                .clickable(enabled = enabled, onClick = onClick)
+                .clickable(enabled = enabled, onClick = hapticClick)
                 .padding(horizontal = 16.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -189,7 +197,7 @@ internal fun SheetActionRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = enabled, onClick = onClick)
+                .clickable(enabled = enabled, onClick = hapticClick)
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -253,7 +261,7 @@ internal fun SheetActionRow(
             if (isDropdown) DropdownArrowEndAction(foreground.copy(alpha = .7f))
         },
         insideMargin = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        onClick = onClick,
+        onClick = hapticClick,
         enabled = enabled,
     )
 }

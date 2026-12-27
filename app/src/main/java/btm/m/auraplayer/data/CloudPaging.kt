@@ -7,6 +7,56 @@ data class CloudPage<T>(val items: List<T>, val nextOffset: Int, val hasMore: Bo
 
 internal const val NETEASE_CLOUD_DRIVE_SOURCE = "netease_cloud_drive"
 
+/** 云歌单分页方向与页大小：默认倒序时从歌单末尾按页向前取，再按展示顺序追加到末尾。 */
+internal object CloudPlaylistPaging {
+    fun pageSize(provider: String): Int = if (provider == PROVIDER_KUGOU) 50 else 100
+
+    /** 倒序分页首屏起点取最后一个整页边界；QQ 自定义单页接口固定从 0 取整表。 */
+    fun initialOffset(total: Int, provider: String, reversed: Boolean, singlePage: Boolean = false): Int {
+        if (!reversed || singlePage || total <= 0) return 0
+        val size = pageSize(provider)
+        return ((total - 1) / size) * size
+    }
+
+    fun nextReverseOffset(currentOffset: Int, provider: String): Int =
+        if (currentOffset <= 0) 0 else (currentOffset - pageSize(provider)).coerceAtLeast(0)
+
+    /**
+     * 倒序分页是否还有更早的页：只要本页起始 offset 仍大于 0，即使下一页 offset 是 0，
+     * 也还必须再取一次 offset=0 的首屏页。不能用 nextOffset > 0 判断，否则 101~200 首歌单会漏掉前 100 首。
+     */
+    fun reverseHasMore(fetchedOffset: Int): Boolean = fetchedOffset > 0
+
+    /** 收藏/取消收藏会改变服务端所有后续条目的下标，剩余分页 offset 需同步平移。 */
+    fun shiftedOffset(offset: Int, hasMore: Boolean, delta: Int): Int =
+        if (!hasMore) offset else (offset + delta).coerceAtLeast(0)
+
+    fun <T> pageItemsForDisplay(items: List<T>, reversedPaging: Boolean): List<T> =
+        if (reversedPaging) items.asReversed() else items
+
+    /**
+     * 把新页按展示顺序追加到已有列表末尾：单趟去重、单次分配合并表，避免每页多次构建 HashSet/中间 List
+     * 以及 Main 线程整表拷贝。返回 (本页新增项, 合并后的列表)。
+     */
+    fun <T> appendPage(
+        existing: List<T>,
+        incoming: List<T>,
+        keyOf: (T) -> String,
+    ): Pair<List<T>, List<T>> {
+        val seen = HashSet<String>(existing.size + incoming.size)
+        for (item in existing) seen.add(keyOf(item))
+        val added = ArrayList<T>(incoming.size)
+        for (item in incoming) {
+            if (seen.add(keyOf(item))) added.add(item)
+        }
+        if (added.isEmpty()) return emptyList<T>() to existing
+        val merged = ArrayList<T>(existing.size + added.size)
+        merged.addAll(existing)
+        merged.addAll(added)
+        return added to merged
+    }
+}
+
 /** Shared by the visible collection and its playback queue, including after the page is closed. */
 class CloudPlaylistContent(playlist: CloudPlaylist, val source: String = "playlist", val remoteId: String = "") {
     /** 歌单元信息；收藏/取消收藏后同步 count，避免再进页面时因计数不一致被当成过期缓存扔掉。 */
@@ -26,9 +76,22 @@ class CloudPlaylistContent(playlist: CloudPlaylist, val source: String = "playli
     internal var albumsJob: Job? = null
     internal var albumTracksJob: Job? = null
     internal var offset = 0
+    /** 首屏分页方向是否已经按当前歌单排序设置初始化。 */
+    internal var pagingPrepared = false
+    /** true 时 songs 按「官方顺序倒序」存储，分页从歌单尾部往前取页并继续追加到列表末尾。 */
+    var reversedPaging by mutableStateOf(false); internal set
     internal var loadedAt = 0L
     internal var job: Job? = null
+    /** 转场期间预取的首屏页与预取任务；不参与 Compose 状态，落地后由首屏加载直接消费。 */
+    internal var prefetchJob: Job? = null
+    internal var prefetchedPage: CloudPage<Song>? = null
 }
+
+/** 供封面解析使用的歌曲快照；[reversedPaging] 标明 songs 是否已按倒序分页方向存储。 */
+data class PlaylistCoverTracks(
+    val songs: List<Song>,
+    val reversedPaging: Boolean = false,
+)
 
 data class CatalogAlbum(
     val id: Long,

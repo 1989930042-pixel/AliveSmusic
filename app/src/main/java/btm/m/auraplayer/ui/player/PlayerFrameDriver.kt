@@ -106,7 +106,10 @@ internal object PlayerFrameDriver {
         displayCapFps = cap
         if (subscribers.isEmpty()) return
         val now = SystemClock.uptimeMillis()
-        for (subscriber in subscribers) {
+        val snapshot = subscribers
+        var i = 0
+        while (i < snapshot.size) {
+            val subscriber = snapshot[i++]
             if (!subscriber.active || subscriber.nextDueMs == 0L) continue
             // 提高上限时把下一次到期拉近，降低上限时下一拍后自然按新间隔走。
             val maxDue = now + intervalMs(effectiveFps(subscriber.fps))
@@ -128,15 +131,19 @@ internal object PlayerFrameDriver {
 
     private fun scheduleNext() {
         if (frameScheduled) return
-        if (subscribers.none { it.active }) return
+        val snapshot = subscribers
+        var hasActive = false
         val now = SystemClock.uptimeMillis()
         var earliest = Long.MAX_VALUE
-        for (subscriber in subscribers) {
+        var i = 0
+        while (i < snapshot.size) {
+            val subscriber = snapshot[i++]
             if (!subscriber.active) continue
+            hasActive = true
             val due = if (subscriber.nextDueMs == 0L) now else subscriber.nextDueMs
             if (due < earliest) earliest = due
         }
-        if (earliest == Long.MAX_VALUE) return
+        if (!hasActive || earliest == Long.MAX_VALUE) return
         // 提前 1ms 投递，确保落在最近的 vsync 上而不是错过一拍。
         val delayMs = (earliest - now - 1L).coerceAtLeast(0L)
         frameScheduled = true
@@ -152,7 +159,11 @@ internal object PlayerFrameDriver {
         frameScheduled = false
         if (subscribers.isEmpty()) return
         val now = SystemClock.uptimeMillis()
-        for (subscriber in subscribers) {
+        // CopyOnWriteArrayList 的下标 get 不分配迭代器；快照引用保证回调期间即使增删订阅也安全。
+        val snapshot = subscribers
+        var i = 0
+        while (i < snapshot.size) {
+            val subscriber = snapshot[i++]
             if (!subscriber.active) continue
             val interval = intervalMs(effectiveFps(subscriber.fps))
             val due = if (subscriber.nextDueMs == 0L) now else subscriber.nextDueMs

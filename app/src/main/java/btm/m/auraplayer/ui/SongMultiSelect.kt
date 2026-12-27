@@ -84,6 +84,8 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.File
+import top.yukonga.miuix.kmp.icon.symbol.Import
 import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.AddCircle
 import top.yukonga.miuix.kmp.icon.symbol.AddFolder
@@ -120,12 +122,10 @@ internal fun SongMultiSelectFloatingToolbar(
     onUpload: (() -> Unit)? = null,
     uploadEnabled: Boolean = false,
 ) {
+    val presence = rememberDockPresence(visible)
     Box(Modifier.padding(bottom = bottomPadding)) {
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = .86f),
-            exit = fadeOut(tween(140)) + scaleOut(tween(160), targetScale = .9f),
-        ) {
+        if (!presence.hidden) {
+            Box(Modifier.dockPresenceLayer(presence, slideDp = 26.dp)) {
             GlassLyricFloatingToolbar {
                 Row(
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -221,6 +221,7 @@ internal fun SongMultiSelectFloatingToolbar(
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -560,7 +561,7 @@ internal fun BatchPlaylistPickerSheet(
                                     enabled = !busy,
                                     startAction = {
                                         Artwork(
-                                            playlist.artwork,
+                                            rememberPlaylistCover(model, playlist),
                                             Modifier.padding(end = 12.dp).size(44.dp),
                                             cornerRadius = ListArtworkCornerRadius,
                                         )
@@ -610,7 +611,7 @@ internal fun BatchPlaylistPickerSheet(
                                     enabled = !busy,
                                     startAction = {
                                         Artwork(
-                                            playlist.artwork,
+                                            rememberPlaylistCover(model, playlist),
                                             Modifier.padding(end = 12.dp).size(44.dp),
                                             cornerRadius = ListArtworkCornerRadius,
                                         )
@@ -748,6 +749,7 @@ internal fun PlaylistToolbarMenu(
     cloud: CloudPlaylistContent?,
     isDailyCollection: Boolean,
     tracks: List<Song>,
+    collectionName: String = "",
     sortOrder: SongSort,
     reverseOrder: Boolean = false,
     onAddSongs: () -> Unit,
@@ -758,6 +760,8 @@ internal fun PlaylistToolbarMenu(
     val iconColor = MiuixTheme.colorScheme.onSurface
     var menuOpen by remember { mutableStateOf(false) }
     var sortExpanded by remember { mutableStateOf(false) }
+    var transferOpen by remember { mutableStateOf(false) }
+    var transferInitialTab by remember { mutableIntStateOf(0) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val colors = glassDropdownColors()
     fun dismiss() {
@@ -797,6 +801,14 @@ internal fun PlaylistToolbarMenu(
             if (reverseOrder) tr("sort_reverse_on", "倒序排列") else tr("sort_reverse_off", "正序排列"),
             icon = { modifier -> Image(MiuixIcons.Symbol.Sort1.toImageVector(), null, modifier.size(22.dp), colorFilter = ColorFilter.tint(iconColor)) },
         ),
+        DropdownItem(
+            tr("playlist_import_action", "导入歌单"),
+            icon = { modifier -> Image(MiuixIcons.Symbol.Import.toImageVector(), null, modifier.size(22.dp), colorFilter = ColorFilter.tint(iconColor)) },
+        ),
+        DropdownItem(
+            tr("playlist_export_action", "导出当前歌单"),
+            icon = { modifier -> Image(MiuixIcons.Symbol.File.toImageVector(), null, modifier.size(22.dp), colorFilter = ColorFilter.tint(iconColor)) },
+        ),
     )
     Box {
         GlassToolbarIconButton(AuraMoreHorizontalIcon, tr("more", "更多")) {
@@ -816,7 +828,7 @@ internal fun PlaylistToolbarMenu(
             },
             dropdownColors = colors,
             backdrop = LocalToolbarBackdrop.current,
-            maxHeight = 440.dp,
+            maxHeight = 520.dp,
             horizontalOffset = 0.dp,
             trailingScreenInset = 12.dp,
             growFromAnchor = true,
@@ -851,7 +863,9 @@ internal fun PlaylistToolbarMenu(
                                     }
                                     2 -> select(onEnterMultiSelect)
                                     3 -> sortExpanded = !sortExpanded
-                                    else -> select(onToggleReverse)
+                                    4 -> select(onToggleReverse)
+                                    5 -> select { transferInitialTab = 0; transferOpen = true }
+                                    else -> select { transferInitialTab = 1; transferOpen = true }
                                 }
                             },
                         )
@@ -861,11 +875,11 @@ internal fun PlaylistToolbarMenu(
                     visible = sortExpanded,
                     modifier = Modifier.fillMaxWidth(),
                     enter = expandVertically(tween(300, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) +
-                        fadeIn(tween(240)) + scaleIn(tween(300), initialScale = .9f, transformOrigin = TransformOrigin(.5f, 0f)),
+                        fadeIn(AuraMotion.scaledTween(240)) + scaleIn(AuraMotion.scaledTween(300), initialScale = .9f, transformOrigin = TransformOrigin(.5f, 0f)),
                     exit = shrinkVertically(tween(260, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top) +
-                        fadeOut(tween(200)) + scaleOut(tween(260), targetScale = .9f, transformOrigin = TransformOrigin(.5f, 0f)),
+                        fadeOut(AuraMotion.scaledTween(200)) + scaleOut(AuraMotion.scaledTween(260), targetScale = .9f, transformOrigin = TransformOrigin(.5f, 0f)),
                 ) {
-                    val blur by transition.animateFloat(transitionSpec = { tween(240) }, label = "playlistSortOptionsBlur") { state ->
+                    val blur by transition.animateFloat(transitionSpec = { AuraMotion.scaledTween(240) }, label = "playlistSortOptionsBlur") { state ->
                         if (state == EnterExitState.Visible) 0f else 10f
                     }
                     Column(
@@ -896,4 +910,14 @@ internal fun PlaylistToolbarMenu(
             }
         }
     }
+    PlaylistImportExportDialog(
+        model = model,
+        show = transferOpen,
+        initialTab = transferInitialTab,
+        suggestedName = cloud?.playlist?.name.orEmpty().ifBlank { collectionName }.ifBlank {
+            if (isLocalUserPlaylist) tr("local_playlist", "本地歌单") else tr("playlist", "歌单")
+        },
+        tracks = tracks,
+        onDismiss = { transferOpen = false },
+    )
 }

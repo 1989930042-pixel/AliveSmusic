@@ -19,6 +19,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -56,6 +57,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.effects.blur as backdropBlur
 import com.kyant.backdrop.effects.vibrancy
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -96,6 +98,11 @@ internal fun HomeOrderPage(
     var draggingOffsetY by remember { mutableFloatStateOf(0f) }
     var settlingId by remember { mutableStateOf<String?>(null) }
     val settlingOffset = remember { Animatable(0f) }
+    var containerWindowPos by remember { mutableStateOf(Offset.Zero) }
+    var containerHeightPx by remember { mutableIntStateOf(0) }
+    var activeSlotWindowPos by remember { mutableStateOf(Offset.Zero) }
+    var activeSlotWidthPx by remember { mutableIntStateOf(0) }
+    var activeSlotHeightPx by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(persistedLayout) {
         if (draggingId == null) {
@@ -190,8 +197,34 @@ internal fun HomeOrderPage(
             settlingId = id
             scope.launch {
                 settlingOffset.snapTo(settledFrom)
-                settlingOffset.animateTo(0f, AuraMotion.settle())
+                // 落位用略带回弹的弹簧：卡片归位到槽位时轻轻过冲再收回，形成"吸附回弹"手感。
+                settlingOffset.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 360f))
                 if (settlingId == id) settlingId = null
+            }
+        }
+    }
+
+    // 拖拽到列表上下边缘时自动滚动：越靠近边缘越快，浮卡跟着手指停在原处，
+    // 列表从卡片下面滑过去，从而可以一路拖到屏幕外的分区。
+    LaunchedEffect(draggingId) {
+        val activeDragId = draggingId ?: return@LaunchedEffect
+        val edgeZonePx = with(density) { 92.dp.toPx() }
+        val maxSpeedPxPerSec = with(density) { 980.dp.toPx() }
+        var lastFrameNanos = 0L
+        while (isActive) {
+            val frameNanos = withFrameNanos { it }
+            val dt = if (lastFrameNanos == 0L) 0f else ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            lastFrameNanos = frameNanos
+            if (dt <= 0f || activeSlotHeightPx <= 0 || containerHeightPx <= 0) continue
+            val containerH = containerHeightPx.toFloat()
+            val cardCenterY = activeSlotWindowPos.y + draggingOffsetY + activeSlotHeightPx / 2f - containerWindowPos.y
+            val signedSpeed = homeEdgeAutoScrollSpeed(cardCenterY, containerH, edgeZonePx, maxSpeedPxPerSec)
+            if (signedSpeed == 0f) continue
+            val consumed = listState.scrollBy(signedSpeed * dt)
+            if (consumed != 0f) {
+                // scrollBy 把槽位向上/下带走了 consumed，浮卡偏移补回同等距离，视觉上仍停在指尖下。
+                draggingOffsetY += consumed
+                updateDrag(activeDragId, 0f)
             }
         }
     }
@@ -211,14 +244,13 @@ internal fun HomeOrderPage(
         drawRect(surfaceBg)
         drawContent()
     }
-    var containerWindowPos by remember { mutableStateOf(Offset.Zero) }
-    var activeSlotWindowPos by remember { mutableStateOf(Offset.Zero) }
-    var activeSlotWidthPx by remember { mutableIntStateOf(0) }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onGloballyPositioned { containerWindowPos = it.positionInWindow() },
+            .onGloballyPositioned {
+                containerWindowPos = it.positionInWindow()
+                containerHeightPx = it.size.height
+            },
     ) {
         WheelLazyColumn(
             modifier = pageContentModifier().layerBackdrop(listBackdrop),
@@ -234,8 +266,8 @@ internal fun HomeOrderPage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItem(
-                                    fadeInSpec = tween(220),
-                                    fadeOutSpec = tween(200),
+                                    fadeInSpec = AuraMotion.scaledTween(220),
+                                    fadeOutSpec = AuraMotion.scaledTween(200),
                                     placementSpec = spring(
                                         dampingRatio = Spring.DampingRatioNoBouncy,
                                         stiffness = Spring.StiffnessMediumLow,
@@ -264,8 +296,8 @@ internal fun HomeOrderPage(
                             Modifier
                         } else {
                             Modifier.animateItem(
-                                fadeInSpec = tween(220),
-                                fadeOutSpec = tween(200),
+                                fadeInSpec = AuraMotion.scaledTween(220),
+                                fadeOutSpec = AuraMotion.scaledTween(200),
                                 placementSpec = spring(
                                     dampingRatio = Spring.DampingRatioNoBouncy,
                                     stiffness = Spring.StiffnessMediumLow,
@@ -289,6 +321,7 @@ internal fun HomeOrderPage(
                                     if (isFloating) {
                                         activeSlotWindowPos = it.positionInWindow()
                                         activeSlotWidthPx = it.size.width
+                                        activeSlotHeightPx = it.size.height
                                     }
                                 }
                                 .pointerInput(entry.id) {
@@ -390,12 +423,13 @@ internal fun HomeOrderPage(
             val isDragging = draggingId == activeEntry.id
             val activeOffsetY = if (isDragging) draggingOffsetY else settlingOffset.value
             val dragScale by animateFloatAsState(
-                targetValue = if (isDragging) 1.025f else 1f,
-                animationSpec = AuraMotion.sheet(),
+                targetValue = if (isDragging) 1.045f else 1f,
+                // 松手落位时缩放用更弹的弹簧，配合位移动画一起回弹。
+                animationSpec = if (isDragging) AuraMotion.sheet() else spring(dampingRatio = 0.68f, stiffness = 320f),
                 label = "order_floating_scale",
             )
             val dragElevation by animateDpAsState(
-                targetValue = if (isDragging) 12.dp else 0.dp,
+                targetValue = if (isDragging) 18.dp else 0.dp,
                 animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
                 label = "order_floating_elevation",
             )
@@ -505,8 +539,8 @@ private fun HomeOrderCardRow(
         ) { visible -> if (visible) 0f else 8f }
         hideTransition.AnimatedVisibility(
             visible = { it },
-            enter = fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.82f),
-            exit = fadeOut(tween(200)) + scaleOut(tween(200), targetScale = 0.82f),
+            enter = fadeIn(AuraMotion.scaledTween(220)) + scaleIn(AuraMotion.scaledTween(220), initialScale = 0.82f),
+            exit = fadeOut(AuraMotion.scaledTween(200)) + scaleOut(AuraMotion.scaledTween(200), targetScale = 0.82f),
         ) {
             Box(Modifier.blur(hideBlur.dp)) {
                 IconButton(
@@ -523,6 +557,27 @@ private fun HomeOrderCardRow(
             }
         }
     }
+}
+
+/**
+ * 拖拽靠近列表上下边缘时的自动滚动速度（px/s，带方向：负值向上滚）。
+ * 边缘 [edgeZonePx] 内越靠近边缘越快；中间区域返回 0 不滚动。
+ */
+internal fun homeEdgeAutoScrollSpeed(
+    cardCenterY: Float,
+    containerHeight: Float,
+    edgeZonePx: Float,
+    maxSpeedPxPerSec: Float,
+): Float {
+    if (containerHeight <= 0f || edgeZonePx <= 0f || maxSpeedPxPerSec <= 0f) return 0f
+    val strength = when {
+        cardCenterY < edgeZonePx -> ((edgeZonePx - cardCenterY) / edgeZonePx).coerceIn(0f, 1f)
+        cardCenterY > containerHeight - edgeZonePx -> ((cardCenterY - (containerHeight - edgeZonePx)) / edgeZonePx).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    if (strength <= 0.02f) return 0f
+    val direction = if (cardCenterY < containerHeight / 2f) -1f else 1f
+    return direction * maxSpeedPxPerSec * (0.16f + 0.84f * strength * strength)
 }
 
 private fun swapOrderItems(
@@ -545,6 +600,7 @@ private fun swapOrderItems(
 private fun homeSectionTitle(target: HomeSectionTarget, sectionId: String): String = when (target) {
     HomeSectionTarget.NETEASE -> when (sectionId) {
         "daily_radar" -> tr("today_for_you", "今日精选")
+        "liked" -> tr("liked_songs", "我喜欢的音乐")
         "personal_fm" -> tr("personal_fm", "私人FM")
         "shuffle_pick" -> tr("shuffle_pick", "随手播放")
         "singles" -> tr("recommended_singles", "为你推荐的单曲")
@@ -558,6 +614,7 @@ private fun homeSectionTitle(target: HomeSectionTarget, sectionId: String): Stri
     }
     HomeSectionTarget.QQ -> when (sectionId) {
         "daily_radar" -> tr("today_for_you", "今日精选")
+        "liked" -> tr("liked_songs", "我喜欢的音乐")
         "shuffle_pick" -> tr("shuffle_pick", "随手播放")
         "singles" -> tr("recommended_singles", "为你推荐的单曲")
         "playlists" -> tr("recommended_playlists", "推荐歌单")
@@ -567,6 +624,7 @@ private fun homeSectionTitle(target: HomeSectionTarget, sectionId: String): Stri
     }
     HomeSectionTarget.KUGOU -> when (sectionId) {
         "daily_radar" -> tr("daily_recommend", "每日推荐")
+        "liked" -> tr("liked_songs", "我喜欢的音乐")
         "today_pick" -> tr("today_for_you", "今日精选")
         "personal_fm" -> tr("personal_fm", "私人FM")
         "shuffle_pick" -> tr("shuffle_pick", "随手播放")

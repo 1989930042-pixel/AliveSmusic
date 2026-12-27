@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.lyrics
 
+import btm.m.auraplayer.BuildConfig
 import org.json.JSONObject
 
 /**
@@ -19,7 +20,8 @@ import org.json.JSONObject
 internal object ColorOsLyricPayload {
     /** payload 上限 256KiB（协议建议），超限放弃注入，避免撑爆 Binder/Parcel */
     private const val MAX_JSON_BYTES = 256 * 1024
-    private const val PROVIDER = "btm.m.auraplayer"
+    /** 跟随各 flavor 的实际包名，避免伪装支线发布 lyricInfo 时 provider 与安装包不一致。 */
+    private val PROVIDER = BuildConfig.APPLICATION_ID
 
     /**
      * 构造 lyricInfo JSON。

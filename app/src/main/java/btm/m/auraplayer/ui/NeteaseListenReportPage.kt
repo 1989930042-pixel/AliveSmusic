@@ -184,7 +184,7 @@ internal fun NeteaseListenReportPage(
         return
     }
 
-    PullToRefresh(
+    AuraPullToRefresh(
         isRefreshing = isRefreshing,
         onRefresh = { isRefreshing = true },
         modifier = Modifier.fillMaxSize(),
@@ -201,7 +201,7 @@ internal fun NeteaseListenReportPage(
     ) {
         AnimatedContent(
             targetState = period,
-            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+            transitionSpec = { fadeIn(AuraMotion.scaledTween(220)) togetherWith fadeOut(tween(160)) },
             label = "neteaseListenReportPeriod",
         ) { activePeriod ->
             val pageCount = historyPageCount(activePeriod)

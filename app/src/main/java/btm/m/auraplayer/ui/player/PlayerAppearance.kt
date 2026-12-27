@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.AuraMotion
+
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
 import android.os.Build
@@ -11,15 +13,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -170,7 +173,7 @@ internal fun PlayerThemeBackground(
                 loadedArtwork = artwork
                 if (backgroundVisible && previousBackground != null) {
                     artworkBlend.snapTo(0f)
-                    artworkBlend.animateTo(1f, tween(400))
+                    artworkBlend.animateTo(1f, AuraMotion.scaledTween(AuraMotion.TrackChangeMs))
                 }
                 previousBackground = null
             }
@@ -200,7 +203,7 @@ internal fun PlayerThemeBackground(
             loadedArtwork = artwork
             if (backgroundVisible && previousBackground != null) {
                 artworkBlend.snapTo(0f)
-                artworkBlend.animateTo(1f, tween(400))
+                artworkBlend.animateTo(1f, AuraMotion.scaledTween(AuraMotion.TrackChangeMs))
             }
             previousBackground = null
         }
@@ -222,27 +225,16 @@ internal fun PlayerThemeBackground(
     val continuousMotion = animate && playing && !rememberPlayerReducedMotion() && !lowPower
     val ambientMotionEnabled = visible && continuousMotion &&
         (usesFlowingArt || usesMaterialWash || config.weather != PlayerWeather.NONE)
-    var phase by remember { mutableFloatStateOf(0f) }
-    var phaseFrameAt by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(visible, ambientMotionEnabled) {
-        if (!visible) {
-            phase = 0f
-            phaseFrameAt = 0L
-        }
-    }
+    var phase by remember { mutableFloatStateOf(AmbientMotionClock.driftPhaseAt(android.os.SystemClock.uptimeMillis())) }
+    // 与极光/迷雾共用进程级时钟：退到后台或离开播放页再回来不会从 0 重置。
     PlayerFrameEffect(enabled = ambientMotionEnabled, fps = ambientFps) { nowMs ->
-        val last = phaseFrameAt
-        phaseFrameAt = nowMs
-        if (last != 0L) {
-            val dt = ((nowMs - last) / 1000f).coerceAtMost(.05f)
-            phase = (phase + dt) % 120f
-        }
+        phase = AmbientMotionClock.driftPhaseAt(nowMs)
     }
     val effectiveSeed = seed ?: rememberPlayerArtworkColorSeed(artwork, useOklab)
     val oklabAmbient = remember(useOklab, effectiveSeed, isDark, oklabPaletteIndex) {
         if (useOklab) btm.m.auraplayer.ui.OklabThemeEngine.generatePlayerAmbient(effectiveSeed, isDark, oklabPaletteIndex) else null
     }
-    val backgroundSpec: FiniteAnimationSpec<Float> = if (visible) tween(220) else snap()
+    val backgroundSpec: FiniteAnimationSpec<Float> = if (visible) AuraMotion.scaledTween(AuraMotion.QuickFadeMs) else snap()
     val blur by animateFloatAsState(config.blurRadius, backgroundSpec, label = "playerBackgroundBlur")
     val materialMix by animateFloatAsState((config.materialColorMix / 100f).coerceIn(0f, 1f), backgroundSpec, label = "playerMaterialMix")
     val baseSpatialWeight = if (config.spatialLyrics) (compactProgress * (1f - queueBlend)).coerceIn(0f, 1f) else 0f
@@ -266,7 +258,7 @@ internal fun PlayerThemeBackground(
                     }
                 },
         ) {
-        Crossfade(config.theme to config.materialBackground, animationSpec = if (visible) tween(380) else snap(), label = "playerTheme") { (theme, materialBg) ->
+        Crossfade(config.theme to config.materialBackground, animationSpec = if (visible) AuraMotion.scaledTween(AuraMotion.TrackChangeMs) else snap(), label = "playerTheme") { (theme, materialBg) ->
             val materialMode = theme == PlayerTheme.MATERIAL
             val oneUiMode = theme == PlayerTheme.ONE && oneUi != null
             val baseColor = resolvePlayerBaseColor(theme, materialBg, palette, isDark, expressive, oneUi, oklabAmbient?.surface)
@@ -544,6 +536,7 @@ internal fun AnimatedPlayerArtwork(
     placeholderBackgroundColor: Color = Color.Transparent,
     slideDistancePx: Float? = null,
     onAspectRatioResolved: ((Float) -> Unit)? = null,
+    decodeSize: Int = 1600,
 ) {
     var current by remember { mutableStateOf(artwork) }
     var currentKey by remember { mutableStateOf(transitionKey) }
@@ -557,14 +550,19 @@ internal fun AnimatedPlayerArtwork(
     LaunchedEffect(artwork, transitionKey, enabled, animation) {
         if (artwork == current && transitionKey == currentKey && previous == null && progress.value >= 0.999f) return@LaunchedEffect
         if (artwork != current || transitionKey != currentKey) { previous = current; current = artwork; currentKey = transitionKey }
-        if (enabled) { progress.snapTo(0f); progress.animateTo(1f, tween(if (animation == CoverAnimation.DEFAULT) 300 else 480, easing = FastOutSlowInEasing)) }
+        if (enabled && !AuraMotion.reduced) {
+            // 切歌时封面、主题背景、歌词、标题与进度条统一走 AuraMotion.TrackChangeMs，时序一致。
+            progress.snapTo(0f)
+            progress.animateTo(1f, AuraMotion.scaledTween(AuraMotion.TrackChangeMs, easing = FastOutSlowInEasing))
+        }
         else progress.snapTo(1f)
         previous = null
     }
-    val t = progress.value
     fun Modifier.frame(incoming: Boolean): Modifier {
-        val blurDp = if (animation == CoverAnimation.BLUR) 18f * if (incoming) 1f - t else t else 0f
+        val isFlip = animation == CoverAnimation.VERTICAL_FLIP || animation == CoverAnimation.HORIZONTAL_FLIP
         return graphicsLayer {
+            // 进度只在绘制阶段读取，切歌过渡期间不触发任何重组。
+            val t = progress.value
             val at = if (incoming) 1f - t else t
             val slideWidth = maxOf(size.width, slideDistancePx ?: size.width)
             cameraDistance = 14f * density
@@ -599,36 +597,50 @@ internal fun AnimatedPlayerArtwork(
                     }
                 }
                 CoverAnimation.VERTICAL_FLIP, CoverAnimation.HORIZONTAL_FLIP -> {
+                    // 统一 300ms 3D 翻转：中途轻微缩回 + 边缘轻微失焦，过中点后翻到背面。
                     val angle = if (incoming) 180f * (1f - t) else -180f * t
                     if (animation == CoverAnimation.VERTICAL_FLIP) rotationX = angle else rotationY = angle
+                    val depth = sin(PI.toFloat() * t)
+                    val cardScale = 1f - .035f * depth
+                    scaleX = cardScale
+                    scaleY = cardScale
                     alpha = if (abs(angle) < 90f) 1f else 0f
                 }
             }
+            val blurDp = when {
+                animation == CoverAnimation.BLUR -> 18f * if (incoming) 1f - t else t
+                isFlip -> 3.2f * sin(PI.toFloat() * t)
+                else -> 0f
+            }
+            renderEffect = if (blurDp > .01f) {
+                val blurPx = blurDp.dp.toPx()
+                BlurEffect(blurPx, blurPx, TileMode.Clamp)
+            } else null
         }.then(if (placeholderBackgroundColor.alpha > 0f) Modifier.background(placeholderBackgroundColor) else Modifier)
-            .then(if (blurDp > 0.01f) Modifier.blur(blurDp.dp, BlurredEdgeTreatment(shape)) else Modifier)
     }
     val context = LocalContext.current
     // 酷狗封面原始地址只有 400 档，播放页按 1600 请求会放大发虚；取图时升到 1024 档。
     // 内存缓存里若已有原来的 400 图，先拿它当占位，避免大图下载期间播放页闪白。
-    val previousDisplay = previous?.let { it.kugouArtworkAt(1024) }
-    val currentDisplay = current.kugouArtworkAt(1024)
-    val previousRequest = remember(previous, context) {
+    val kugouTarget = if (decodeSize >= 720) 1024 else 400
+    val previousDisplay = previous?.let { it.kugouArtworkAt(kugouTarget) }
+    val currentDisplay = current.kugouArtworkAt(kugouTarget)
+    val previousRequest = remember(previous, context, decodeSize) {
         previous?.let {
             val placeholderKey = findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), it)?.key
             ImageRequest.Builder(context)
                 .data(previousDisplay ?: it)
-                .size(1600)
+                .size(decodeSize)
                 .precision(Precision.INEXACT)
                 .apply { if (placeholderKey != null) placeholderMemoryCacheKey(placeholderKey) }
                 .build()
         }
     }
-    val currentRequest = remember(current, context) {
+    val currentRequest = remember(current, context, decodeSize) {
         val placeholderKey = findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), current)?.key
             ?: if (currentDisplay != current) findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), currentDisplay)?.key else null
         ImageRequest.Builder(context)
             .data(currentDisplay)
-            .size(1600)
+            .size(decodeSize)
             .precision(Precision.INEXACT)
             .apply { if (placeholderKey != null) placeholderMemoryCacheKey(placeholderKey) }
             .build()

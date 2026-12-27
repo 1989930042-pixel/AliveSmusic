@@ -107,7 +107,7 @@ internal fun CloudPurchasedPage(
     }
     val showSongsTab = selectedTab == 1
 
-    PullToRefresh(
+    AuraPullToRefresh(
         isRefreshing = isRefreshing,
         onRefresh = { isRefreshing = true },
         modifier = Modifier.fillMaxSize(),
@@ -162,7 +162,7 @@ internal fun CloudPurchasedPage(
                         }
                     }
                 }
-                if (!providerList && (model.cloudPurchasedAlbumsLoading || model.cloudPurchasedAlbumsFailed || model.cloudPurchasedAlbumsHasMore)) {
+                if (!providerList && (model.cloudPurchasedAlbumsFailed || model.cloudPurchasedAlbumsHasMore || (model.cloudPurchasedAlbumsLoading && albums.isNotEmpty()))) {
                     item("purchased_albums_paging") {
                         CloudPagingFooter(
                             loading = model.cloudPurchasedAlbumsLoading,
@@ -170,7 +170,9 @@ internal fun CloudPurchasedPage(
                             load = model::loadMoreCloudPurchasedAlbums,
                         )
                     }
-                } else if (albums.isEmpty() && !(if (providerList) providerLoading else model.cloudPurchasedAlbumsLoading)) {
+                } else if (albums.isEmpty() && (if (providerList) providerLoading else model.cloudPurchasedAlbumsLoading)) {
+                    item("purchased_albums_skeleton") { PurchasedSkeletonCard() }
+                } else if (albums.isEmpty()) {
                     item("purchased_albums_empty") {
                         PurchasedEmptyStateCard(
                             icon = MiuixIcons.Symbol.Album1.toImageVector(),
@@ -207,7 +209,7 @@ internal fun CloudPurchasedPage(
                         }
                     }
                 }
-                if (!providerList && (model.cloudPurchasedSongsLoading || model.cloudPurchasedSongsFailed || model.cloudPurchasedSongsHasMore)) {
+                if (!providerList && (model.cloudPurchasedSongsFailed || model.cloudPurchasedSongsHasMore || (model.cloudPurchasedSongsLoading && songs.isNotEmpty()))) {
                     item("purchased_songs_paging") {
                         CloudPagingFooter(
                             loading = model.cloudPurchasedSongsLoading,
@@ -215,7 +217,9 @@ internal fun CloudPurchasedPage(
                             load = model::loadMoreCloudPurchasedSongs,
                         )
                     }
-                } else if (songs.isEmpty() && !(if (providerList) providerLoading else model.cloudPurchasedSongsLoading)) {
+                } else if (songs.isEmpty() && (if (providerList) providerLoading else model.cloudPurchasedSongsLoading)) {
+                    item("purchased_songs_skeleton") { PurchasedSkeletonCard() }
+                } else if (songs.isEmpty()) {
                     item("purchased_songs_empty") {
                         PurchasedEmptyStateCard(
                             icon = MiuixIcons.Symbol.Music1.toImageVector(),
@@ -446,6 +450,36 @@ private fun PurchasedSongRow(
                 modifier = Modifier.size(20.dp),
                 colorFilter = ColorFilter.tint(scheme.onSurfaceVariantSummary),
             )
+        }
+    }
+}
+
+@Composable
+private fun PurchasedSkeletonCard() {
+    val pulse = rememberSkeletonPulse()
+    SeamlessCard(
+        Modifier.fillMaxWidth(),
+        cornerRadius = 22.5.dp,
+        insideMargin = PaddingValues(vertical = 6.dp),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            repeat(5) { index ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    AuraSkeletonBlock(
+                        Modifier.size(46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        pulse = pulse,
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AuraSkeletonBlock(Modifier.fillMaxWidth(if (index % 2 == 0) .62f else .48f), pulse = pulse)
+                        AuraSkeletonBlock(Modifier.fillMaxWidth(.34f), pulse = pulse)
+                    }
+                }
+            }
         }
     }
 }

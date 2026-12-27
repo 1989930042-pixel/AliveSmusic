@@ -5,4 +5,5 @@
     <cache-path name="posters" path="poster-share/" />
     <cache-path name="smoothness" path="smoothness-share/" />
     <cache-path name="auramix" path="auramix-share/" />
+    <cache-path name="diagnostics" path="diagnostics-share/" />
 </paths>

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.AuraMotion
+
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -594,7 +596,7 @@ internal fun PlayerTiledStage(
         if (!wallSettled) {
             progressiveBlurAlphaAnim.snapTo(0f)
         } else {
-            progressiveBlurAlphaAnim.animateTo(1f, tween(200))
+            progressiveBlurAlphaAnim.animateTo(1f, AuraMotion.scaledTween(200))
         }
     }
     val captureBackdrop = advancedMaterial && dockChromeVisible && wallSettled
@@ -984,6 +986,7 @@ internal fun PlayerTiledStage(
                         animate = false,
                         transitionKey = song.key,
                         mixVisual = mixVisual,
+                        decodeSize = 384,
                         placeholderTint = activeInk.copy(alpha = 0.3f),
                         showPlaceholderBackground = false,
                         spatialState = spatialCoverState,
@@ -1095,8 +1098,8 @@ internal fun PlayerTiledStage(
         ) {
             androidx.compose.animation.AnimatedVisibility(
                 visible = isDragging,
-                enter = fadeIn(tween(180)) + scaleIn(tween(220, easing = FastOutSlowInEasing), initialScale = 0.92f),
-                exit = fadeOut(tween(220)) + scaleOut(tween(200), targetScale = 0.94f),
+                enter = fadeIn(AuraMotion.scaledTween(180)) + scaleIn(AuraMotion.scaledTween(220, easing = FastOutSlowInEasing), initialScale = 0.92f),
+                exit = fadeOut(AuraMotion.scaledTween(220)) + scaleOut(AuraMotion.scaledTween(200), targetScale = 0.94f),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Canvas(
@@ -1165,8 +1168,8 @@ internal fun PlayerTiledStage(
         ) {
             AnimatedVisibility(
                 visible = isDragging,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(180)),
+                enter = fadeIn(AuraMotion.scaledTween(180)),
+                exit = fadeOut(AuraMotion.scaledTween(180)),
             ) {
                 TiledDwellHintPill(
                     armed = armedCell != null,

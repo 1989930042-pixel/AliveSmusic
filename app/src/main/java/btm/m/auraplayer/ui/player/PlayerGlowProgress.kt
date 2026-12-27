@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.AuraMotion
+
 import android.graphics.BlurMaskFilter
 import android.graphics.LinearGradient
 import android.graphics.RuntimeShader
@@ -211,7 +213,7 @@ internal fun GlowProgressSlider(
 
     val oneWaveScale by animateFloatAsState(
         targetValue = if (style == GlowProgressStyle.ONE && playing && enabled) 1f else 0.14f,
-        animationSpec = tween(360, easing = FastOutSlowInEasing),
+        animationSpec = AuraMotion.scaledTween(360, easing = FastOutSlowInEasing),
         label = "oneGlowWaveScale",
     )
     val hyperThickness by animateDpAsState(
@@ -302,7 +304,7 @@ internal fun HyperGlowDragOverlay(
 ) {
     val glow by animateFloatAsState(
         targetValue = if (active) 1f else 0f,
-        animationSpec = tween(160, easing = FastOutSlowInEasing),
+        animationSpec = AuraMotion.scaledTween(160, easing = FastOutSlowInEasing),
         label = "hyperDragOverlay",
     )
     if (glow <= 0.02f) return

@@ -209,7 +209,7 @@ internal fun MyPage(
 
     val sharedCard = MyCardStyle(settings.homeSidebar.cornerRadiusDp.dp, settings.homeSidebar.showBorder)
     CompositionLocalProvider(LocalMyCardStyle provides sharedCard) {
-    PullToRefresh(
+    AuraPullToRefresh(
         isRefreshing = isRefreshing,
         onRefresh = { isRefreshing = true },
         modifier = Modifier.fillMaxSize().graphicsLayer { alpha = pageFade.value },

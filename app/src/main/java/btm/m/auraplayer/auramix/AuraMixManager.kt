@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
@@ -71,6 +72,8 @@ class AuraMixManager(
     private val gainController: AuraMixGainController? = null,
     /** v86 hand-off: feature cache inherited from the previous manager so loudness never resets. */
     private val initialFeatures: Map<String, AudioFeatures>? = null,
+    /** V3.9.73: a promoted helper keeps its level-match trim instead of gliding back to unity. */
+    private val preserveFixedTrimOnInit: Boolean = false,
 ) : Player.Listener {
     private val features = ConcurrentHashMap<String, AudioFeatures>()
     private val gain = gainController ?: settings.gain
@@ -80,6 +83,7 @@ class AuraMixManager(
     private var loudnessJobKey: String? = null
     private var loudnessSource: AuraMixHeadSource? = null
     private val loudnessTriedAt = ConcurrentHashMap<String, Long>()
+    private val loudnessFailedAt = ConcurrentHashMap<String, Long>()
     private val profileStore: LoudnessProfileStore = LoudnessProfileStore.get(context)
     private var analysisKey: String? = null
     private var transition: ActiveTransition? = null
@@ -107,6 +111,9 @@ class AuraMixManager(
     private var tailProbeWindowStartMs = 0L
     private var tailProbeTotalMs = 0L
     private var tailProbeStartedAtMs = 0L
+    // 在线尾奏探测失败/无 Range 时的实时能量尾奏兜底（旁路分析，不改动音频链）。
+    private val realtimeTail = RealtimeEnergyTracker()
+    private var realtimeTailKey: String? = null
     // v96: retained tail PCM (last 30 s, adaptive mode) for the arranged vocal bridge.
     private var tailPcmKey: String? = null
     private var tailPcmBuffer: AuraMixHeadBuffer? = null
@@ -129,6 +136,11 @@ class AuraMixManager(
     // v98: bridge-only loudness alignment + harmonic/stylistic routing results for this pair.
     private var bridgeTrimDb = 0.0
     private var bridgeHelperGainDb: Double? = null
+    /** V3.9.68: power-averaged A output level sampled just before the current overlap window. */
+    private var preWindowRefKey: String? = null
+    private var preWindowRefStart: Long = -1L
+    private var preWindowRefPowerSum: Double = 0.0
+    private var preWindowRefCount: Int = 0
     private var bridgeMode = "weave"
     private var bridgeKeySim = 1.0
     private data class BridgeRenderResult(
@@ -146,6 +158,8 @@ class AuraMixManager(
         val bBeatOffsetMs: Double,
         /** v101: "off" / "on scale=..." / "failed" for the diagnostic log. */
         val wsola: String,
+        /** v103: offline TFLite accompaniment stem ("on"/"off") for the diagnostic log. */
+        val tflite: String = "off",
     )
     /** Route key for which the vocal bridge failed/aborted; standard adaptive runs for this pair. */
     private var noBridgeRouteKey: String? = null
@@ -173,7 +187,21 @@ class AuraMixManager(
          * v84 smart entry: the head decode always grabs this much extra audio beyond the mix
          * window so leading silence can be detected and skipped before the overlap starts.
          */
-        const val HEAD_LEAD_MARGIN_MS = 3_000L
+        const val HEAD_LEAD_MARGIN_MS = 6_000L
+        /**
+         * V3.9.72: sample A's actual output longer than ARM_LEAD_MS before the window, so the
+         * reference level is already available when the overlap is armed instead of staying NaN
+         * and baking a placeholder 1.0 gain into the audio controller.
+         */
+        const val TRANSITION_REF_WINDOW_MS = ARM_LEAD_MS + 1_500L
+        /** V3.9.73: only this recent span before the window is used as the final A level reference. */
+        const val TRANSITION_REF_RECENT_MS = 2_800L
+        /** V3.9.73: stop pushing armed-gain updates this long before the window (renderer look-ahead safety). */
+        const val ARM_GAIN_UPDATE_MARGIN_MS = 700L
+        /** V3.9.68: never boost the incoming head by more than the controller's +6 dB ceiling. */
+        const val MAX_TRANSITION_BOOST_DB = 6.0
+        /** V3.9.72: also attenuate an incoming head that is louder than A (symmetric ±6 dB). */
+        const val MAX_TRANSITION_ATTEN_DB = 6.0
         /** v92: a freshly spawned head decode gets this long before the late-window deadline can abort it. */
         const val FRESH_HEAD_GRACE_MS = 2_500L
         /** v92: allow arming/joining an overlap window that has just started when the head became ready late. */
@@ -204,16 +232,18 @@ class AuraMixManager(
 
         // ---- v86 zero-gap dual-player hand-off ----
         /** Start closing the old player's hand-off gate this long before the overlap window ends (media/audible time). */
-        const val HANDOFF_RAMP_START_LEAD_MS = 760L
+        const val LOUDNESS_FAILURE_BACKOFF_MS = 600_000L
+        const val HANDOFF_RAMP_START_LEAD_MS = HandoffSpeedPolicy.RAMP_START_LEAD_MS
         /** Length of the complementary crossfade: old player's gate 1 -> 0 while the helper ramps 0 -> 1. */
         const val HANDOFF_RAMP_MS = 300L
         /** After the ramp finishes, wait this much audible progress before swapping the player proxy. */
         const val HANDOFF_SWAP_MARGIN_MS = 35L
         /**
-         * v102: helper volume ticks run on the main looper every ~20 ms while the main player's
-         * hand-off gate runs on the audio clock. Lead the helper curve by one tick so a late poll
-         * never leaves the complementary sum below unity during the crossfade.
+         * V3.9.77: 已停用。旧实现里 helper 的音量由主线程 ~20 ms 轮询推（需要提前一个 tick 的
+         * lead 去补主线程延迟）；现在 helper 侧渐入下沉到 helper 自己的音频处理器（helperCtl
+         * 的 handoffFadeIn 命令，按 helper 媒体时间 sin 渐入），不再需要这个 lead。
          */
+        @Deprecated("V3.9.77: helper fade-in now runs in the helper's own audio processor")
         const val HANDOFF_VOLUME_LEAD_MS = 20L
         /**
          * Helper content alignment tolerance before / during the crossfade.
@@ -222,21 +252,45 @@ class AuraMixManager(
          * time (audible v85 fallback). 40 ms is below the audible position-jump threshold for the
          * next song's intro while still locking after 1-3 correction seeks.
          */
-        const val HANDOFF_ALIGN_TOLERANCE_MS = 40L
-        const val HANDOFF_ALIGN_MAX_ERR_MS = 90L
-        /** Minimum time between helper correction seeks while pre-aligning it behind the muted stream. */
-        const val HANDOFF_ALIGN_STEP_GUARD_MS = 260L
-        /** v91: stop issuing correction seeks this long before the gate so the helper can settle READY. */
-        const val HANDOFF_ALIGN_STOP_LEAD_MS = 1_000L
+        // v103: V3.9.60 曾把容差收紧到 8ms/18ms/8 seeks，真机上主/helper 位置抖动约 20-40ms，
+        // 导致 260ms 一次连续 seek 8 次、每次 flush 都让 helper 重新缓冲，最后在 gate 前判定
+        // 失败并触发 v85 seek 回退（听到的“切歌卡一下”）。恢复经过验证的 40ms/90ms/5 seeks，
+        // 并增加 seek 后的稳定等待，避免把刚 seek 尚未重启的瞬时位置误判为已锁定。
+        const val HANDOFF_ALIGN_TOLERANCE_MS = HandoffSpeedPolicy.TOLERANCE_MS
+        const val HANDOFF_ALIGN_MAX_ERR_MS = HandoffSpeedPolicy.MAX_ERR_MS
+        /** v104: helper 改为无 seek 的连续变速追齐：以 900 ms 为收敛窗口，最大 ±20% 速率修正。 */
+        const val HANDOFF_SPEED_CATCH_MS = HandoffSpeedPolicy.CATCH_WINDOW_MS
+        const val HANDOFF_SPEED_MAX_CORR = HandoffSpeedPolicy.MAX_CORRECTION
+        /** 速率回到 1x（相对主播放器）后需稳定这么久才视为 locked，避免 gate 前仍在变速。 */
+        const val HANDOFF_ALIGN_SETTLE_MS = HandoffSpeedPolicy.SETTLE_MS
+        /** v104: stop adjusting speed this long before the gate so the final 300 ms is steady 1x. */
+        const val HANDOFF_ALIGN_STOP_LEAD_MS = HandoffSpeedPolicy.STOP_LEAD_MS
         /** v91: hard go/no-go deadline before the gate window is committed to the main AudioTrack. */
         const val HANDOFF_READY_DEADLINE_LEAD_MS = 420L
-        const val HANDOFF_ALIGN_MAX_SEEKS = 5
+
+        /** V3.9.63: transient helper-create failures are retried (throttled) before the gate deadline. */
+        const val HANDOFF_CREATE_MAX_ATTEMPTS = 4
+        const val HANDOFF_CREATE_RETRY_INTERVAL_MS = 450L
+        const val HANDOFF_CREATE_RETRY_MARGIN_MS = 1_250L
+        // 保留旧常量名供诊断/兼容调用引用；v104 的连续变速不再使用 seek 校正。
+        const val HANDOFF_ALIGN_MAX_SEEKS = 0
         const val HANDOFF_ALIGN_STARTUP_COMP_MS = 45L
-        const val HANDOFF_ALIGN_COMP_MAX_MS = 260L
+        const val HANDOFF_ALIGN_COMP_MAX_MS = 900L
         /** Emergency fast ramp when the main renderer advances to the next stream before our swap. */
         const val HANDOFF_FAST_RAMP_MS = 80L
         /** Abort the dual-player hand-off if the swap has not completed this long after the ramp started. */
         const val HANDOFF_RAMP_TIMEOUT_MS = 1_500L
+        /**
+         * V3.9.75: 主/helper 对齐误差小于该值才认为两份同曲副本逐样本对齐（用线性互补）；
+         * 超过则两份副本互不相关，必须用等功率（cos/sin）互补，否则中点功率掉到 0.5（约 -3 dB）。
+         * 真机日志里 gate 冻结时 err 通常 20~60 ms（V3.9.74：err=-41ms）。
+         */
+        const val HANDOFF_COHERENT_ERR_MS = 5L
+        /**
+         * V3.9.78: 冻结时按实测 err 平移 helper 渐入窗的最大幅度。真机日志（V3.9.77）冻结 err
+         * 落在 -25 / -9 ms，ramp 起点漂到 -30 / -27 ms；±60 ms 足以覆盖正常残余错位，异常值不放大。
+         */
+        const val HANDOFF_FADE_IN_MAX_SHIFT_MS = 60L
         /** v88: arm the hand-off gate only this close to its ramp so late source switches can still cancel it cleanly. */
         const val HANDOFF_GATE_ARM_LEAD_MS = 600L
         /** v88: minimum remaining time for re-gluing a full overlap mix after a source replacement. */
@@ -261,12 +315,26 @@ class AuraMixManager(
     private var helperGain: AuraMixGainController? = null
     /** This pair's helper could not be prepared: the legacy v85 seek hand-off handles it. */
     private var helperFailed = false
-    private var helperAlignCompMs = HANDOFF_ALIGN_STARTUP_COMP_MS
+    private var helperAlignCompMs = 0L
     private var helperAlignLastSeekAtMs = 0L
     private var helperAlignLastErrMs = 0L
     private var helperAlignSeeks = 0
     private var helperAlignedLocked = false
+    private var helperAlignFrozenLogged = false
+    /** V3.9.76: 冻结前收速阶段（restFade 渐隐）只记一条日志。 */
+    private var helperRestLogged = false
+    /** V3.9.75: helper 渐入与主门控是否按等功率（cos/sin）互补；由冻结时的实测对齐误差决定。 */
+    private var handoffEqualPower = true
+    private var handoffCurveDecided = false
+    /** v104: 当前写入 helper 的速率修正量（1.0 = 1x，与主播放器同速）。 */
+    private var helperSpeedCorrection = 1.0
+    private var helperAlignLockedAtMs = 0L
+    private var helperAlignLastSpeedLogAtMs = 0L
+    private var helperAlignLastTargetSpeed = 1f
     private var helperPlaying = false
+    private var helperCreateAttempts = 0
+    private var helperNextCreateRetryAtMs = 0L
+    private var handoffCompleting = false
     /** v91: a seamless current-source helper swap is preparing; freeze planning until it commits/aborts. */
     @Volatile private var sourceSwapPending = false
     private var handoffRampStarted = false
@@ -373,6 +441,8 @@ class AuraMixManager(
          * helper player aligns its content clock exactly to the bridge timeline.
          */
         val exactStart: Boolean = false,
+        /** V3.9.68: resolved B level match (dB) for loudness-off transitions, computed once. */
+        var transitionGainDb: Double = Double.NaN,
     ) {
         val totalSkipFrames: Int get() = onsetFrames + startOffsetFrames + beatAlignFrames
     }
@@ -382,7 +452,11 @@ class AuraMixManager(
             features.putAll(initialFeatures)
             featuresVersion++
         }
-        gain.setLoudness(settings.state.value.loudnessMatch, settings.state.value.targetLufs)
+        gain.setLoudness(
+            settings.state.value.loudnessMatch,
+            settings.state.value.targetLufs,
+            clearFixedTrim = !preserveFixedTrimOnInit,
+        )
         gain.streamChangeHook = {
             scope.launch(Dispatchers.Main.immediate) { onHandoffStreamCut() }
         }
@@ -403,6 +477,9 @@ class AuraMixManager(
 
     private suspend fun watch() {
         while (scope.isActive) {
+            // 每轮先关闭输入能量旁路，只有真正满足在线尾奏兜底条件的当前曲目才会重新开启。
+            gain.realtimeInputEnergyEnabled = false
+            gain.liveOutputRmsEnabled = false
             if (SystemClock.elapsedRealtime() < replanBridgeUntilMs) {
                 // v88: let the audio thread finish releasing the old overlap before re-planning.
                 delay(25)
@@ -466,6 +543,9 @@ class AuraMixManager(
             if (!activeOn) {
                 if (hasPendingMixWork()) cancelTransition()
                 if (config.loudnessMatch) scheduleHeadAnalysis(current, currentKey)
+                // V3.9.75: 暂停/非活跃时也刷新 runtime 快照，避免诊断包里的 player{} 停留在暂停前的
+                // “playing=true”，把一次普通暂停误读成假播放冻结。
+                publishRuntime()
                 delay(110)
                 continue
             }
@@ -491,6 +571,7 @@ class AuraMixManager(
                     helper?.let { h -> if (h.playWhenReady) runCatching { h.pause() } }
                 }
                 if (config.loudnessMatch) scheduleHeadAnalysis(current, currentKey)
+                publishRuntime()
                 delay(80)
                 continue
             }
@@ -523,6 +604,7 @@ class AuraMixManager(
             }
 
             driveTailProbe(current, currentKey, duration, config)
+            driveRealtimeTailFallback(current, currentKey, duration, config)
             driveIntroProbe(current, currentKey, next, nextKey, duration, config)
             scheduleAnalysis(current, next, currentKey, nextKey)
             if (config.loudnessMatch) scheduleLoudnessMatch(current, next, currentKey, nextKey)
@@ -576,6 +658,12 @@ class AuraMixManager(
                 val end = plan?.fadeEndMs
                 if (plan?.enabled == true && start != null && end != null) {
                     val position = main.currentPosition
+                    if (transition == null && config.overlapMix && position < start &&
+                        position >= start - TRANSITION_REF_WINDOW_MS
+                    ) {
+                        sampleTransitionReference(currentKey, start, position)
+                        gain.liveOutputRmsEnabled = true
+                    }
                     val lateSequential = plan.reason.contains("late-short")
                     val overlapAllowed = config.overlapMix && headFallbackKey != plannedKey && !lateSequential
                     val vocalBridgePlan = plan.vocalBridge
@@ -644,7 +732,7 @@ class AuraMixManager(
                                         overlapArmedKey = plannedKey
                                         armedOutKey = plannedKey
                                         bridgeArmedThisTick = true
-                                        val bGain = headMixGainFor(next, headJob)
+                                        val bGain = headMixGainFor(next, headJob, matchTransitionLevel = false)
                                         AuraMixDiag.log(
                                             "arm vocal bridge ${start}..${end} ms pos=$position " +
                                                 "bridge=${vocalBridgePlan.bridgeMs}ms join=${vocalBridgePlan.joinStartMs} " +
@@ -694,6 +782,7 @@ class AuraMixManager(
                                             bassSwapAtUs = beat?.bassSwapAtUs ?: 0L,
                                             bassSwapLenUs = beat?.bassSwapLenUs ?: 0L,
                                             styleDistance = plan.styleDistance,
+                                            aRefSq = transitionReferencePower(),
                                         )
                                         overlapArmedKey = plannedKey
                                         armedOutKey = plannedKey
@@ -717,6 +806,7 @@ class AuraMixManager(
                                             bassSwapAtUs = beat?.bassSwapAtUs ?: 0L,
                                             bassSwapLenUs = beat?.bassSwapLenUs ?: 0L,
                                             styleDistance = plan.styleDistance,
+                                            aRefSq = transitionReferencePower(),
                                         )
                                         overlapArmedKey = plannedKey
                                         armedOutKey = plannedKey
@@ -764,6 +854,37 @@ class AuraMixManager(
                                     if (hasArmedFade) {
                                         cancelArmedFade(if (position >= start) "plan arrived inside window" else "plan changed")
                                     }
+                                }
+                            }
+                        }
+                        if (armedOutKey == plannedKey && overlapArmedKey == plannedKey &&
+                            position >= start - TRANSITION_REF_RECENT_MS &&
+                            position < start - ARM_GAIN_UPDATE_MARGIN_MS
+                        ) {
+                            // V3.9.73: the arm happens 8 s ahead, but A's true cut level is only
+                            // known from the final recent window. Recompute and push both bGain
+                            // and aRefSq well before the renderer reaches the window. Updating too
+                            // late (inside the ~320 ms render-ahead) would reset headMixPos mid-fade.
+                            val armedMix = gain.headMix
+                            val armedJob = headJob
+                            if (armedMix != null && armedJob != null) {
+                                val latestGain = headMixGainFor(next, armedJob)
+                                val latestRef = transitionReferencePower()
+                                val gainChanged = kotlin.math.abs(latestGain - armedMix.bGain) >= 0.02
+                                val refChanged = latestRef.isFinite() &&
+                                    (!armedMix.aRefSq.isFinite() ||
+                                        kotlin.math.abs(latestRef - armedMix.aRefSq) > armedMix.aRefSq * 0.06)
+                                if ((gainChanged || refChanged) &&
+                                    gain.updateArmedHeadMixGain(latestGain, latestRef)
+                                ) {
+                                    val refDb = if (latestRef.isFinite() && latestRef > 1e-8) {
+                                        10.0 * log10(latestRef)
+                                    } else Double.NaN
+                                    AuraMixDiag.log(
+                                        "overlap mix gain updated before window pos=$position " +
+                                            "bGain=${((latestGain * 100).roundToInt() / 100.0)} " +
+                                            "aRefDb=${if (refDb.isFinite()) (refDb * 10).roundToInt() / 10.0 else "-"}",
+                                    )
                                 }
                             }
                         }
@@ -998,22 +1119,36 @@ class AuraMixManager(
         // leading silence is really skipped (and beat analysis sees true entry timing).
         val maxLead = (buf.frames - job.startOffsetFrames - job.overlapFrames).coerceAtLeast(0)
         var onset = 0
+        var quietSkipMs = 0L
         if (!job.exactStart) {
             var found = -1
             val win = (sr / 100).coerceAtLeast(1) // 10 ms energy window
+            // V3.9.68: the old detector only skipped silence below -46 dBFS. The 22:22:10 log
+            // showed a 3-4 s intro at -47..-50 dB (barely above that floor) followed by a -22 dB
+            // body: the overlap faded into near-silence for seconds. Measure the head's own
+            // upper-level reference and skip any long lead-in more than 12 dB below it.
+            val count = if (maxLead >= win) maxLead / win else 0
+            val levels = DoubleArray(count)
+            for (k in 0 until count) levels[k] = windowRms(buf, k * win, win, ch)
+            val refRms = if (count > 0) {
+                val sorted = levels.copyOf().also { it.sort() }
+                sorted[((count - 1) * 80) / 100]
+            } else 0.0
             val ampThresh = 0.005             // ≈ -46 dBFS: below this is silence / noise floor
-            var i = 0
-            while (i + win * 3 <= maxLead) {
-                if (windowRms(buf, i, win, ch) > ampThresh &&
-                    windowRms(buf, i + win, win, ch) > ampThresh * 0.5 &&
-                    windowRms(buf, i + win * 2, win, ch) > ampThresh * 0.5
-                ) {
-                    found = i
+            val relThresh = refRms * 0.25     // -12 dB relative to the head's loud body
+            val thresh = maxOf(ampThresh, relThresh)
+            var k = 0
+            while (k + 2 < count) {
+                if (levels[k] > thresh && levels[k + 1] > thresh * 0.6 && levels[k + 2] > thresh * 0.6) {
+                    found = k * win
                     break
                 }
-                i += win
+                k++
             }
-            if (found > 0) onset = found
+            if (found > 0) {
+                onset = found
+                quietSkipMs = found.toLong() * 1000L / sr
+            }
         }
         val mixStart = (onset + job.startOffsetFrames).coerceAtMost(buf.frames)
         val end = (mixStart + job.overlapFrames).coerceAtMost(buf.frames)
@@ -1095,7 +1230,7 @@ class AuraMixManager(
         }
         val bi = job.beatInfo
         AuraMixDiag.log(
-            "head stats onsetFrames=$onset onsetMs=${job.onsetMs} offset=${job.startOffsetFrames} maxLead=$maxLead rmsDb=" +
+            "head stats onsetFrames=$onset onsetMs=${job.onsetMs} quietSkipMs=$quietSkipMs offset=${job.startOffsetFrames} maxLead=$maxLead rmsDb=" +
                 "${if (job.headRmsDb.isFinite()) ((job.headRmsDb * 10).roundToInt() / 10.0) else "-"} " +
                 "frames=${buf.frames} needed=${job.neededFrames} sr=$sr ch=$ch " +
                 "beat=${bi?.let { "bpm=${(it.bpm * 10).roundToInt() / 10.0} conf=${(it.confidence * 100).roundToInt() / 100.0} first=${it.firstBeatMs} last=${it.lastBeatMs}" } ?: "none"} " +
@@ -1191,18 +1326,73 @@ class AuraMixManager(
         )
     }
 
+    /**
+     * V3.9.68: keep a power average of A's actual output over the few seconds before the window.
+     * Previous log (22:23) shows A around -21..-24 dB while B's head is -25.4 dB: equal-power
+     * crossfade follows B down, so the listener hears a 3-5 dB dip. A is allowed to get quieter
+     * naturally, but when A is louder than B we compensate the incoming head instead.
+     */
+    private fun sampleTransitionReference(key: String, startMs: Long, position: Long) {
+        if (position < startMs - TRANSITION_REF_WINDOW_MS || position >= startMs) return
+        if (preWindowRefKey != key || preWindowRefStart != startMs) {
+            preWindowRefKey = key
+            preWindowRefStart = startMs
+            preWindowRefPowerSum = 0.0
+            preWindowRefCount = 0
+        }
+        // V3.9.73: a 9.5 s average lagged an outro that got 10 dB louder/was quieter near the
+        // window (new log: arm aRef -24 dB vs begin -13.4 dB). Only keep samples from the last
+        // ~2.8 s so the applied gain matches the level actually heard at the cut.
+        if (position < startMs - TRANSITION_REF_RECENT_MS) return
+        val db = gain.liveOutputRmsDb.toDouble()
+        if (!db.isFinite() || db < -60.0) return
+        preWindowRefPowerSum += 10.0.pow(db / 10.0)
+        preWindowRefCount++
+    }
+
+    private fun transitionReferencePower(): Double {
+        if (preWindowRefCount > 0 && preWindowRefPowerSum > 0.0) {
+            return (preWindowRefPowerSum / preWindowRefCount).coerceIn(0.0, 16.0)
+        }
+        val live = gain.liveOutputRmsDb.toDouble()
+        return if (live.isFinite() && live > -60.0) 10.0.pow((live / 10.0).coerceIn(-6.0, 1.2)) else Double.NaN
+    }
+
+    private fun transitionReferenceDb(): Double {
+        val p = transitionReferencePower()
+        return if (p.isFinite() && p > 1e-8) 10.0 * log10(p) else Double.NaN
+    }
+
     /** Linear gain applied to the next track's head while mixed in; mirrors its loudness match. */
-    private fun headMixGainFor(next: MediaItem, job: HeadJob? = null): Double {
-        if (!settings.state.value.loudnessMatch) return 1.0
+    private fun headMixGainFor(
+        next: MediaItem,
+        job: HeadJob? = null,
+        matchTransitionLevel: Boolean = true,
+    ): Double {
+        if (!settings.state.value.loudnessMatch) {
+            if (!matchTransitionLevel || job == null || !job.headRmsDb.isFinite()) return 1.0
+            val aDb = transitionReferenceDb()
+            if (!aDb.isFinite()) return 1.0
+            // V3.9.72: match in both directions. Boosting a quieter head alone left every track
+            // whose intro is louder than A's outro at raw level, so the transition still jumped up
+            // by several dB. Attenuate a louder head by the same controlled ±6 dB ceiling.
+            val gainDb = (aDb - job.headRmsDb).coerceIn(-MAX_TRANSITION_ATTEN_DB, MAX_TRANSITION_BOOST_DB)
+            // V3.9.73: do not freeze the first (possibly provisional) value forever. The armed
+            // gain is refreshed as the recent-window reference converges; only log real changes.
+            val prevGainDb = job.transitionGainDb
+            job.transitionGainDb = gainDb
+            if (!prevGainDb.isFinite() || kotlin.math.abs(gainDb - prevGainDb) >= 0.2) {
+                AuraMixDiag.log(
+                    "head level match aRefDb=${(aDb * 10).roundToInt() / 10.0} " +
+                        "bHeadDb=${(job.headRmsDb * 10).roundToInt() / 10.0} " +
+                        "gainDb=${(gainDb * 10).roundToInt() / 10.0}",
+                )
+            }
+            return 10.0.pow(gainDb / 20.0)
+        }
         val featureDb = gainFrom(headFeatureFor(next))
         if (featureDb != null) return 10.0.pow(featureDb / 20.0)
-        // v84: streaming tracks have no offline features — balance the head against A's live level.
-        val live = gain.liveOutputRmsDb
-        val headDb = job?.headRmsDb ?: Double.NaN
-        if (live.isFinite() && headDb.isFinite()) {
-            val db = (live.toDouble() - headDb).coerceIn(-5.0, 5.0)
-            return 10.0.pow(db / 20.0)
-        }
+        // 没有离线响度资料的流媒体曲目：直接按 1.0 进混音，不再用 A 尾奏的瞬时 RMS 去压低 B。
         return 1.0
     }
 
@@ -1399,8 +1589,22 @@ class AuraMixManager(
                     tailPcmKey = keySnapshot
                     tailPcmBuffer = buf
                     tailPcmWindowStartMs = windowStart
+                    // V3.9.63: 部分在线流在尾段探测时会提前 EOF（日志常见 15.8s/38s）。此时解码得到的
+                    // contentEnd 只是“截断点”，不是真正曲尾；若采信它会把混音窗口整体提前。截断时保留
+                    // 已解出的节拍/人声信息，但把内容边界退回已知的容器时长。
+                    val expectedFrames = ((total - windowStart) * sr / 1000L).coerceAtLeast(1L)
+                    val truncated = frames < expectedFrames * 3L / 4L
                     scope.launch(Dispatchers.Default) {
-                        val feat = PcmFeatureAnalyzer.analyzeTail(buf, windowStart, total)
+                        val rawFeat = PcmFeatureAnalyzer.analyzeTail(buf, windowStart, total)
+                        val feat = if (rawFeat != null && truncated) {
+                            rawFeat.copy(
+                                contentEndMs = total,
+                                trailingSilenceMs = 0L,
+                                confidence = (rawFeat.confidence * 0.9).coerceAtLeast(0.0),
+                            )
+                        } else {
+                            rawFeat
+                        }
                         withContext(Dispatchers.Main.immediate) {
                             if (closed) return@withContext
                             if (feat != null) {
@@ -1449,7 +1653,8 @@ class AuraMixManager(
                                             "style=${((feat.lowBandRatio * 100).roundToInt() / 100.0)}/" +
                                             "${((feat.midBandRatio * 100).roundToInt() / 100.0)}/" +
                                             "${((feat.highBandRatio * 100).roundToInt() / 100.0)} onset=${((feat.onsetRate * 100).roundToInt() / 100.0)} " +
-                                            "frames=$frames elapsed=${elapsed}ms replan=$canReplan",
+                                            "frames=$frames/${expectedFrames.toInt()} truncated=$truncated " +
+                                            "elapsed=${elapsed}ms replan=$canReplan",
                                     )
                                 }
                             } else {
@@ -1529,6 +1734,63 @@ class AuraMixManager(
                     "${if (tailProbeStartedAtMs > 0L) SystemClock.elapsedRealtime() - tailProbeStartedAtMs else 0}ms",
             )
         }
+    }
+
+    /**
+     * 在线音频流尾奏探测失败（无 Range/解码失败）且没有离线尾奏特征时，利用主播放器输入 PCM
+     * 的实时能量基线判断尾奏起点并补一条 TAIL 特征；仅在尾奏窗口内生效，不改写已有离线分析结果。
+     */
+    private fun driveRealtimeTailFallback(
+        current: MediaItem,
+        currentKey: String,
+        durationMs: Long,
+        config: AuraMixConfig,
+    ) {
+        val featureKey = "${currentKey}:${AudioEdge.TAIL.name}"
+        val existingTail = features[featureKey]
+        if (realtimeTailKey != currentKey) {
+            realtimeTailKey = currentKey
+            realtimeTail.reset(durationMs)
+        } else if (realtimeTail.durationMs <= 0L && durationMs > 0L) {
+            realtimeTail.reset(durationMs)
+        }
+        val position = runCatching { main.currentPosition }.getOrDefault(0L)
+        val mixActive = config.enabled && config.overlapMix && config.adaptiveDuration &&
+            !isLocal(current) && durationMs > 0L && main.isPlaying &&
+            transition == null && armedOutKey == null && !sourceSwapPending && !synchronizing
+        // 仅在曲目最后 60 秒才采样（基线足够且避免整首歌额外扫描 PCM）。
+        val shouldSample = mixActive && existingTail == null && durationMs - position <= 60_000L
+        gain.realtimeInputEnergyEnabled = shouldSample
+        if (!shouldSample) return
+        val probeSettled = tailProbeKey == null && tailProbeSource == null &&
+            tailProbeDoneKey == currentKey && tailPcmKey != currentKey
+        val detected = realtimeTail.observe(position, gain.liveInputRmsDb, detectEnabled = probeSettled)
+        if (!detected) return
+        val tailAt = realtimeTail.tailAtMs
+        if (existingTail != null || transition != null || armedOutKey != null) return
+        val base = AudioFeatures(
+            durationMs = durationMs,
+            contentStartMs = 0L,
+            contentEndMs = durationMs,
+            leadingSilenceMs = 0L,
+            trailingSilenceMs = 0L,
+            rmsDb = -18.0,
+            peakDb = -1.0,
+            confidence = 0.68,
+        )
+        val merged = base.copy(
+            outroStartMs = tailAt.coerceIn(0L, durationMs),
+            confidence = max(base.confidence, 0.68),
+        )
+        putFeature(featureKey, merged)
+        featuresVersion++
+        plannedKey = null
+        lateWindowStartMs = 0L
+        lateWindowPlanKey = null
+        gain.realtimeInputEnergyEnabled = false
+        AuraMixDiag.log(
+            "realtime tail fallback detected at=${tailAt}ms dur=${durationMs}ms ${realtimeTail.diag()}",
+        )
     }
 
     /**
@@ -1752,7 +2014,7 @@ class AuraMixManager(
             )
             return
         }
-        val bGainRaw = headMixGainFor(next, job)
+        val bGainRaw = headMixGainFor(next, job, matchTransitionLevel = false)
         val loudnessOn = settings.state.value.loudnessMatch
         val featDbA = if (loudnessOn) gainFrom(features["$currentKey:${AudioEdge.HEAD.name}"]) else null
         val liveOutDb = gain.liveOutputRmsDb.toDouble()
@@ -1841,10 +2103,18 @@ class AuraMixManager(
                 var composeBBeatMs = bBeatForCompose
                 var composeBOffset = bBeatOffsetForCompose
                 var wsolaInfo = "off"
+                // v103: offline TFLite accompaniment stem for B's pre-vocal intro. Hardware
+                // backend only; any failure/slow path falls back to the raw head sample-for-sample.
+                var tfliteStem: AuraMixHeadBuffer? = null
+                var tfliteInfo = "off"
+                if (ch == 2 && sr == 44100) {
+                    tfliteStem = OfflineStemSeparator.separateAccompaniment(context, buf, needed)
+                    if (tfliteStem != null) tfliteInfo = "on"
+                }
                 val wsolaScale = WsolaTempoAligner.eligibleScale(aBeatMs, bBeatForCompose)
                 if (wsolaScale > 0.0 && nextHeadFeat != null && nextHeadFeat.firstBeatMs >= 0L) {
                     val aligned = WsolaTempoAligner.alignToEnd(
-                        source = buf,
+                        source = tfliteStem ?: buf,
                         srcOffset = 0,
                         spanFrames = needed,
                         scale = wsolaScale,
@@ -1864,7 +2134,10 @@ class AuraMixManager(
                         wsolaInfo = "on scale=${(wsolaScale * 1000).roundToInt() / 1000.0}"
                     } else {
                         wsolaInfo = "failed"
+                        if (tfliteStem != null) bStem = tfliteStem
                     }
+                } else if (tfliteStem != null) {
+                    bStem = tfliteStem
                 }
                 val composed = VocalBridgeComposer.compose(
                     aBuffer = tailBuf,
@@ -1898,6 +2171,7 @@ class AuraMixManager(
                     bBeatMs = composeBBeatMs,
                     bBeatOffsetMs = composeBOffset,
                     wsola = wsolaInfo,
+                    tflite = tfliteInfo,
                 )
             }
             withContext(Dispatchers.Main.immediate) {
@@ -1925,7 +2199,7 @@ class AuraMixManager(
                             "weaveOff=${(weaveOffsetMs * 10).roundToInt() / 10.0} " +
                             "gridA=${(aBeatMs * 10).roundToInt() / 10.0}/${(aBeatOffsetMs * 10).roundToInt() / 10.0} " +
                             "gridB=${(result.bBeatMs * 10).roundToInt() / 10.0}/${(result.bBeatOffsetMs * 10).roundToInt() / 10.0} " +
-                            "wsola=${result.wsola} " +
+                            "wsola=${result.wsola} tflite=${result.tflite} " +
                             "bGain=${((bGainRaw * 100).roundToInt() / 100.0)} " +
                             "aRms=${(result.aRmsDb * 10).roundToInt() / 10.0}dB bRms=${(result.bRmsDb * 10).roundToInt() / 10.0}dB " +
                             "trim=${(result.appliedTrimDb * 10).roundToInt() / 10.0}dB " +
@@ -1999,10 +2273,25 @@ class AuraMixManager(
     private fun scheduleLoudnessForItem(item: MediaItem, key: String) {
         val edgeKey = "$key:HEAD"
         if (loudnessJobKey == edgeKey && loudnessJob?.isActive == true) return
+        // 同一首若已经在做重叠混音用的头部预解码，直接复用那份 PCM（refreshHeadStats 会算响度），
+        // 不再并发开第二路 8 秒解码，避免同一首 AAC 出现两套 head source / 两次网络读取。
+        val plannedHead = headJob
+        if (plannedHead != null && plannedHead.nextKey == key && !plannedHead.buffer.failed) return
+        if (introProbeKey == key) {
+            // 正在做 intro 探测的曲目同样由探测结果复用响度；不重复抓取。
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         val last = loudnessTriedAt[key]
-        if (last != null && now - last < 15_000L) return
+        val failedAt = loudnessFailedAt[key]
+        val minInterval = if (failedAt != null && now - failedAt < LOUDNESS_FAILURE_BACKOFF_MS) {
+            LOUDNESS_FAILURE_BACKOFF_MS
+        } else {
+            15_000L
+        }
+        if (last != null && now - last < minInterval) return
         if (loudnessTriedAt.size > 96) loudnessTriedAt.clear()
+        if (loudnessFailedAt.size > 96) loudnessFailedAt.clear()
         loudnessTriedAt[key] = now
         loudnessJobKey = edgeKey
         loudnessJob?.cancel()
@@ -2021,7 +2310,8 @@ class AuraMixManager(
                         if (nowCurrent != null && identity(nowCurrent) == key) applyGainFor(item)
                     }
                 } else {
-                    analyzeStreamLoudness(item, key)
+                    val ok = analyzeStreamLoudness(item, key)
+                    if (ok) loudnessFailedAt.remove(key) else loudnessFailedAt[key] = SystemClock.elapsedRealtime()
                 }
             } catch (_: CancellationException) {
             } finally {
@@ -2033,17 +2323,19 @@ class AuraMixManager(
         }
     }
 
-    private suspend fun analyzeStreamLoudness(item: MediaItem, key: String) {
+    private suspend fun analyzeStreamLoudness(item: MediaItem, key: String): Boolean {
         val sr = 44_100
         val ch = 2
         val neededFrames = sr * 8
         val buffer = AuraMixHeadBuffer(sr, ch, neededFrames)
         val source = AuraMixHeadSource(context, headDataSourceFactory, buffer, neededFrames)
+        // 只测响度，不做 1.5MB 缓存预热；否则每首都会和混音 head 各自预热一遍。
+        source.cancelWarm()
         loudnessSource = source
         if (!source.start(item, 0L)) {
             loudnessSource = null
             source.release()
-            return
+            return false
         }
         val deadline = SystemClock.elapsedRealtime() + 9_000L
         while (!buffer.closed && SystemClock.elapsedRealtime() < deadline && scope.isActive) {
@@ -2051,10 +2343,10 @@ class AuraMixManager(
         }
         source.release()
         if (loudnessSource === source) loudnessSource = null
-        if (buffer.failed || buffer.frames < sr / 2) return
+        if (buffer.failed || buffer.frames < sr / 2) return false
         val measured = withContext(Dispatchers.Default) {
             PcmFeatureAnalyzer.measureLoudness(buffer)
-        } ?: return
+        } ?: return false
         val durationMs = item.mediaMetadata.durationMs?.takeIf { it > 0L } ?: 0L
         val featureKey = "$key:${AudioEdge.HEAD.name}"
         val existing = features[featureKey]
@@ -2086,6 +2378,7 @@ class AuraMixManager(
         )
         val nowCurrent = main.currentMediaItem
         if (nowCurrent != null && identity(nowCurrent) == key) applyGainFor(item)
+        return true
     }
 
     private fun scheduleAnalysis(current: MediaItem, next: MediaItem, currentKey: String, nextKey: String) {
@@ -2407,6 +2700,13 @@ class AuraMixManager(
         // In overlap mode the next track is already fading in through the mixed-in head PCM;
         // a sequential fade-in after the seek would dip its gain a second time.
         if (!overlap) gain.armFadeIn(plan.fadeInMs.toInt())
+        // V3.9.73: log the gain/reference actually armed in the controller (not a freshly
+        // recomputed value that may differ from the last pre-window update).
+        val appliedMix = gain.headMix
+        val appliedB = appliedMix?.bGain ?: headMixGainFor(next, job)
+        val appliedARefDb = appliedMix?.aRefSq
+            ?.takeIf { it.isFinite() && it > 1e-8 }
+            ?.let { 10.0 * log10(it) }
         AuraMixDiag.log(
             when {
                 overlap && vbPlan != null ->
@@ -2415,7 +2715,8 @@ class AuraMixManager(
                         "bufferFrames=${bridgeBuffer?.frames} nextStart=${plan.nextStartMs} strategy=${plan.strategy}"
                 overlap ->
                     "transition begin: OVERLAP mix ${start}..${end} ms headFrames=${headBuffer?.frames} skip=$skipFrames " +
-                        "onsetMs=$onsetMs bGain=${((headMixGainFor(next, job) * 100).roundToInt() / 100.0)} " +
+                        "onsetMs=$onsetMs bGain=${((appliedB * 100).roundToInt() / 100.0)} " +
+                        "aRefDb=${appliedARefDb?.let { (it * 10).roundToInt() / 10.0 } ?: "-"} " +
                         "nextStart=${plan.nextStartMs} fusion=${if (gain.headMix?.beatMash == true) "beat-mash" else "eq3"} " +
                         "mode=${if (settings.state.value.overlapMix) "overlap" else "sequential"} strategy=${plan.strategy}"
                 else ->
@@ -2432,8 +2733,11 @@ class AuraMixManager(
             // v86: start the muted helper player now so it is buffered and aligned long before
             // the final crossfade; if it cannot be created the legacy v85 seek path takes over.
             helperFailed = false
+            helperCreateAttempts = 0
+            helperNextCreateRetryAtMs = 0L
+            handoffCompleting = false
             ensureHandoffHelper(committed)
-            if (vbPlan != null && helperFailed) {
+            if (vbPlan != null && helper == null) {
                 // Arranged bridge requires the pre-aligned helper; without it fall back to the
                 // v95 adaptive window instead of risking a bridge that cuts off at its end.
                 AuraMixDiag.log("vocal bridge fallback: helper unavailable at begin")
@@ -2479,6 +2783,9 @@ class AuraMixManager(
             }
         }
         if (active.overlapMix && !synchronizing) {
+            // V3.9.63: helper 创建失败不再一次性判死刑；在 gate 提交截止前按节流重试，
+            // 把偶发的创建/准备失败从 v85 seek 回退里救回来。
+            if (helper == null && !helperFailed) ensureHandoffHelper(active)
             // v86: helper-player hand-off (zero gap). Returns true when the proxy was swapped
             // and this manager has been closed by the service.
             if (advanceHandoff(active, position, start, end)) return
@@ -2564,9 +2871,12 @@ class AuraMixManager(
 
     private fun ensureHandoffHelper(active: ActiveTransition) {
         if (helperFailed || helper != null) return
+        if (helperCreateAttempts >= HANDOFF_CREATE_MAX_ATTEMPTS) return
+        if (SystemClock.elapsedRealtime() < helperNextCreateRetryAtMs) return
         val host = handoffHost
         if (host == null) {
             helperFailed = true
+            AuraMixDiag.log("handoff helper create failed: host=null → v85 seek fallback")
             return
         }
         val start = active.plan.fadeStartMs ?: return
@@ -2578,6 +2888,7 @@ class AuraMixManager(
             helperFailed = true
             return
         }
+        val gateEnd = (gateStart + rampMs).coerceAtMost(end - 30L)
         val nextIndex = active.nextIndex
         if (!isQueuedNext(nextIndex, active.nextKey)) {
             helperFailed = true
@@ -2595,10 +2906,20 @@ class AuraMixManager(
             // v98: the bridge helper must reproduce the exact gain baked into the bridge tail
             // (B gain + bridge-only trim), not merely B's generic offline loudness gain.
             helperCtl.setOfflineGain(
-                bridgeGainDb ?: gainFrom(features["${identity(nextItem)}:${AudioEdge.HEAD.name}"]),
+                bridgeGainDb ?: gainFrom(headFeatureFor(nextItem)),
             )
-        } else if (bridgeGainDb != null) {
-            helperCtl.setFixedGain(bridgeGainDb)
+        } else {
+            // V3.9.68/V3.9.72: loudness-off overlap matches the head (boost or attenuate) to A's
+            // pre-window level; the helper must enter at the exact same gain so the final gate
+            // doesn't jump. After promotion setLoudness(false) clears this trim and the processor
+            // glides back to unity over its 4 s release pole.
+            val headGainDb = if (active.plan.vocalBridge == null) {
+                gain.headMix?.bGain?.takeIf { it.isFinite() && it > 0.0 }?.let { 20.0 * log10(it) }
+            } else {
+                null
+            }
+            val fixedDb = bridgeGainDb ?: headGainDb
+            if (fixedDb != null) helperCtl.setFixedGain(fixedDb)
         }
         val currentPos = runCatching { main.currentPosition }.getOrDefault(start)
         if (currentPos >= gateStart - 1_000L) {
@@ -2611,24 +2932,59 @@ class AuraMixManager(
         val headStartMs = (active.plan.nextStartMs + active.headOnsetMs).coerceAtLeast(0L)
         val startOffset = (currentPos - start).coerceIn(0L, active.plan.overlapMs)
         val initialPos = clampSeekTarget(nextItem, headStartMs + startOffset, 0L)
+        // V3.9.77: helper 侧门控渐入按 helper 自己的媒体时间 arm（映射同 alignHelper 的 desired：
+        // nextStart + onset + (mainPos − start)）。必须在 helper 解出第一块 PCM 之前就位：helper 从
+        // 创建起就被自己的音频线程静音，到窗口才 sin 渐入 — 不再靠主线程 tick 写 ExoPlayer volume。
+        val helperGateStart = headStartMs + (gateStart - start)
+        val helperGateEnd = helperGateStart + (gateEnd - gateStart)
+        helperCtl.armHandoffFadeIn(helperGateStart, helperGateEnd)
         val created = runCatching { host.createHandoffPlayer(items, nextIndex, initialPos, helperCtl) }.getOrNull()
         if (created == null) {
-            helperFailed = true
-            AuraMixDiag.log("handoff helper create failed → v85 seek fallback")
+            helperCreateAttempts++
+            val now = SystemClock.elapsedRealtime()
+            val canRetry = active.plan.vocalBridge == null &&
+                helperCreateAttempts < HANDOFF_CREATE_MAX_ATTEMPTS &&
+                currentPos < gateStart - HANDOFF_CREATE_RETRY_MARGIN_MS
+            if (canRetry) {
+                helperNextCreateRetryAtMs = now + HANDOFF_CREATE_RETRY_INTERVAL_MS
+                AuraMixDiag.log(
+                    "handoff helper create failed (attempt=$helperCreateAttempts/$HANDOFF_CREATE_MAX_ATTEMPTS) " +
+                        "pos=$currentPos gateStart=$gateStart → retry in ${HANDOFF_CREATE_RETRY_INTERVAL_MS}ms",
+                )
+            } else {
+                helperFailed = true
+                AuraMixDiag.log(
+                    "handoff helper create failed (attempt=$helperCreateAttempts) pos=$currentPos " +
+                        "gateStart=$gateStart → v85 seek fallback",
+                )
+            }
             return
         }
         helper = created
+        helperCreateAttempts = 0
+        helperNextCreateRetryAtMs = 0L
         helperGain = helperCtl
         helperFailed = false
         helperPlaying = false
-        helperAlignCompMs = HANDOFF_ALIGN_STARTUP_COMP_MS
+        helperAlignCompMs = 0L
         helperAlignLastSeekAtMs = 0L
         helperAlignLastErrMs = 0L
         helperAlignSeeks = 0
         helperAlignedLocked = false
+        helperAlignFrozenLogged = false
+        helperRestLogged = false
+        helperAlignLockedAtMs = 0L
+        helperSpeedCorrection = 1.0
+        helperAlignLastSpeedLogAtMs = 0L
+        helperAlignLastTargetSpeed = 1f
         handoffRampStarted = false
         handoffFastRampUntilMs = 0L
-        val gateEnd = (gateStart + rampMs).coerceAtMost(end - 30L)
+        handoffEqualPower = true
+        handoffCurveDecided = false
+        // V3.9.77: helper 的出声完全由它自己的音频线程门控（窗口前静音、窗口内 sin 渐入），
+        // ExoPlayer 音量从一开始就放在目标值：主线程无论卡顿多久，都不会出现「主路 gate 已衰减、
+        // helper 音量还停在 0」的淡出空洞，也不会在补 tick 时把 helper 瞬间推到满量。
+        runCatching { created.volume = helperTargetVolume() }
         // v89 fix: arm the gate window right when the helper is created (v86 timing). Delaying it
         // to gateStart-600 raced the renderer/AudioTrack write-ahead on devices with a large audio
         // buffer: the gate command arrived after PCM inside the ramp had already been queued at
@@ -2638,7 +2994,8 @@ class AuraMixManager(
         gain.armHandoffGateWindow(gateStart, gateEnd)
         AuraMixDiag.log(
             "handoff helper created: index=$nextIndex startPos=${initialPos}ms gate=${gateStart}..${gateEnd}ms " +
-                "plan=${start}..${end}ms items=${items.size} onsetMs=${active.headOnsetMs} " +
+                "helperGate=${helperGateStart}..${helperGateEnd}ms plan=${start}..${end}ms items=${items.size} " +
+                "onsetMs=${active.headOnsetMs} " +
                 "loud=${config.loudnessMatch} offGain=${helperCtl.offlineGainDb} " +
                 "fixedGain=${helperCtl.fixedGainDb} bridgeGainDb=${bridgeGainDb} " +
                 "bridgeMode=$bridgeMode gateArmedEarly=true",
@@ -2646,15 +3003,20 @@ class AuraMixManager(
     }
 
     /**
-     * Keeps the muted helper's content position locked to the audible overlap mix:
-     * desired(next-track media time) = nextStart + onset + (audible position - window start).
-     * Correction seeks are hidden behind P1 (helper is muted); the measured drift learns the
-     * seek restart latency so the next correction lands within a few milliseconds.
+     * v104: keeps the muted helper's content position locked to the audible overlap mix WITHOUT
+     * seeking. 真机日志（V3.9.60/61）证明：只要提前触发一次 seek，ExoPlayer 就会flush并重新
+     * 缓冲约 445 ms，之后的误差检查又把还没重启的瞬时位置当作新误差，连续 seek 最终耗尽了
+     * 机会并回退到 v85 卡顿路径。这里改用播放速率微调（Sonic 保调变速，最高 ±20%）把位置
+     * 连续追平：速率变化不会 flush 解码器、不会产生 BUFFERING、不会丢失音频时间轴。
+     *
+     *   desired(next-track media time) = nextStart + onset + (audible position - window start)
+     *   err = helperPos - desired  →  speed = mainSpeed * (1 - err / 900ms)，限幅 ±20%
+     *
+     * 误差进入 ±35 ms 后立刻回到 1x 并开始 300 ms 稳定计时；gate 前 1 秒冻结变速，保证
+     * 交接瞬间两者严格同速。
      */
     private fun alignHelper(active: ActiveTransition, h: ExoPlayer, position: Long, start: Long) {
-        // v92: wait until the overlap is audibly running; at start+0 the helper has not started
-        // advancing yet, so a zero error was a false 'locked' signal that hid the first drift.
-        if (position < start + 120L) return
+        if (position < start) return
         val gateStart = (active.plan.fadeEndMs ?: return) - handoffRampLeadMs(active.plan)
         val nextStart = active.plan.nextStartMs.coerceAtLeast(0L)
         val onset = active.headOnsetMs
@@ -2663,35 +3025,85 @@ class AuraMixManager(
         if (p2 < 0L) return
         val err = p2 - desired
         helperAlignLastErrMs = err
-        if (kotlin.math.abs(err) <= HANDOFF_ALIGN_TOLERANCE_MS) {
+        val now = SystemClock.elapsedRealtime()
+        val mainParams = runCatching { main.playbackParameters }.getOrNull()
+        val baseSpeed = (mainParams?.speed ?: 1f).coerceIn(0.25f, 4f)
+        val basePitch = (mainParams?.pitch ?: 1f).coerceIn(0.25f, 4f)
+        val withinTol = HandoffSpeedPolicy.remainsLocked(err, helperAlignedLocked)
+        val frozen = position >= gateStart - HANDOFF_ALIGN_STOP_LEAD_MS
+        if (withinTol) {
             if (!helperAlignedLocked) {
                 helperAlignedLocked = true
+                helperAlignLockedAtMs = now
                 AuraMixDiag.log(
                     "handoff helper locked: pos=$position desired=$desired p2=$p2 err=${err}ms " +
-                        "seeks=$helperAlignSeeks/$HANDOFF_ALIGN_MAX_SEEKS (tol=$HANDOFF_ALIGN_TOLERANCE_MS ms)",
+                        "mode=speed seeks=0 (tol=$HANDOFF_ALIGN_TOLERANCE_MS ms)",
+                )
+            }
+        } else if (!frozen) {
+            helperAlignedLocked = false
+            helperAlignLockedAtMs = 0L
+        }
+        // 接近 gate 时保持基础速率；已锁定的稳定计时在冻结前完成，冻结窗口内只做判定。
+        if (frozen) {
+            applyHelperSpeed(h, baseSpeed, basePitch)
+            if (helperAlignLockedAtMs == 0L && withinTol) helperAlignLockedAtMs = now
+            if (!helperAlignFrozenLogged) {
+                helperAlignFrozenLogged = true
+                AuraMixDiag.log(
+                    "handoff helper frozen: pos=$position desired=$desired p2=$p2 err=${err}ms " +
+                        "locked=$helperAlignedLocked speed=${(baseSpeed * 1000).roundToInt() / 1000.0}",
                 )
             }
             return
         }
-        helperAlignedLocked = false
-        // v91: stop correcting well before the gate window so the final seek has time to settle
-        // READY; keep measuring the residual error so the go/no-go check uses fresh data.
-        if (position >= gateStart - HANDOFF_ALIGN_STOP_LEAD_MS) return
-        val now = SystemClock.elapsedRealtime()
-        if (now - helperAlignLastSeekAtMs < HANDOFF_ALIGN_STEP_GUARD_MS) return
-        if (helperAlignSeeks >= HANDOFF_ALIGN_MAX_SEEKS) return
-        if (helperAlignLastSeekAtMs > 0L) {
-            // Both players advance at 1x, so the residual error equals comp - restart latency.
-            helperAlignCompMs = (helperAlignCompMs - err).coerceIn(0L, HANDOFF_ALIGN_COMP_MAX_MS)
+        // v105: 锁定后不再把速率直接丢回 1x 任其漂移；在死区外用温和的保持控制把误差
+        // 贴在 0 附近（真机日志里锁定后 3 秒内会漂到 -49ms，再抖动越界就丢掉 locked）。
+        val rawSpeed = if (helperAlignedLocked) {
+            HandoffSpeedPolicy.holdSpeed(err, baseSpeed)
+        } else {
+            HandoffSpeedPolicy.targetSpeed(err, baseSpeed)
         }
-        val target = (desired + helperAlignCompMs).coerceAtLeast(0L)
-        helperAlignLastSeekAtMs = now
-        helperAlignSeeks++
-        runCatching { h.seekTo(active.nextIndex, target) }
-        AuraMixDiag.log(
-            "handoff helper align #$helperAlignSeeks/$HANDOFF_ALIGN_MAX_SEEKS: p1=${position}ms desired=${desired}ms " +
-                "p2=${p2}ms err=${err}ms comp=${helperAlignCompMs}ms → seekTo=${target}ms",
-        )
+        // V3.9.76: 冻结前 REST_FADE_MS(400 ms) 起把速率修正线性渐隐回基础速率（即 gate 前 900 ms
+        // 开始收速）。Media3 的 setPlaybackParameters 要等 AudioTrack 里已排队的 PCM 播完才生效：
+        // 冻结瞬间若管道里还残留上一拍 -4% 的变速 PCM，helper 会继续被拖慢 20~30 ms——V3.9.75
+        // 真机日志 err 从冻结时 -10 ms 漂到 ramp 起点 -38 ms，gate 区两份副本错位近 40 ms。
+        // 提前收速后冻结窗口里只剩 1x PCM，gate 时的对齐误差回到冻结时的水平。
+        val keep = HandoffSpeedPolicy.restFade(position, gateStart)
+        val targetSpeed = HandoffSpeedPolicy.blendSpeed(rawSpeed, baseSpeed, keep)
+        if (keep < 1.0 && !helperRestLogged) {
+            helperRestLogged = true
+            AuraMixDiag.log(
+                "handoff helper rest: pos=$position desired=$desired p2=$p2 err=${err}ms " +
+                    "keep=${(keep * 100).roundToInt() / 100.0} → 冻结前 ${HandoffSpeedPolicy.REST_FADE_MS} ms 渐隐回基础速率",
+            )
+        }
+        applyHelperSpeed(h, targetSpeed, basePitch)
+        if (now - helperAlignLastSpeedLogAtMs >= 350L && (!helperAlignedLocked || abs(err) > HANDOFF_ALIGN_TOLERANCE_MS)) {
+            helperAlignLastSpeedLogAtMs = now
+            val corr = (targetSpeed / baseSpeed.coerceAtLeast(0.01f) - 1.0)
+            AuraMixDiag.log(
+                "handoff helper speed align: pos=$position desired=$desired p2=$p2 err=${err}ms " +
+                    "corr=${((corr * 1000).roundToInt() / 10.0)}% speed=${(targetSpeed * 1000).roundToInt() / 1000.0} " +
+                    "mode=speed seeks=0 locked=$helperAlignedLocked",
+            )
+        }
+    }
+
+    /** 只在目标速率/音调实际变化时下发，避免每 20 ms tick 无谓重建 Sonic 参数。 */
+    private fun applyHelperSpeed(h: ExoPlayer, speed: Float, pitch: Float) {
+        val clampedSpeed = speed.coerceIn(0.25f, 4f)
+        val clampedPitch = pitch.coerceIn(0.25f, 4f)
+        val desiredCorrection = if (clampedSpeed > 1e-4f) clampedSpeed / 1f else 1f
+        val cur = runCatching { h.playbackParameters }.getOrNull()
+        val targetForPlayback = clampedSpeed
+        val changed = cur == null ||
+            kotlin.math.abs(cur.speed - targetForPlayback) > 0.004f ||
+            kotlin.math.abs(cur.pitch - clampedPitch) > 0.004f
+        if (!changed) return
+        helperAlignLastTargetSpeed = targetForPlayback
+        helperSpeedCorrection = desiredCorrection.toDouble()
+        runCatching { h.setPlaybackParameters(PlaybackParameters(targetForPlayback, clampedPitch)) }
     }
 
     private fun helperTargetVolume(): Float =
@@ -2713,12 +3125,22 @@ class AuraMixManager(
         handoffRampStartAtMs = now
         handoffFastRampUntilMs = 0L
         handoffRampTargetVolume = helperTargetVolume()
-        runCatching { h.volume = 0f }
+        // 进入可听渐变前把 helper 锁回与主播放器相同的 1x（或用户倍速）参数，避免带着追齐
+        // 微调速率进入交接。
+        val mainParams = runCatching { main.playbackParameters }.getOrNull()
+        val baseSpeed = (mainParams?.speed ?: 1f).coerceIn(0.25f, 4f)
+        val basePitch = (mainParams?.pitch ?: 1f).coerceIn(0.25f, 4f)
+        runCatching { h.setPlaybackParameters(PlaybackParameters(baseSpeed, basePitch)) }
+        helperSpeedCorrection = 1.0
+        // V3.9.77: 不再从 0 开始逐 tick 推音量——helper 的渐入由它自己的音频线程按媒体时间完成
+        //（helperCtl.handoffFadeIn），这里只需要把 ExoPlayer 音量放到目标值。
+        runCatching { h.volume = handoffRampTargetVolume }
         AuraMixDiag.log(
             "handoff ramp start: pos=${position} end=${active.plan.fadeEndMs} ramp=${handoffRampMs(active.plan)}ms " +
                 "helperPos=${runCatching { h.currentPosition }.getOrDefault(-1L)}ms err=${helperAlignLastErrMs}ms " +
-                "targetVol=${(handoffRampTargetVolume * 100).roundToInt() / 100.0} alignSeeks=$helperAlignSeeks " +
-                "gate=${gain.handoffGate?.let { "${it.startUs / 1000}..${it.endUs / 1000}ms" } ?: "-"}",
+                "targetVol=${(handoffRampTargetVolume * 100).roundToInt() / 100.0} alignMode=speed " +
+                "gate=${gain.handoffGate?.let { "${it.startUs / 1000}..${it.endUs / 1000}ms" } ?: "-"} " +
+                "helperFadeIn=${helperGain?.handoffFadeIn?.let { "${it.startUs / 1000}..${it.endUs / 1000}ms" } ?: "cleared"}",
         )
     }
 
@@ -2760,8 +3182,39 @@ class AuraMixManager(
                 handoffGateArmed = true
                 AuraMixDiag.log("handoff gate armed (fallback) ${gateStart}..${gateEnd}ms pos=$position")
             }
+            // v105: 冻结窗口内速率已被强制回基础值并保持到 gate；此时只要残余误差在
+            // MAX_ERR 内即可放行，不再因为 ±60ms 附近的瞬时抖动丢掉 locked 而误判失败。
+            // 上一版真机日志：err=-49ms（<80ms）却因 locked=false 在 gate 前 420ms 回退 v85 seek。
+            val frozenNow = position >= gateStart - HANDOFF_ALIGN_STOP_LEAD_MS
+            // V3.9.75: 用冻结时的实测对齐误差定门控曲线（必须赶在 gate PCM 进入写前缓冲之前：
+            // 渲染器约超前可听位置 ~320 ms，冻结点距 gateStart 500 ms）。两份独立解码的副本
+            // 实测差 ~40 ms → 互不相关 → 必须等功率（cos/sin）互补，否则中点功率只剩 0.5（-3 dB）。
+            // 只有 |err| ≤ 5 ms 才认为逐样本对齐、走线性互补（避免中点 +3 dB 抬升）。
+            if (frozenNow && !handoffCurveDecided) {
+                handoffCurveDecided = true
+                handoffEqualPower = kotlin.math.abs(helperAlignLastErrMs) > HANDOFF_COHERENT_ERR_MS
+                gain.setHandoffGateCurve(handoffEqualPower)
+                // V3.9.77: helper 侧音频线程的 sin 渐入同步同一条曲线决定。
+                helperGain?.setHandoffFadeInCurve(handoffEqualPower)
+                // V3.9.78: 再按冻结时实测的 err 平移 helper 渐入窗（err<0 = helper 落后 → 窗口提前），
+                // 使主路 cos 与 helper sin 在可听时间轴上同起同止：V3.9.77 日志里 err 在
+                // 冻结/ramp 起点是 -25/-30 ms 与 -9/-27 ms，两份 300 ms 曲线错开 9~30 ms，
+                // 等功率和中点实际掉 0.7~1.5 dB，听感就是换主处「淡出淡入」的一下。
+                val shiftMs = helperAlignLastErrMs.coerceIn(
+                    -HANDOFF_FADE_IN_MAX_SHIFT_MS,
+                    HANDOFF_FADE_IN_MAX_SHIFT_MS,
+                )
+                helperGain?.shiftHandoffFadeIn(shiftMs)
+                AuraMixDiag.log(
+                    "handoff gate curve=${if (handoffEqualPower) "equal-power" else "linear"} " +
+                        "err=${helperAlignLastErrMs}ms pos=$position gate=$gateStart..$gateEnd " +
+                        "fadeInShift=${shiftMs}ms fadeInWindow=${helperGain?.handoffFadeIn?.let { "${it.startUs / 1000}..${it.endUs / 1000}" } ?: "cleared"}",
+                )
+            }
+            val speedSteady = frozenNow || (helperAlignedLocked && helperAlignLockedAtMs > 0L &&
+                now - helperAlignLockedAtMs >= HANDOFF_ALIGN_SETTLE_MS)
             val ready = helperPlaying && state == Player.STATE_READY && h.isPlaying &&
-                kotlin.math.abs(helperAlignLastErrMs) <= HANDOFF_ALIGN_MAX_ERR_MS
+                kotlin.math.abs(helperAlignLastErrMs) <= HANDOFF_ALIGN_MAX_ERR_MS && speedSteady
             // The main renderer writes ~320 ms ahead of the audible position, so gate PCM for
             // [gateStart, gateEnd] is already in the AudioTrack before `position` reaches gateStart.
             // Decide go/no-go BEFORE that point: a late failure would leave a baked-in fade to
@@ -2771,7 +3224,7 @@ class AuraMixManager(
                 failHandoff(
                     "helper not ready before gate commit (pos=$position gateStart=$gateStart " +
                         "state=$state playing=${h.isPlaying} helperPlayed=$helperPlaying " +
-                        "err=${helperAlignLastErrMs}ms seeks=$helperAlignSeeks/$HANDOFF_ALIGN_MAX_SEEKS)",
+                        "err=${helperAlignLastErrMs}ms locked=$helperAlignedLocked mode=speed seeks=0)",
                 )
                 return false
             }
@@ -2784,26 +3237,14 @@ class AuraMixManager(
             }
             return false
         }
-        // ---- complementary crossfade: helper volume 0 -> user volume while P1 gate 1 -> 0 ----
-        // Both gains are driven by the SAME audible media clock: P1's gate ramps on its media
-        // timestamps in [gateStart, gateEnd], the helper volume mirrors (pos - gateStart) / span.
-        // A late tick therefore catches up instead of leaving a level dip, and playback speed
-        // needs no special handling.
+        // ---- complementary crossfade: P1 的 media-time 门控 (cos) 1 -> 0 + helper 渐入 (sin) 0 -> 1 ----
+        // V3.9.77: helper 的 sin 渐入已下沉到它自己的音频处理器（helperCtl.handoffFadeIn，按 helper
+        // 自己的媒体时间推进），这里不再每 tick 写 ExoPlayer 的 volume。旧写法依赖主线程 20 ms
+        // 轮询：真机主线程卡顿（实测 20% 超预算帧、最大 600 ms）时，主路 gate 已在音频线程按媒体
+        // 时间衰减到近 0，helper 还停在 0（淡出）；下一个 tick frac 直接≈1 → 瞬间满量（淡入）。
+        // 现在两侧都由媒体时钟驱动，晚 tick 只推迟代理换主本身（听不出来）。
         val fast = handoffFastRampUntilMs > 0L
         val elapsed = now - handoffRampStartAtMs
-        val span = (gateEnd - gateStart).coerceAtLeast(1L)
-        val frac = if (fast) {
-            (elapsed.toFloat() / HANDOFF_FAST_RAMP_MS.toFloat()).coerceIn(0f, 1f)
-        } else {
-            ((position - gateStart + HANDOFF_VOLUME_LEAD_MS).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-        }
-        // v102: equal-power hand-off curve (sin on the helper, cos on the main gate). A linear
-        // complementary fade between two copies of the same next-track audio that are only
-        // aligned to within ExoPlayer seek jitter (~5-40 ms) loses ~3 dB at the midpoint — heard
-        // as a short "volume dip" exactly when the track switches. Equal-power keeps summed
-        // power flat for the decorrelated case and also fixes non-vocal hand-offs.
-        val vol = handoffRampTargetVolume * sin(frac * PI * 0.5).toFloat()
-        if (runCatching { h.volume }.getOrDefault(-1f) != vol) runCatching { h.volume = vol }
         val swapReady = if (fast) elapsed >= HANDOFF_FAST_RAMP_MS + 12L
             else position >= gateEnd + HANDOFF_SWAP_MARGIN_MS
         if (swapReady) {
@@ -2811,7 +3252,7 @@ class AuraMixManager(
             return false
         }
         if (elapsed > HANDOFF_RAMP_TIMEOUT_MS + handoffRampMs(active.plan)) {
-            failHandoff("ramp timeout elapsed=${elapsed}ms pos=$position frac=$frac")
+            failHandoff("ramp timeout elapsed=${elapsed}ms pos=$position")
             return false
         }
         return false
@@ -2825,7 +3266,7 @@ class AuraMixManager(
         AuraMixDiag.log(
             "handoff swap request: pos=$position end=${active.plan.fadeEndMs} helperPos=${helperPos}ms " +
                 "err=${helperAlignLastErrMs}ms rampElapsed=${if (handoffRampStarted) now - handoffRampStartAtMs else -1L}ms " +
-                "alignSeeks=$helperAlignSeeks state=${runCatching { h.playbackState }.getOrDefault(-1)}",
+                "alignMode=speed locked=$helperAlignedLocked state=${runCatching { h.playbackState }.getOrDefault(-1)}",
         )
         active.handoffAtMs = now
         helper = null
@@ -2835,7 +3276,11 @@ class AuraMixManager(
         handoffRampStarted = false
         handoffFastRampUntilMs = 0L
         handoffGateArmed = false
+        handoffEqualPower = true
+        handoffCurveDecided = false
+        handoffCompleting = true
         val ok = runCatching { host.completeHandoff(h, main, ctl) }.getOrDefault(false)
+        handoffCompleting = false
         if (!ok) {
             runCatching { h.volume = 0f; h.pause(); h.release() }
             helperFailed = true
@@ -2843,6 +3288,10 @@ class AuraMixManager(
             AuraMixDiag.log("handoff swap rejected by host → v85 seek fallback")
             return false
         }
+        AuraMixDiag.log(
+            "handoff swap committed: helperPos=${helperPos}ms pos=$position " +
+                "end=${active.plan.fadeEndMs} err=${helperAlignLastErrMs}ms",
+        )
         return true
     }
 
@@ -2853,10 +3302,14 @@ class AuraMixManager(
         helperFailed = true
         helperPlaying = false
         helperAlignedLocked = false
+        helperAlignLockedAtMs = 0L
         handoffRampStarted = false
         handoffFastRampUntilMs = 0L
         handoffGateArmed = false
+        handoffEqualPower = true
+        handoffCurveDecided = false
         helperAlignLastSeekAtMs = 0L
+        helperSpeedCorrection = 1.0
         gain.clearHandoffGate()
         if (h != null) runCatching { h.volume = 0f; h.pause(); h.release() }
         AuraMixDiag.log("handoff helper failed → v85 seek fallback: $reason")
@@ -2874,13 +3327,17 @@ class AuraMixManager(
         handoffRampStarted = false
         handoffFastRampUntilMs = 0L
         handoffGateArmed = false
-        helperAlignCompMs = HANDOFF_ALIGN_STARTUP_COMP_MS
+        handoffEqualPower = true
+        handoffCurveDecided = false
+        helperAlignCompMs = 0L
         helperAlignLastSeekAtMs = 0L
         helperAlignLastErrMs = 0L
         helperAlignSeeks = 0
+        helperAlignLockedAtMs = 0L
+        helperSpeedCorrection = 1.0
         if (h != null) runCatching { h.volume = 0f; h.pause(); h.release() }
         gain.clearHandoffGate()
-        if (hadWork) AuraMixDiag.log("handoff helper released ($reason)")
+        if (hadWork && !handoffCompleting) AuraMixDiag.log("handoff helper released ($reason)")
     }
 
     /** Audio thread observed the main renderer advancing to the next stream (write-ahead early). */
@@ -2918,6 +3375,9 @@ class AuraMixManager(
                 return
             }
         }
+        // V3.9.77: 主路已被 stream-change 强制静音（handoffStayMuted），helper 侧不能再等渐入门控
+        // 走完 —— 清掉它立即满量，下一 tick 立刻换主。
+        helperGain?.clearHandoffFadeIn()
         // Non-zero marker: next ticks ramp the helper at the fast rate and swap as soon as full.
         handoffFastRampUntilMs = now + HANDOFF_RAMP_TIMEOUT_MS
     }
@@ -2980,6 +3440,8 @@ class AuraMixManager(
                         handoffRampTargetVolume = helperTargetVolume()
                     }
                     runCatching { h.volume = handoffRampTargetVolume }
+                    // V3.9.77: 自然落到下一首时主路已经切流，helper 必须立刻满量（清掉媒体时间渐入门控）。
+                    helperGain?.clearHandoffFadeIn()
                     AuraMixDiag.log(
                         "landOnNext with ready helper → direct swap instead of corrective seek " +
                             "(rampStarted=$handoffRampStarted helperPos=${runCatching { h.currentPosition }.getOrDefault(-1L)}ms " +
@@ -3441,6 +3903,7 @@ class AuraMixManager(
     fun close() {
         closed = true
         sourceSwapPending = false
+        gain.realtimeInputEnergyEnabled = false
         releaseTailProbe("manager closed")
         tailProbeKey = null
         tailProbeBuffer = null
@@ -3457,6 +3920,7 @@ class AuraMixManager(
         loudnessJobKey = null
         loudnessSource?.release(); loudnessSource = null
         loudnessTriedAt.clear()
+        loudnessFailedAt.clear()
         cancelTransition()
         gain.cancelTransition()
         gain.streamChangeHook = null
@@ -3481,6 +3945,30 @@ class AuraMixManager(
         resetVocalBridgePrep("armed fade cancelled ($reason)")
         releaseHeadJob("armed fade cancelled ($reason)")
         AuraMixDiag.log("armed fade cancelled ($reason)")
+    }
+
+    /**
+     * 静音看门狗兜底：播放进度在走但 PCM 包络（门控 / 淡出）卡在 0 时，丢弃当前过渡与门控，
+     * 让处理器按 cancelRevision 把增益平滑拉回 1。正常情况下只在异常残留时调用。
+     */
+    fun recoverFromStuckSilence(reason: String): Boolean {
+        if (closed) return false
+        val hadWork = transition != null || helper != null || handoffRampStarted || synchronizing ||
+            gain.handoffActive || gain.handoffStayMuted || gain.handoffGate != null ||
+            gain.fadeOut != null || gain.pendingFadeIn != null || gain.headMix != null ||
+            gain.vocalBridge != null || gain.audioEnvelopeActive || gain.outputEnvelope < 0.01f
+        if (!hadWork) return false
+        val envBefore = gain.outputEnvelope
+        releaseHandoffHelper("stuck silence recovery: $reason")
+        cancelTransition()
+        gain.clearHandoffGate()
+        gain.cancelTransition()
+        handoffRampStarted = false
+        AuraMixDiag.log(
+            "stuck silence recovery: $reason envelope=${(envBefore * 100).roundToInt() / 100.0} " +
+                "transition=${transition != null} helper=${helper != null}",
+        )
+        return true
     }
 
     /**
@@ -3519,7 +4007,7 @@ class AuraMixManager(
         } ?: "-"} " +
             "handoff{ramp=$handoffRampStarted fast=${handoffFastRampUntilMs > 0L} failed=$helperFailed played=$helperPlaying " +
             "gateArmed=$handoffGateArmed bridge=${gain.replanBridge != null} locked=$helperAlignedLocked " +
-            "err=${helperAlignLastErrMs}ms comp=${helperAlignCompMs}ms seeks=$helperAlignSeeks " +
+            "err=${helperAlignLastErrMs}ms corr=$helperSpeedCorrection seeks=0 " +
             "gate=${gain.handoffActive}/${gain.handoffStayMuted} " +
             "window=${gain.handoffGate?.let { "${it.startUs / 1000}..${it.endUs / 1000}ms" } ?: "-"}}"
         AuraMixDiag.setRuntime(

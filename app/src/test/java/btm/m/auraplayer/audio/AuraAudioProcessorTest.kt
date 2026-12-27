@@ -179,4 +179,155 @@ class AuraAudioProcessorTest {
         }
         assertTrue("Expected anti-clipping peak <= 0.98, was $maxSample", maxSample <= 0.98f)
     }
+
+    @Test fun crossStreamOfflineGainSnapsOnFirstFrameWithoutSlowRamp() {
+        // 回归：上一首离线增益偏低（AAC -2.3dB）时，新曲（+4.3dB）首帧必须直接到位，
+        // 不能沿用旧 normGain 再走 250ms attack，导致切歌开头明显变小。
+        val ctrl = AuraMixGainController().apply {
+            setLoudness(true, -16.0)
+            setOfflineGain(-2.3)
+        }
+        val p = AuraAudioProcessor({ DspConfig(bypass = true) }, mix = ctrl).apply {
+            configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_FLOAT))
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
+        }
+        val oldGain = 10.0.pow(-2.3 / 20.0)
+        val oldIn = ByteBuffer.allocateDirect(480 * 2 * 4).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(480) { oldIn.putFloat(0.25f); oldIn.putFloat(0.25f) }
+        oldIn.flip()
+        val oldBytes = ByteArray(oldIn.remaining()).also { oldIn.get(it) }
+        val oldOut = ByteBuffer.wrap(process(p, oldBytes)).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0.25 * oldGain, oldOut.float.toDouble(), 0.002)
+
+        p.onStreamChanged()
+        ctrl.setOfflineGain(4.3)
+        val newGain = 10.0.pow(4.3 / 20.0)
+        val newIn = ByteBuffer.allocateDirect(480 * 2 * 4).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(480) { newIn.putFloat(0.10f); newIn.putFloat(0.10f) }
+        newIn.flip()
+        val newBytes = ByteArray(newIn.remaining()).also { newIn.get(it) }
+        val newOut = ByteBuffer.wrap(process(p, newBytes)).order(ByteOrder.LITTLE_ENDIAN)
+        val first = newOut.float.toDouble()
+        assertEquals("first frame must already use next track gain", 0.10 * newGain, first, 0.002)
+        assertEquals("within ±0.5dB of target", 0.10 * newGain, first, 0.10 * newGain * 0.06)
+    }
+
+    private fun handoffGateMidpointOutput(ctrl: AuraMixGainController, inputAmp: Float = 0.2f): Double {
+        val p = AuraAudioProcessor({ DspConfig(bypass = true) }, mix = ctrl).apply {
+            configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_FLOAT))
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
+            setChunkPresentationTimeUs(100_000L) // 50% through the 0..200ms gate
+        }
+        val input = ByteBuffer.allocateDirect(2 * 4).order(ByteOrder.LITTLE_ENDIAN)
+        input.putFloat(inputAmp); input.putFloat(inputAmp)
+        input.flip()
+        val raw = ByteArray(input.remaining()).also { input.get(it) }
+        val out = ByteBuffer.wrap(process(p, raw)).order(ByteOrder.LITTLE_ENDIAN)
+        return out.float.toDouble()
+    }
+
+    @Test fun handoffGateDefaultsToEqualPowerCurveForMisalignedCopies() {
+        // V3.9.75 回归：主/helper 是两份独立解码的同曲副本，真机实测错位 ~41ms（互不相关）。
+        // 线性互补在此时中点功率只剩 0.5（约 -3 dB 下陷，“音量骤减再恢复”）。
+        // 默认门控必须是等功率：中点 cos(π/4)=0.707，与 helper 的 sin(π/4) 合成 cos²+sin²=1。
+        val ctrl = AuraMixGainController()
+        ctrl.armHandoffGateWindow(0L, 200L)
+        assertEquals("equal-power gate midpoint must be cos(π/4)=0.707", 0.2 * 0.7071, handoffGateMidpointOutput(ctrl), 0.01)
+    }
+
+    @Test fun handoffGateLinearComplementOnlyWhenExplicitlySelectedForCoherentCopies() {
+        // 只有实测 |err| ≤ 5 ms（逐样本对齐）才显式选线性互补：中点 0.5，主+helper 总和恒为 1 不抬升。
+        val ctrl = AuraMixGainController()
+        ctrl.armHandoffGateWindow(0L, 200L, equalPower = false)
+        assertEquals("linear gate midpoint must be 0.5, not 0.707", 0.2 * 0.5, handoffGateMidpointOutput(ctrl), 0.01)
+    }
+
+    @Test fun setHandoffGateCurveReissuesCommandOnlyWhenCurveChanges() {
+        // 冻结时按实测对齐误差切换曲线：同值不重发（seq 不变），不同值重发（seq 递增让音频线程下一块采纳）。
+        val ctrl = AuraMixGainController()
+        ctrl.armHandoffGateWindow(0L, 200L)
+        val first = ctrl.handoffGate!!
+        assertTrue("默认等功率", first.equalPower)
+        ctrl.setHandoffGateCurve(true)
+        assertEquals("同值不应重发命令", first.seq, ctrl.handoffGate!!.seq)
+        ctrl.setHandoffGateCurve(false)
+        assertFalse(ctrl.handoffGate!!.equalPower)
+        assertTrue("换曲线要新 seq 让音频线程重新采纳", ctrl.handoffGate!!.seq > first.seq)
+        assertEquals("窗口边界保持不变", first.startUs to first.endUs, ctrl.handoffGate!!.startUs to ctrl.handoffGate!!.endUs)
+    }
+
+    private fun helperFadeInOutputAt(ctrl: AuraMixGainController, timeUs: Long, amp: Float = 0.2f): Double {
+        val p = AuraAudioProcessor({ DspConfig(bypass = true) }, mix = ctrl).apply {
+            configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_FLOAT))
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
+            setChunkPresentationTimeUs(timeUs)
+        }
+        val input = ByteBuffer.allocateDirect(2 * 4).order(ByteOrder.LITTLE_ENDIAN)
+        input.putFloat(amp); input.putFloat(amp)
+        input.flip()
+        val raw = ByteArray(input.remaining()).also { input.get(it) }
+        val out = ByteBuffer.wrap(process(p, raw)).order(ByteOrder.LITTLE_ENDIAN)
+        return out.float.toDouble()
+    }
+
+    @Test fun helperFadeInGateIsSilentBeforeWindowRampsSinAndStaysFullAfter() {
+        // V3.9.77 回归：helper 侧门控渐入下沉到 helper 自己的音频线程/媒体时间（不再靠主线程
+        // tick 写 ExoPlayer volume）。窗口前（ExoPlayer 音量已在目标值）必须绝对静音，窗口中点
+        // sin(π/4)=0.707 与主路 gate 的 cos 互补，窗口后满量。
+        val ctrl = AuraMixGainController()
+        ctrl.armHandoffFadeIn(1_000L, 1_200L)
+        assertEquals("before window must be silent", 0.0, helperFadeInOutputAt(ctrl, 900_000L), 1e-6)
+        assertEquals("midpoint must be sin(π/4)=0.707", 0.2 * 0.7071, helperFadeInOutputAt(ctrl, 1_100_000L), 0.01)
+        assertEquals("after window must be unity", 0.2, helperFadeInOutputAt(ctrl, 1_250_000L), 0.005)
+    }
+
+    @Test fun helperFadeInGateLinearCurveOnlyWhenSelected() {
+        // 与主门控同一套规则：|err|≤5ms 逐样本对齐时才用线性互补（中点 0.5）。
+        val ctrl = AuraMixGainController()
+        ctrl.armHandoffFadeIn(0L, 200L, equalPower = false)
+        assertEquals("linear midpoint must be 0.5", 0.2 * 0.5, helperFadeInOutputAt(ctrl, 100_000L), 0.01)
+    }
+
+    @Test fun clearHelperFadeInOpensGainImmediatelyForStreamCutHandoff() {
+        // 主路已被 stream-change 强制静音（handoffStayMuted）时必须立刻满量，不能等渐入窗口走完。
+        val ctrl = AuraMixGainController()
+        ctrl.armHandoffFadeIn(1_000L, 1_200L)
+        assertEquals(0.0, helperFadeInOutputAt(ctrl, 500_000L), 1e-6)
+        ctrl.clearHandoffFadeIn()
+        assertEquals("cleared fade-in must restore full gain at once", 0.2, helperFadeInOutputAt(ctrl, 500_000L), 0.005)
+    }
+
+    @Test fun sameTrackFlushKeepsLiveLoudnessGainInsteadOfFallingBackToUnity() {
+        // 回归：同一首歌内的 flush（换主/切源后重选音轨、seek 等）会把实时响度 normGain 打回 1.0，
+        // 听感就是切歌瞬间“音量先掉一下再爬回来”。同曲 flush 必须接续当前增益，跨曲才重新起步。
+        val ctrl = AuraMixGainController().apply { setLoudness(true, -16.0) }
+        val p = AuraAudioProcessor({ DspConfig(bypass = true) }, mix = ctrl).apply {
+            configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_FLOAT))
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
+        }
+        fun tone(frames: Int, amp: Float = 0.03f): ByteArray {
+            val bb = ByteBuffer.allocateDirect(frames * 2 * 4).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames) {
+                val v = (amp * kotlin.math.sin(2.0 * Math.PI * 440.0 * i / 48000.0)).toFloat()
+                bb.putFloat(v); bb.putFloat(v)
+            }
+            bb.flip()
+            return ByteArray(bb.remaining()).also { bb.get(it) }
+        }
+        fun peakFloats(bytes: ByteArray): Float {
+            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            var m = 0f
+            while (bb.remaining() >= 4) { val v = kotlin.math.abs(bb.float); if (v > m) m = v }
+            return m
+        }
+        // 3 秒很轻的正弦让实时响度表（400ms 一块、3 块后开始校正）把 normGain 明显抬过 1.0
+        process(p, tone(48000 * 3))
+        val before = peakFloats(process(p, tone(4800)))
+        assertTrue("live loudness gain should have raised the level (before=$before)", before > 0.045f)
+        // 同曲 flush（不调 onStreamChanged）：增益接续，而不是回落成 1.0 倍（输入峰值 0.03）
+        p.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        val after = peakFloats(process(p, tone(4800)))
+        assertTrue("same-track flush must keep live gain (before=$before after=$after)", after > before * 0.7f)
+        assertTrue("same-track flush must not fall back to unity (after=$after)", after > 0.045f)
+    }
 }

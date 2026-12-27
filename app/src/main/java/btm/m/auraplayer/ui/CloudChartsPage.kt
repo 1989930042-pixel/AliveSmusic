@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -158,15 +162,17 @@ internal fun CloudHomeChartsRow(
     bannerTheme: HomeBannerTheme? = null,
     isBlurBg: Boolean = false,
 ) {
+    val played = remember { mutableSetOf<String>() }
     LazyRow(
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(charts, key = { it.stableKey }) { chart ->
+        itemsIndexed(charts, key = { _, chart -> chart.stableKey }) { index, chart ->
             CloudHomeChartCard(
                 chart = chart,
                 bannerTheme = bannerTheme,
                 isBlurBg = isBlurBg,
+                modifier = Modifier.homeStaggerReveal(played, chart.stableKey, index),
             )
         }
     }
@@ -177,6 +183,7 @@ private fun CloudHomeChartCard(
     chart: CloudChartCard,
     bannerTheme: HomeBannerTheme? = null,
     isBlurBg: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val title = chart.title
     val frequency = chartFrequencyText(chart.updateFrequency)
@@ -213,7 +220,7 @@ private fun CloudHomeChartCard(
         containerColor = tintedSurface,
     )
     SeamlessCard(
-        modifier = Modifier.width(264.dp).then(seamlessSource?.modifier ?: Modifier),
+        modifier = modifier.width(264.dp).then(seamlessSource?.modifier ?: Modifier),
         cornerRadius = 22.dp,
         insideMargin = PaddingValues(13.dp),
         colors = CardDefaults.defaultColors(color = tintedSurface),
@@ -325,12 +332,10 @@ private fun CloudHomeChartCard(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
-                        Box(
-                            Modifier
-                                .fillMaxWidth(barFraction)
-                                .height(10.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.09f else 0.065f)),
+                        GrowingChartPlaceholderBar(
+                            fraction = barFraction,
+                            index = idx,
+                            tint = MiuixTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.09f else 0.065f),
                         )
                     }
                 }
@@ -339,6 +344,71 @@ private fun CloudHomeChartCard(
     }
 }
 
+
+@Composable
+private fun GrowingChartPlaceholderBar(
+    fraction: Float,
+    index: Int,
+    tint: Color,
+) {
+    val staticAod = LocalStaticAod.current
+    val progress = remember(fraction, index) { Animatable(if (staticAod) fraction else 0f) }
+    LaunchedEffect(fraction, index, staticAod) {
+        if (staticAod) {
+            progress.snapTo(fraction)
+        } else {
+            progress.snapTo(0f)
+            delay(index * 55L)
+            progress.animateTo(fraction, tween(420, easing = FastOutSlowInEasing))
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth(progress.value.coerceIn(0f, 1f))
+            .height(10.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(tint),
+    )
+}
+
+@Composable
+private fun ChartListSkeleton() {
+    val pulse = rememberSkeletonPulse()
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        AuraSkeletonBlock(Modifier.width(118.dp).height(24.dp), pulse = pulse)
+        repeat(2) {
+            SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.dp, insideMargin = PaddingValues(13.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(13.dp),
+                ) {
+                    AuraSkeletonBlock(
+                        Modifier.size(84.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        pulse = pulse,
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        AuraSkeletonBlock(Modifier.fillMaxWidth(.56f), pulse = pulse)
+                        AuraSkeletonBlock(Modifier.fillMaxWidth(.82f), pulse = pulse)
+                        AuraSkeletonBlock(Modifier.fillMaxWidth(.68f), pulse = pulse)
+                    }
+                }
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            repeat(2) {
+                SeamlessCard(Modifier.weight(1f), cornerRadius = 20.dp, insideMargin = PaddingValues(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        AuraSkeletonBlock(Modifier.fillMaxWidth().aspectRatio(1f), shape = RoundedCornerShape(14.dp), pulse = pulse)
+                        AuraSkeletonBlock(Modifier.fillMaxWidth(.66f), pulse = pulse)
+                        AuraSkeletonBlock(Modifier.fillMaxWidth(.42f), pulse = pulse)
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun CloudChartsPage(
@@ -400,8 +470,14 @@ internal fun CloudChartsPage(
         }
     }
     val visibleGroups = groups.getOrNull(selectedTab.coerceAtMost(groups.size) - 1)?.let { listOf(it) } ?: groups
+    // 榜单加载态与内容态之间统一用 280ms 内容淡入/淡出状态机，避免空态硬切。
+    val chartContentKey = loading to groups.map { it.key + ":" + it.charts.size }
+    val chartContentFade = rememberContentFade(
+        targetKey = chartContentKey,
+        empty = loading && groups.isEmpty(),
+    )
 
-    PullToRefresh(
+    AuraPullToRefresh(
         isRefreshing = isRefreshing,
         onRefresh = { isRefreshing = true },
         modifier = Modifier.fillMaxSize(),
@@ -419,13 +495,15 @@ internal fun CloudChartsPage(
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val columns = if (maxWidth >= 640.dp) 3 else 2
             WheelLazyColumn(
-                modifier = pageContentModifier(),
+                modifier = pageContentModifier().contentFade(chartContentFade),
                 contentPadding = padding,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                if (groups.isEmpty() && loading || failed && groups.none { group -> group.charts.any { it.artwork.isNotBlank() } }) {
+                if (groups.isEmpty() && loading) {
+                    item("charts_skeleton") { ChartListSkeleton() }
+                } else if (failed && groups.none { group -> group.charts.any { it.artwork.isNotBlank() } }) {
                     item("charts_error") {
-                        CloudPagingFooter(loading, failed) { refresh(true) }
+                        CloudPagingFooter(false, true) { refresh(true) }
                     }
                 }
                 visibleGroups.forEachIndexed { groupIndex, group ->
@@ -440,23 +518,23 @@ internal fun CloudChartsPage(
                     if (group.featured) {
                         val flagship = charts.take(4)
                         val secondary = charts.drop(4)
-                        items(flagship, key = { "flagship_${it.stableKey}" }) { chart ->
+                        itemsIndexed(flagship, key = { _, it -> "flagship_${it.stableKey}" }) { _, chart ->
                             CloudChartFeaturedCard(chart = chart)
                         }
                         if (secondary.isNotEmpty()) {
                             val rows = secondary.chunked(columns)
-                            items(rows.indices.toList(), key = { "featured_grid_$it" }) { rowIndex ->
+                            itemsIndexed(rows, key = { i, _ -> "featured_grid_$i" }) { _, rowItems ->
                                 CloudChartGridRow(
-                                    items = rows[rowIndex],
+                                    items = rowItems,
                                     columns = columns,
                                 )
                             }
                         }
                     } else {
                         val rows = charts.chunked(columns)
-                        items(rows.indices.toList(), key = { "${group.key}_grid_$it" }) { rowIndex ->
+                        itemsIndexed(rows, key = { i, _ -> "${group.key}_grid_$i" }) { _, rowItems ->
                             CloudChartGridRow(
-                                items = rows[rowIndex],
+                                items = rowItems,
                                 columns = columns,
                             )
                         }

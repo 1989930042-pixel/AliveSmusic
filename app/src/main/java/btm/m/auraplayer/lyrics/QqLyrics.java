@@ -106,7 +106,7 @@ final class QqLyrics {
         // Several credited names and none of them on the best result: the search ranked on the
         // wrong one. Asked again by the title and the album, as HyperLyrics Enhanced does.
         if (!p.passes() && w.multiCredit() && (p.candidate == null || !p.artistMatched)) {
-            List<LyricMatch.Candidate> more = search(joined(q.title, q.album), answered);
+            List<LyricMatch.Candidate> more = search(joined(TrackName.untranslated(q.title), q.album), answered);
             LyricMatch.Pick retry = LyricMatch.best(more, w);
             if (retry.score > p.score) p = retry;
         }

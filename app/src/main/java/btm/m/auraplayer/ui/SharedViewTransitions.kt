@@ -87,7 +87,35 @@ private fun seamlessRecoverSpec(speed: Float) = spring<Float>(
 )
 
 /** One source and one animation owner per navigation entry, within the existing Activity. */
-internal class SeamlessSource(val bounds: () -> Rect?, val layer: GraphicsLayer, val card: SeamlessCardGeometry?)
+internal class SeamlessSource(
+    private val boundsProvider: () -> Rect?,
+    val layer: GraphicsLayer,
+    val card: SeamlessCardGeometry?,
+) {
+    private var lastBounds: Rect? = null
+
+    /**
+     * 读取源卡片当前 bounds；源节点在退出期间被移除/重组导致暂时拿不到时，
+     * 退回本次转场最近一次有效的矩形，避免返回动画目标突然丢失或跳到 (0,0)。
+     */
+    fun bounds(): Rect? {
+        val fresh = runCatching { boundsProvider() }.getOrNull()?.takeIf { it.width > 0f && it.height > 0f }
+        if (fresh != null) {
+            lastBounds = fresh
+            return fresh
+        }
+        return lastBounds
+    }
+}
+
+/** 转场退出动画期间保留最后一次非空数据，避免页面数据先被清空导致内容瞬间消失。 */
+@Composable
+internal fun <T : Any> rememberLastNonNull(value: T?): T? {
+    val holder = remember { arrayOfNulls<Any>(1) }
+    if (value != null) holder[0] = value
+    @Suppress("UNCHECKED_CAST")
+    return (holder[0] as? T) ?: value
+}
 
 private data class SeamlessCorners(val topLeft: Float, val topRight: Float, val bottomRight: Float, val bottomLeft: Float) {
     constructor(radius: Float) : this(radius, radius, radius, radius)
@@ -162,7 +190,10 @@ internal class SeamlessEntry(val source: SeamlessSource, val initialBounds: Rect
 
     suspend fun close(initialVelocity: Float = 0f, effectOrigin: Float? = null) {
         // Retain the gesture's target through commit; do not retarget the final approach.
-        if (effectOrigin == null || returnBounds == null) returnBounds = source.bounds()
+        // bounds 兜底：source 节点已分离时沿用最近一次有效矩形（手势中已保存的 returnBounds 不覆盖）。
+        if (effectOrigin == null || returnBounds == null) {
+            source.bounds()?.let { returnBounds = it }
+        }
         // Geometry already follows the finger. Start visual exit at fully clear/opaque
         // on release, rather than jumping to the opacity of the partially closed rect.
         returnEffectOrigin = effectOrigin?.coerceAtLeast(.001f)
@@ -754,7 +785,7 @@ internal fun SeamlessPredictiveBack(entry: SeamlessEntry?, enabled: Boolean, max
         active.releaseVelocity = 0f
         var lastProgress = startProgress
         var lastTime = 0L
-        active.returnBounds = active.source.bounds()
+        active.source.bounds()?.let { active.returnBounds = it }
         active.gesturing = true
         btm.m.auraplayer.data.SeamlessAnimationBooster.boost(view, critical = false, durationMs = 600L)
         try {
@@ -880,7 +911,7 @@ private val SEAMLESS_LIGHT_ROUTES = setOf(
     "theme", "navigation_material", "alive_material", "kugou_login", "floating_lyrics",
     "island_lyrics", "floating_lyrics_material", "cutout_ring", "rear_screen", "llm_translation",
     "audio_effects", "effect_library", "effect_custom", "effect_online", "blocked_songs",
-    "downloads", "aura_sing", "aura_sing_downloads", "aura_sing_cache", "spatial_cover_downloads",
+    "downloads", "spatial_cover_downloads",
     "spatial_cover_cache", "home_order", "switch_user", "qq_switch_user", "performance_monitor",
     "diagnostics", "crash_logs",
     "software_update", "update_log", "donate", "about", "login", "qq_login",

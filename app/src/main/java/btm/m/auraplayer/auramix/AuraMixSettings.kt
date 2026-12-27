@@ -69,7 +69,12 @@ class AuraMixSettings(context: Context) {
             )
         }
         mutable.value = next
-        gain.setLoudness(next.loudnessMatch, next.targetLufs)
+        // 只调整过渡时长/强度时不要清掉正在生效的电平匹配增益；切换响度开关才重置。
+        gain.setLoudness(
+            next.loudnessMatch,
+            next.targetLufs,
+            clearFixedTrim = next.loudnessMatch != before.loudnessMatch || next.loudnessMatch,
+        )
         prefs.edit().putBoolean("transition_enabled_v2", next.enabled).putString("mode", next.mode.name)
             .putLong("duration", next.durationMs).putLong("overlapDuration", next.overlapDurationMs)
             .putBoolean("auto", next.autoCalculate)

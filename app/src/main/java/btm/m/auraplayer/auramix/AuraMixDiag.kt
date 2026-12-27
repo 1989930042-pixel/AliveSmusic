@@ -34,6 +34,8 @@ object AuraMixDiag {
     private const val MAX_FILE_BYTES = 3L * 1024L * 1024L
     private const val KEEP_BYTES = 1_000_000
     private const val REPORT_MAX_LINES = 3_500
+    /** V3.9.77: 诊断包给混音节的字符预算只有 4 万；这里先按字符裁剪，保证导出的是**最新**日志。 */
+    private const val REPORT_MAX_CHARS = 34_000
 
     private val lock = Any()
     private val lines = ArrayDeque<String>(MAX_MEMORY_LINES)
@@ -116,7 +118,19 @@ object AuraMixDiag {
         }.orEmpty()
         val raw = if (fileText.isNotBlank()) fileText else synchronized(lock) { lines.joinToString("\n") }
         val rawLines = raw.lines()
-        val body = if (rawLines.size > REPORT_MAX_LINES) rawLines.takeLast(REPORT_MAX_LINES).joinToString("\n") else raw
+        // V3.9.77: 先按行数裁，再按字符预算从**末尾**往前取——诊断包里的混音节只保留前 4 万字符，
+        // 旧实现取的是最新 3500 行的**开头**，结果一整节都是几小时前的旧进程日志，真正要看的
+        // 本次过渡反而被截没了。
+        val lineStart = (rawLines.size - REPORT_MAX_LINES).coerceAtLeast(0)
+        var chars = 0
+        var tailStart = rawLines.size
+        while (tailStart > lineStart) {
+            val len = rawLines[tailStart - 1].length + 1
+            if (chars + len > REPORT_MAX_CHARS) break
+            chars += len
+            tailStart--
+        }
+        val body = rawLines.subList(tailStart, rawLines.size).joinToString("\n")
         return buildString {
             appendLine("==== AliveSmusic 混音衔接诊断日志 ====")
             appendLine("time=${SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())}")
@@ -126,6 +140,7 @@ object AuraMixDiag {
             )
             appendLine("runtime=${runtime.ifBlank { "-" }}")
             appendLine("---- AURAMIX events (oldest → newest, ${rawLines.size} lines total) ----")
+            if (tailStart > 0) appendLine("…（已省略较早的 $tailStart 行，以下为最新 ${rawLines.size - tailStart} 行）")
             append(body)
             if (!body.endsWith("\n")) appendLine()
         }

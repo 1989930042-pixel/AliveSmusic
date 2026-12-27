@@ -6,7 +6,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.*
 import btm.m.auraplayer.audio.usb.UsbExclusiveAudioSink
 import btm.m.auraplayer.auramix.AuraMixGainController
-import btm.m.auraplayer.sing.AuraSingEngine
+import btm.m.auraplayer.vocalsep.VocalSepManager
+import btm.m.auraplayer.vocalsep.VocalSeparationProcessor
 
 /**
  * 强制走 PCM 解码路径，即使外接/蓝牙设备声称支持硬件 Offload。
@@ -20,7 +21,6 @@ import btm.m.auraplayer.sing.AuraSingEngine
 class EffectsRenderersFactory(
     context: Context,
     private val store: EffectsStore,
-    private val auraSing: AuraSingEngine? = null,
     private val auraMixGain: AuraMixGainController? = null,
     private val onUsbSinkCreated: (UsbExclusiveAudioSink) -> Unit = {},
     /**
@@ -42,17 +42,32 @@ class EffectsRenderersFactory(
     }
 
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink {
+        // 实时 MSS 人声/伴奏分离：每台播放器各自持有独立 TFLite 引擎（AuraMix 副播放器不能共享解释器）。
+        // 作为 Media3 音频处理器挂在默认 PCM sink 前段；关闭时处理器按字节直通，不改变输出格式。
+        val vocalSep = VocalSeparationProcessor(
+            engineProvider = VocalSepManager.engineProvider(),
+            onUnavailable = { reason ->
+                btm.m.auraplayer.playback.PlaybackDiag.log("VOCAL", "vsep unavailable: $reason")
+            },
+            fallbackEngineProvider = VocalSepManager.cpuFallbackProvider(),
+            onHardwareFallback = { backend, reason ->
+                VocalSepManager.onHardwareFallback(backend, reason)
+            },
+        )
+        VocalSepManager.attach(vocalSep)
         // 浮点 AudioTrack 输出只在 24/32bit 高解析源上启用；部分机型 float 输出通道起播后不排空/不推进播放头，
         // 统一走整数 PCM（16bit）输出，与已验证稳定的参考实现保持一致。
         val defaultSink = if (safeMode) {
             DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(false)
                 .setEnableAudioOutputPlaybackParameters(false)
+                .setAudioProcessors(arrayOf(vocalSep))
                 .build()
         } else {
             DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(false)
                 .setEnableAudioOutputPlaybackParameters(true)
+                .setAudioProcessors(arrayOf(vocalSep))
                 .setAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context)
                     .setAudioTrackBufferSizeProvider(EffectsAudioBufferSizeProvider()).build())
                 .build()
@@ -72,7 +87,6 @@ class EffectsRenderersFactory(
         return ProcessingAudioSink(
             sink = usbSink,
             waveform = store.outputWaveform,
-            auraSing = auraSing,
             smartStyle = { store.activeSmartStyle },
             trackGeneration = { store.trackGeneration },
             onSmartConfig = { store.liveSmartConfig = it },

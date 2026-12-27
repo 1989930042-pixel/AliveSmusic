@@ -29,6 +29,19 @@ class NowPlayingSettingsTest {
         assertTrue(expected.fullscreenGlass)
         assertTrue(expected.showBufferedProgress)
         assertFalse(expected.lyricSizeInMoreSheet)
+        assertFalse(expected.singAndTranslationInMoreSheet)
+        assertFalse(expected.vocalSepInMoreSheet)
+    }
+
+    @Test fun translationAndVocalSeparationMoreSheetSwitchesAreIndependent() {
+        val translationOnly = NowPlayingCodec.decode("""{"singAndTranslationInMoreSheet":true,"vocalSepInMoreSheet":false}""")
+        assertTrue(translationOnly.singAndTranslationInMoreSheet)
+        assertFalse(translationOnly.vocalSepInMoreSheet)
+
+        val separationOnly = NowPlayingCodec.decode("""{"singAndTranslationInMoreSheet":false,"vocalSepInMoreSheet":true}""")
+        assertFalse(separationOnly.singAndTranslationInMoreSheet)
+        assertTrue(separationOnly.vocalSepInMoreSheet)
+        assertTrue(NowPlayingCodec.decode(NowPlayingCodec.encode(separationOnly)).vocalSepInMoreSheet)
     }
 
     @Test fun everyThemeAnimationAndToggleSurvivesRestart() {

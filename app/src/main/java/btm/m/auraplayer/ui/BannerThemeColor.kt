@@ -20,6 +20,7 @@ import btm.m.auraplayer.data.MotionPhotoSupport
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import coil3.request.CachePolicy
 import coil3.request.allowHardware
 import coil3.toBitmap
 import kotlinx.coroutines.CoroutineScope
@@ -76,7 +77,76 @@ private data class ExtractedDominantLab(
 )
 
 private const val THEME_CACHE_LIMIT = 64
+private const val THEME_PREFS_NAME = "aura.banner.theme.lab"
+private const val THEME_PERSIST_LIMIT = 72
 private val extractedLabCache = LinkedHashMap<String, ExtractedDominantLab>(16, 0.75f, true)
+
+private fun trimExtractedLabCacheLocked() {
+    while (extractedLabCache.size > THEME_CACHE_LIMIT) {
+        val oldest = extractedLabCache.entries.firstOrNull()?.key ?: break
+        extractedLabCache.remove(oldest)
+    }
+}
+
+/** 持久化 Oklab 主色：冷启动时私人 FM/首页卡直接命中主题，不再为取色重新下载或计算。 */
+private fun persistBannerLab(context: Context, uri: String, lab: ExtractedDominantLab) {
+    if (uri.isBlank()) return
+    runCatching {
+        val prefs = context.applicationContext.getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
+        val all = prefs.all
+        val editor = prefs.edit()
+        if (uri !in all && all.size >= THEME_PERSIST_LIMIT) {
+            all.keys.take((all.size - THEME_PERSIST_LIMIT + 12).coerceAtLeast(1)).forEach { editor.remove(it) }
+        }
+        // Oklab L/unitA/unitB/chroma/lowerL/lowerA/lowerB 共 7 个 float，逗号分隔。
+        val value = listOf(
+            lab.l, lab.unitA, lab.unitB, lab.chroma, lab.lowerL, lab.lowerA, lab.lowerB,
+        ).joinToString(",")
+        editor.putString(uri, value).apply()
+    }
+}
+
+private fun readPersistedBannerLab(context: Context, uri: String): ExtractedDominantLab? {
+    val raw = runCatching {
+        context.applicationContext.getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE).getString(uri, null)
+    }.getOrNull() ?: return null
+    val values = raw.split(',').mapNotNull { it.toFloatOrNull() }
+    if (values.size != 7 || values.any { !it.isFinite() }) return null
+    return ExtractedDominantLab(
+        l = values[0],
+        unitA = values[1],
+        unitB = values[2],
+        chroma = values[3],
+        lowerL = values[4],
+        lowerA = values[5],
+        lowerB = values[6],
+    )
+}
+
+private fun cacheBannerLab(context: Context, uri: String, lab: ExtractedDominantLab) {
+    synchronized(extractedLabCache) {
+        extractedLabCache[uri] = lab
+        trimExtractedLabCacheLocked()
+    }
+    persistBannerLab(context, uri, lab)
+}
+
+/** 先查内存、再查磁盘持久化主色；命中返回 true，未命中返回 false 交给调用方走解码/取色。 */
+internal fun preloadPersistedHomeBannerTheme(context: Context, bannerUri: String): Boolean {
+    if (bannerUri.isBlank()) return false
+    if (cachedBannerLab(bannerUri) != null) return true
+    val persisted = readPersistedBannerLab(context, bannerUri) ?: return false
+    synchronized(extractedLabCache) {
+        extractedLabCache[bannerUri] = persisted
+        trimExtractedLabCacheLocked()
+    }
+    return true
+}
+
+/** 清空 Banner 主题色内存缓存（只丢弃派生色，磁盘/界面可重算）。 */
+internal fun clearBannerThemePaletteCache() {
+    synchronized(extractedLabCache) { extractedLabCache.clear() }
+}
 
 private fun cachedBannerLab(uri: String): ExtractedDominantLab? =
     synchronized(extractedLabCache) { extractedLabCache[uri] }
@@ -90,20 +160,29 @@ private suspend fun computeAndCacheBannerLab(context: Context, uri: String): Ext
             bitmap.recycle()
         }
     }
-    if (computed != null) {
-        synchronized(extractedLabCache) {
-            extractedLabCache[uri] = computed
-            while (extractedLabCache.size > THEME_CACHE_LIMIT) {
-                val oldest = extractedLabCache.entries.firstOrNull()?.key ?: break
-                extractedLabCache.remove(oldest)
-            }
-        }
-    }
+    if (computed != null) cacheBannerLab(context, uri, computed)
     return computed
 }
 
 private val themePrefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 private val themePrefetchInFlight = ConcurrentHashMap.newKeySet<String>()
+
+/** 可等待的取色预热：冷启动遮罩需要等私人 FM 卡片主题色算完再揭示，避免揭罩后整卡变色。 */
+internal suspend fun warmHomeBannerTheme(context: Context, bannerUri: String) {
+    if (bannerUri.isBlank()) return
+    if (preloadPersistedHomeBannerTheme(context, bannerUri)) return
+    runCatching { computeAndCacheBannerLab(context.applicationContext, bannerUri) }
+}
+
+/** 复用已经为私人 FM 卡片解码好的封面位图算主色，避免取色再单独走一次 Coil 请求/解码。 */
+internal suspend fun warmHomeBannerThemeFromBitmap(context: Context, bannerUri: String, bitmap: Bitmap) {
+    if (bannerUri.isBlank()) return
+    if (preloadPersistedHomeBannerTheme(context, bannerUri)) return
+    val computed = withContext(Dispatchers.IO) {
+        runCatching { extractRestrainedDominantLab(bitmap) }.getOrNull()
+    } ?: return
+    cacheBannerLab(context.applicationContext, bannerUri, computed)
+}
 
 /**
  * 提前把封面主色提取进缓存。歌单页的取色默认等到一镜展开落地后才开始，
@@ -382,6 +461,8 @@ private suspend fun decodeBannerSampleBitmap(context: Context, bannerUri: String
                 .data(bannerUri)
                 .size(96)
                 .allowHardware(false)
+                // 取色采样只用于算主色，绝不能写进 Coil 内存缓存：否则 96px 小图会被歌单详情大封面当成共享封面同步直出，导致封面发糊。
+                .memoryCachePolicy(CachePolicy.DISABLED)
                 .build(),
         ) as? SuccessResult)?.image?.toBitmap()
     }.getOrNull() ?: return null

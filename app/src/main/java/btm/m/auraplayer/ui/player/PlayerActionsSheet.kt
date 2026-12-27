@@ -1,5 +1,12 @@
 package btm.m.auraplayer.ui.player
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -12,12 +19,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.zIndex
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.AuraApplication
 import btm.m.auraplayer.R
@@ -27,9 +38,20 @@ import btm.m.auraplayer.data.isQq
 import btm.m.auraplayer.data.netease
 import btm.m.auraplayer.lyrics.LyricSize
 import btm.m.auraplayer.playback.*
-import btm.m.auraplayer.sing.AuraSingTrackState
 import btm.m.auraplayer.ui.*
+import btm.m.auraplayer.ui.navigation.NavigationMaterial
+import btm.m.auraplayer.ui.navigation.NavigationStyle
+import btm.m.auraplayer.ui.navigation.withNavigationHighlight
+import btm.m.auraplayer.ui.navigation.alive.AliveMaterial
+import btm.m.auraplayer.ui.navigation.alive.aliveSurface
+import btm.m.auraplayer.vocalsep.VocalSepManager
+import com.kyant.backdrop.Backdrop as KyantBackdrop
 import top.yukonga.miuix.kmp.basic.*
+import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
+import top.yukonga.miuix.kmp.glass.GlassNavigationBarDefaults
+import top.yukonga.miuix.kmp.material.GlassShadows
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Album2
 import top.yukonga.miuix.kmp.icon.symbol.AppRecording
@@ -45,9 +67,9 @@ import top.yukonga.miuix.kmp.icon.symbol.VolumeUp
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 @Composable
 internal fun PlayerActionsSheet(
@@ -56,6 +78,7 @@ internal fun PlayerActionsSheet(
     menuBackdrop: com.kyant.backdrop.Backdrop,
     lyricSizeInMoreSheet: Boolean,
     singAndTranslationInMoreSheet: Boolean,
+    vocalSepInMoreSheet: Boolean,
     onAddToPlaylist: () -> Unit = {},
     onAudioOutput: () -> Unit = {},
     dismiss: () -> Unit,
@@ -63,20 +86,26 @@ internal fun PlayerActionsSheet(
     closePlayer: () -> Unit,
     onBusy: (Boolean) -> Unit,
     expressive: PlayerExpressiveColors? = null,
+    statusHintVisible: Boolean = false,
+    statusHintText: String = "",
+    onStatusHint: (String) -> Unit = {},
 ) {
     val effectiveExpressive = expressive ?: if (LocalAppUiStyle.current == AppUiStyle.MATERIAL) {
         LocalAuraExpressiveScheme.current?.toPlayerExpressiveColors()
     } else null
-    val song = model.current ?: return
+    val song = rememberLastNonNull(model.current) ?: return
     val appContext = LocalContext.current.applicationContext as AuraApplication
     val effects = appContext.effects
     val effectsState by effects.state.collectAsState()
-    val singEngine = appContext.auraSing
-    val singState by singEngine.uiState.collectAsState()
+    val vocalStrength = VocalSepManager.strengthState.value
+    val vocalEnabled = VocalSepManager.enabledState.value
+    val vocalAvailable = VocalSepManager.availableState.value
     // Both menus include the actual stream when the catalogue has not arrived yet.
     val levels = model.qualityDetails.ifEmpty { streamQuality(model.streamInfo)?.let(::listOf).orEmpty() }
     var artists by remember(song.key) { mutableStateOf(song.creditedArtists()) }
     var audioInfoOpen by remember(song.key) { mutableStateOf(false) }
+    // 倍速/定时生效后的临时胶囊由播放页顶层统一管理，避免面板内滚动位置把它带出视口。
+    fun showStatusHint(text: String) = onStatusHint(text)
     LaunchedEffect(show, song.key) { if (show) artists = model.resolveSongArtists(song) }
     LaunchedEffect(show, song.key) { if (show && song.cloud) model.refreshQualities() }
     LaunchedEffect(show) { onBusy(show); if (!show) audioInfoOpen = false }
@@ -86,13 +115,19 @@ internal fun PlayerActionsSheet(
     val summaryColors = BasicComponentColors(foreground.copy(alpha = .68f), foreground.copy(alpha = .3f))
     @Composable fun leading(icon: ImageVector) { Image(icon, null, Modifier.padding(end = 14.dp).size(24.dp), colorFilter = ColorFilter.tint(foreground)) }
     val isOneUi = effectiveExpressive == null && LocalAppUiStyle.current == AppUiStyle.ONE
+    // SheetActionRow 自己已带确认触感；Miuix ArrowPreference 分支在这里补一次同样的触感。
+    val sheetHaptics = LocalHapticFeedback.current
     @Composable fun action(icon: ImageVector, title: String, summary: String? = null, enabled: Boolean = true,
                             position: SheetItemPosition = SheetItemPosition.SINGLE, click: () -> Unit) {
         if (effectiveExpressive != null || isOneUi) {
             SheetActionRow(icon, title, summary, enabled, expressive = effectiveExpressive, position = position, onClick = click)
         } else {
             ArrowPreference(title, summary = summary, titleColor = titleColors, summaryColor = summaryColors,
-                startAction = { leading(icon) }, insideMargin = PaddingValues(horizontal = 20.dp, vertical = 12.dp), enabled = enabled, onClick = click)
+                startAction = { leading(icon) }, insideMargin = PaddingValues(horizontal = 20.dp, vertical = 12.dp), enabled = enabled,
+                onClick = {
+                    if (enabled) sheetHaptics.performAuraConfirm()
+                    click()
+                })
         }
     }
     @Composable fun divider() {
@@ -112,6 +147,7 @@ internal fun PlayerActionsSheet(
         modifier = sheetModifier,
         insideMargin = DpSize(0.dp, 0.dp),
         dragHandleColor = effectiveExpressive?.dragHandleColor ?: foreground.copy(alpha = .45f)) {
+        Box(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
             if (effectiveExpressive != null) {
                 Row(
@@ -242,31 +278,50 @@ internal fun PlayerActionsSheet(
                     backdrop = menuBackdrop,
                     entry = DropdownEntry(buildList {
                         add(DropdownItem(tr("cancel_timer", "取消定时关闭"),
-                            selected = !timerRunning && timerEnd == null, onClick = { model.setSleepTimer(0) }))
+                            selected = !timerRunning && timerEnd == null, onClick = {
+                                model.setSleepTimer(0)
+                                showStatusHint(tr("sleep_timer_cancelled", "已取消定时关闭"))
+                            }))
                         add(DropdownItem(albumEnd, selected = timerEnd == SleepTimerEnd.ALBUM,
-                            onClick = { model.setSleepTimerEnd(SleepTimerEnd.ALBUM) }))
+                            onClick = {
+                                model.setSleepTimerEnd(SleepTimerEnd.ALBUM)
+                                showStatusHint(albumEnd)
+                            }))
                         add(DropdownItem(queueEnd, selected = timerEnd == SleepTimerEnd.QUEUE,
-                            onClick = { model.setSleepTimerEnd(SleepTimerEnd.QUEUE) }))
+                            onClick = {
+                                model.setSleepTimerEnd(SleepTimerEnd.QUEUE)
+                                showStatusHint(queueEnd)
+                            }))
                         add(DropdownItem(trackEnd, selected = timerEnd == SleepTimerEnd.TRACK,
-                            onClick = { model.setSleepTimerEnd(SleepTimerEnd.TRACK) }))
+                            onClick = {
+                                model.setSleepTimerEnd(SleepTimerEnd.TRACK)
+                                showStatusHint(trackEnd)
+                            }))
                         for (minutes in listOf(5, 10, 15, 30, 45, 60, 90, 120)) {
                             add(DropdownItem("$minutes ${tr("minutes", "分钟")}",
                                 selected = timerRunning && model.playbackPreferences.sleepMinutes == minutes,
-                                onClick = { model.setSleepTimer(minutes) }))
+                                onClick = {
+                                    model.setSleepTimer(minutes)
+                                    showStatusHint(tr("sleep_timer_minutes_hint", "%1\$d 分钟后停止").format(minutes))
+                                }))
                         }
                     }),
                     expressive = effectiveExpressive,
                     position = SheetItemPosition.TOP,
                 )
                 val showLyricSizeInMore = lyricSizeInMoreSheet || singAndTranslationInMoreSheet
+                val showVocalSepInMore = vocalSepInMoreSheet
+                val speedHasFollowing = singAndTranslationInMoreSheet || showVocalSepInMore || showLyricSizeInMore
                 val speeds = listOf(.5f, .75f, 1f, 1.5f, 2f, 3f)
                 SheetDropdown(MiuixIcons.Symbol.SearchDevice.toImageVector(), tr("playback_speed", "倍速播放"), speedText(model.playbackSpeed), menuBackdrop,
-                    DropdownEntry(speeds.map { speed -> DropdownItem(speedText(speed), selected = speed == model.playbackSpeed, onClick = { model.changePlaybackSpeed(speed) }) }),
+                    DropdownEntry(speeds.map { speed -> DropdownItem(speedText(speed), selected = speed == model.playbackSpeed, onClick = {
+                        model.changePlaybackSpeed(speed)
+                        showStatusHint(tr("playback_speed_hint", "倍速 %1\$s").format(speedText(speed)))
+                    }) }),
                     expressive = effectiveExpressive,
-                    position = if (showLyricSizeInMore) SheetItemPosition.MIDDLE else SheetItemPosition.BOTTOM)
+                    position = if (speedHasFollowing) SheetItemPosition.MIDDLE else SheetItemPosition.BOTTOM)
                 if (singAndTranslationInMoreSheet) {
                     val translateIcon = ImageVector.vectorResource(R.drawable.ic_player_translate)
-                    val micIcon = ImageVector.vectorResource(R.drawable.ic_player_mic)
                     val translationSummary = when {
                         model.showTranslation && model.showPronunciation -> tr("translation_summary_both", "翻译与发音已显示")
                         model.showTranslation -> tr("translation_summary_translation", "翻译已显示")
@@ -304,60 +359,43 @@ internal fun PlayerActionsSheet(
                         backdrop = menuBackdrop,
                         entry = DropdownEntry(translationItems),
                         expressive = effectiveExpressive,
-                        position = SheetItemPosition.MIDDLE,
+                        position = if (showVocalSepInMore || showLyricSizeInMore) SheetItemPosition.MIDDLE else SheetItemPosition.BOTTOM,
                     )
-                    val singSummary = when {
-                        singState.trackState is AuraSingTrackState.Separating -> {
-                            val pct = ((singState.trackState as AuraSingTrackState.Separating).progress * 100f)
-                                .roundToInt().coerceIn(0, 100)
-                            tr("aura_sing_player_separating", "音轨分离中 %d%%").format(pct)
-                        }
-                        singState.trackState is AuraSingTrackState.MissingModels ->
-                            tr("aura_sing_player_missing_model", "请先在 设置-音频-Aura Sing 下载模型")
-                        singState.trackState is AuraSingTrackState.Failed ->
-                            tr("aura_sing_player_failed", "音轨分离失败")
-                        singState.activeInPlayer ->
-                            tr("aura_sing_summary_on", "已开启 · 人声 %d%%")
-                                .format((singState.vocalVolume * 100f).roundToInt().coerceIn(0, 100))
-                        else -> tr("aura_sing_summary_off", "未开启")
-                    }
-                    val singItems = buildList {
+                }
+                if (showVocalSepInMore) {
+                    val vocalSepIcon = ImageVector.vectorResource(R.drawable.ic_player_mic)
+                    val vocalSepItems = buildList {
                         add(DropdownItem(
-                            if (singState.activeInPlayer) tr("aura_sing_disable", "关闭伴奏分离")
-                            else tr("aura_sing_enable", "开启伴奏分离"),
-                            selected = singState.activeInPlayer,
-                            onClick = {
-                                if (singState.activeInPlayer) {
-                                    singEngine.deactivateInPlayer()
-                                } else {
-                                    if (!singEngine.settings.value.enabled) singEngine.setSettingEnabled(true)
-                                    singEngine.activateInPlayer()
-                                }
-                            },
+                            tr("vocal_sep_original", "原声 · 未分离"),
+                            selected = !vocalEnabled || abs(vocalStrength - VocalSepManager.CENTER_STRENGTH) <= 0.02f,
+                            onClick = { VocalSepManager.setStrength(VocalSepManager.CENTER_STRENGTH) },
                         ))
-                        if (singState.activeInPlayer) {
-                            listOf(0, 25, 50, 75).forEach { pct ->
-                                val target = pct / 100f
-                                add(DropdownItem(
-                                    if (pct == 0) tr("aura_sing_vocal_zero", "纯伴奏（人声 0%）")
-                                    else tr("aura_sing_vocal_volume", "人声 %d%%").format(pct),
-                                    selected = abs(singState.vocalVolume - target) < .03f,
-                                    onClick = { singEngine.setVocalVolume(target) },
-                                ))
-                            }
+                        val presets = listOf(100, 75, 50, 25)
+                        for (percent in presets) {
+                            val target = VocalSepManager.CENTER_STRENGTH + percent / 200f
                             add(DropdownItem(
-                                tr("aura_sing_vocal_original", "人声 100%（恢复原声）"),
-                                selected = false,
-                                onClick = { singEngine.deactivateInPlayer() },
+                                vocalSepSummaryText(target, enabled = true, available = true),
+                                selected = vocalEnabled && abs(vocalStrength - target) <= 0.02f,
+                                enabled = vocalAvailable,
+                                onClick = { VocalSepManager.setStrength(target) },
+                            ))
+                        }
+                        for (percent in presets.asReversed()) {
+                            val target = VocalSepManager.CENTER_STRENGTH - percent / 200f
+                            add(DropdownItem(
+                                vocalSepSummaryText(target, enabled = true, available = true),
+                                selected = vocalEnabled && abs(vocalStrength - target) <= 0.02f,
+                                enabled = vocalAvailable,
+                                onClick = { VocalSepManager.setStrength(target) },
                             ))
                         }
                     }
                     SheetDropdown(
-                        icon = micIcon,
-                        title = tr("aura_sing_title", "Aura Sing"),
-                        summary = singSummary,
+                        icon = vocalSepIcon,
+                        title = tr("vocal_sep_title", "人声与伴奏分离"),
+                        summary = vocalSepSummaryText(vocalStrength, vocalEnabled, vocalAvailable),
                         backdrop = menuBackdrop,
-                        entry = DropdownEntry(singItems),
+                        entry = DropdownEntry(vocalSepItems),
                         expressive = effectiveExpressive,
                         position = if (showLyricSizeInMore) SheetItemPosition.MIDDLE else SheetItemPosition.BOTTOM,
                     )
@@ -381,6 +419,29 @@ internal fun PlayerActionsSheet(
                 }
             }
         }
+        // 固定在面板顶部，不随内容滚动；外层播放页还会再绘制一份顶层胶囊，关闭面板后仍可见。
+        AnimatedVisibility(
+            visible = statusHintVisible,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp).zIndex(2f),
+            enter = fadeIn(AuraMotion.scaledTween(220, easing = FastOutSlowInEasing)) +
+                slideInVertically(AuraMotion.scaledTween(220, easing = FastOutSlowInEasing)) { -it / 2 },
+            exit = fadeOut(AuraMotion.scaledTween(220, easing = FastOutSlowInEasing)) +
+                slideOutVertically(AuraMotion.scaledTween(220, easing = FastOutSlowInEasing)) { -it / 2 },
+        ) {
+            PlayerStatusCapsule(
+                text = statusHintText,
+                model = model,
+                backdrop = menuBackdrop,
+                aliveMaterial = effectiveExpressive == null && !isOneUi,
+                foreground = effectiveExpressive?.onSurface ?: if (isOneUi) foreground else MiuixTheme.colorScheme.onSurface,
+                fallbackBackground = when {
+                    effectiveExpressive != null -> effectiveExpressive.surfaceContainerHigh
+                    isOneUi -> foreground.copy(alpha = .18f)
+                    else -> MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = .92f)
+                },
+            )
+        }
+        }
     }
     if (!song.cloud) {
         AudioInfoDialog(
@@ -391,6 +452,42 @@ internal fun PlayerActionsSheet(
         )
     }
 
+}
+
+/** 倍速/定时等临时反馈胶囊：播放页与操作面板共用同一套固定玻璃外观。 */
+@Composable
+internal fun PlayerStatusCapsule(
+    text: String,
+    model: AuraViewModel,
+    modifier: Modifier = Modifier,
+    foreground: Color = MiuixTheme.colorScheme.onSurface,
+    fallbackBackground: Color = MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = .92f),
+    backdrop: KyantBackdrop? = null,
+    miuixBackdrop: MiuixBackdrop? = null,
+    aliveMaterial: Boolean = true,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
+    Text(
+        text = text,
+        modifier = modifier
+            .then(
+                statusCapsuleMaterial(
+                    navigationStyle = model.settings.value.navigation,
+                    shape = shape,
+                    fallbackBackground = fallbackBackground,
+                    dark = dark,
+                    aliveMaterial = aliveMaterial,
+                    backdrop = backdrop,
+                    miuixBackdrop = miuixBackdrop,
+                ),
+            )
+            .padding(horizontal = 13.dp, vertical = 7.dp),
+        color = foreground,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+    )
 }
 
 internal fun qualityDropdownItems(
@@ -423,5 +520,5 @@ internal fun cloudDownloadText(value: CloudQuality, song: btm.m.auraplayer.data.
     val size = if (bytes > 0) String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f)) else "—"
     return "${qualityName(value.quality, song.isQq, song.isKugou)} · $size"
 }
-private fun timerText(ms: Long) = "${(ms + 999) / 60_000}:${((ms + 999) / 1000 % 60).toString().padStart(2, '0')}"
-private fun speedText(speed: Float) = speed.toString().removeSuffix(".0") + "×"
+internal fun timerText(ms: Long) = "${(ms + 999) / 60_000}:${((ms + 999) / 1000 % 60).toString().padStart(2, '0')}"
+internal fun speedText(speed: Float) = speed.toString().removeSuffix(".0") + "×"

@@ -99,14 +99,14 @@ internal fun rememberHomeLibrary(model: AuraViewModel): State<HomeLibrary> {
     val revision = model.history.revision
     return produceState(HomeLibrary(), model, songs, revision) {
         value = withContext(Dispatchers.IO) {
-        val favorites = model.history.favorites()
-        val lastPlayed = songs.associate { it.key to model.history.recent(it) }
-        val counts = songs.associate { it.key to model.history.count(it) }
-        val month = Calendar.getInstance().apply {
-            set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-            HomeLibrary.from(songs, favorites, lastPlayed, counts, month / 1000L, month)
+            val favorites = model.history.favorites()
+            // 一次读取播放历史快照，不再对每首歌分别查 SharedPreferences。
+            val playbackStats = model.history.playbackHistorySnapshot()
+            val month = Calendar.getInstance().apply {
+                set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            HomeLibrary.from(songs, favorites, playbackStats.recent, playbackStats.counts, month / 1000L, month)
         }
     }
 }
@@ -1386,7 +1386,7 @@ private fun HomeSectionHeader(title: String, onClick: () -> Unit) {
 private fun HomeCollection(collection: MusicCollection, artists: Boolean, onClick: () -> Unit) {
     val tile = LocalAuraLayout.current.homeTileWidth
     Column(Modifier.width(tile).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)) {
-        Artwork(collection.artwork, Modifier.size(tile), circular = artists, requestSize = 384)
+        Artwork(collection.artwork, Modifier.size(tile), circular = artists)
             Text(collection.title, Modifier.fillMaxWidth().padding(top = 9.dp, start = if (artists) 0.dp else 9.dp, end = if (artists) 0.dp else 9.dp, bottom = 6.dp),
             maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = if (artists) TextAlign.Center else TextAlign.Start, style = MiuixTheme.textStyles.body1)
     }

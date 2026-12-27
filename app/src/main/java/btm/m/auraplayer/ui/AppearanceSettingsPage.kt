@@ -80,7 +80,7 @@ fun AppearanceSettingsPage(
             "alive_material", "alive_material_nav",
             -> 2
             "predictive_back", "back_maximum", "adapt_irregular_covers", "select_language", "ui_scale" -> 3
-            "seamless_animation_enabled", "seamless_backdrop_blur", "seamless_tilt", "seamless_speed", "seamless_dim", "limit_idle_refresh60" -> 4
+            "reduce_motion", "seamless_animation_enabled", "seamless_backdrop_blur", "seamless_tilt", "seamless_speed", "seamless_dim", "limit_idle_refresh60" -> 4
             "notification_button_left", "notification_button_right" -> 5
             else -> null
         }
@@ -172,6 +172,12 @@ fun AppearanceSettingsPage(
         }
         item(key = "appearance_seamless") {
             Group(tr("seamless_animation", "一镜展开动画")) {
+                SwitchPreference(
+                    title = tr("reduce_motion", "减少动效"),
+                    summary = tr("reduce_motion_desc", "关闭或简化非必要动画与视差，保留播放所需反馈"),
+                    checked = value.reduceMotion,
+                    onCheckedChange = { checked -> model.updateSettings { it.copy(reduceMotion = checked) } },
+                )
                 SeamlessAnimationControls(model)
             }
         }
@@ -368,12 +374,12 @@ private fun ColorModePreviewTile(
     val primaryColor = MiuixTheme.colorScheme.primary
     val borderColor by animateColorAsState(
         targetValue = if (selected) primaryColor else Color.Transparent,
-        animationSpec = tween(180),
+        animationSpec = AuraMotion.scaledTween(180),
         label = "color-mode-border",
     )
     val labelColor by animateColorAsState(
         targetValue = if (selected) primaryColor else MiuixTheme.colorScheme.onBackground,
-        animationSpec = tween(180),
+        animationSpec = AuraMotion.scaledTween(180),
         label = "color-mode-label",
     )
     val outerShape = RoundedCornerShape(28.dp)

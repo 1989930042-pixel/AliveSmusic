@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -123,7 +124,7 @@ internal fun CloudHubPage(
                 model.refreshKugou(force = true)
                 model.refreshKugouLiked(force = true)
                 model.refreshKugouCharts(force = true)
-                model.refreshKugouHome(force = true)
+                model.refreshKugouHome(force = true, fromHub = true)
             }
             snapshotFlow {
                 model.cloudPlaylistsLoading || model.subscribedAlbumsLoading || model.qqLoading || model.kugouLoading
@@ -148,7 +149,7 @@ internal fun CloudHubPage(
     LaunchedEffect(showKugou) {
         if (showKugou) {
             model.refreshKugouCharts()
-            model.refreshKugouHome()
+            model.refreshKugouHome(fromHub = true)
         }
     }
 
@@ -193,7 +194,7 @@ internal fun CloudHubPage(
         top = padding.calculateTopPadding(),
         bottom = padding.calculateBottomPadding(),
     )
-    PullToRefresh(
+    AuraPullToRefresh(
         isRefreshing = isRefreshing,
         onRefresh = { isRefreshing = true },
         modifier = Modifier.fillMaxSize(),
@@ -242,12 +243,13 @@ internal fun CloudHubPage(
                 }
                 item("netease_quick_cards") {
                     val bookmarks = remember(model.lyricBookmarks.revision) { model.lyricBookmarks.all() }
+                    val likedNeteaseCover = rememberLikedPlaylistCover(model, likedNeteasePlaylist)
                     val quickCards = listOf(
                         CloudQuickCardData(
                             key = "liked",
                             title = tr("liked_short", "喜欢"),
                             count = likedNeteasePlaylist?.count?.takeIf { it > 0 },
-                            artwork = likedNeteasePlaylist?.artwork.orEmpty(),
+                            artwork = likedNeteaseCover,
                             fallbackIcon = MiuixIcons.Symbol.Music1.toImageVector(),
                             playable = true,
                             onClick = {
@@ -371,6 +373,7 @@ internal fun CloudHubPage(
                         albumsHasMore = model.subscribedAlbumsHasMore,
                         onLoadMoreAlbums = { model.loadMoreSubscribedAlbums() },
                         onOpenPlaylist = model::openCloudPlaylist,
+                        playlistCover = { rememberPlaylistCover(model, it) },
                         onOpenAlbum = model::openCatalogAlbum,
                         modifier = Modifier.padding(horizontal = pageMargin),
                     )
@@ -378,6 +381,103 @@ internal fun CloudHubPage(
             }
             if (showQq) qqSection(model, settings.cloudShowVipLevel, settings.dynamicColorEnabled, pageMargin, loginQq, openQqPurchased, openQqCharts)
             if (showKugou) kugouSection(model, settings.cloudShowVipLevel, settings.dynamicColorEnabled, pageMargin, loginKugou, openKugouPurchased, openKugouCharts)
+            }
+        }
+    }
+}
+
+/** 收藏页与首页共用的「我喜欢的音乐」大卡：封面 + 主色高光材质 + 一镜展开卡片源。 */
+@Composable
+internal fun LikedMusicHeroCard(
+    model: AuraViewModel,
+    artwork: String,
+    subtitle: String,
+    loggedIn: Boolean,
+    isKugou: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val settings = model.settings.value
+    val dark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
+    val cardRadius = settings.homeSidebar.cornerRadiusDp.dp.coerceIn(18.dp, 30.dp)
+    val cardShape = RoundedCornerShape(cardRadius)
+    val container = MiuixTheme.colorScheme.surfaceContainer.copy(alpha = if (dark) 0.58f else 0.76f)
+    val heroFill = container.copy(alpha = if (dark) 0.50f else 0.62f)
+    val heroBrush = Brush.linearGradient(
+        listOf(
+            heroFill,
+            Color.White.copy(alpha = if (dark) 0.07f else 0.13f),
+            heroFill,
+        ),
+    )
+    val hubContext = LocalContext.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressScale = rememberPressBounce(interaction)
+    val likedSource = rememberSeamlessCardSource(
+        cornerRadius = cardRadius,
+        containerColor = heroFill,
+        // 按下就预取封面主色，展开落地时直接命中缓存。
+        onPress = { prefetchHomeBannerTheme(hubContext, artwork) },
+    )
+    Box(
+        modifier
+            .fillMaxWidth()
+            .then(likedSource?.modifier ?: Modifier)
+            .heroHighlightSurface(cardShape, cardRadius, heroBrush)
+            .pressBounce(pressScale)
+            .clickable(interactionSource = interaction, indication = null) { likedSource.runClick(onClick) }
+            .padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Artwork(
+                artwork,
+                Modifier.size(112.dp).shadow(9.dp, RoundedCornerShape(22.dp), clip = false),
+                cornerRadius = 22.dp,
+                requestSizePx = PlaylistCoverRequestPx,
+            )
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    tr("liked_songs", "我喜欢的音乐"),
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
+                    fontSize = 12.5.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(26.dp).clip(CircleShape)
+                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            MiuixIcons.Symbol.Play.toImageVector(),
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurfaceVariantSummary),
+                        )
+                    }
+                    Text(
+                        if (loggedIn) tr("open_playlist", "打开歌单") else tr("login", "登录"),
+                        fontSize = 11.5.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
+            if (isKugou) {
+                Image(
+                    MiuixIcons.Symbol.ChevronForward.toImageVector(),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurfaceVariantSummary),
+                )
             }
         }
     }
@@ -510,7 +610,7 @@ private fun UnifiedFavoritesContent(
     val cardRadius = settings.homeSidebar.cornerRadiusDp.dp.coerceIn(18.dp, 30.dp)
     val gridRadius = (cardRadius - 3.dp).coerceAtLeast(15.dp)
     val cardShape = RoundedCornerShape(cardRadius)
-    val gridShape = RoundedCornerShape(gridRadius)
+    val gridShape = rememberAuraSquircleShape(gridRadius)
     val container = MiuixTheme.colorScheme.surfaceContainer.copy(alpha = if (dark) 0.58f else 0.76f)
     val borderColor = MiuixTheme.colorScheme.outline.copy(alpha = 0.16f)
     val showBorder = settings.homeSidebar.showBorder
@@ -532,11 +632,12 @@ private fun UnifiedFavoritesContent(
     var createName by rememberSaveable { mutableStateOf("") }
     var importUrl by rememberSaveable { mutableStateOf("") }
 
+    @Composable
     fun playlistEntry(playlist: CloudPlaylist): FavoriteGridEntry = FavoriteGridEntry(
         key = "playlist:${playlist.id}:${playlist.name}",
         title = playlist.name,
         subtitle = if (playlist.count > 0) "${playlist.count} ${tr("songs", "首")}" else tr("songs", "首"),
-        artwork = playlist.artwork,
+        artwork = rememberPlaylistCover(model, playlist),
         onClick = {
             val before = model.activeCollectionId
             model.openCloudPlaylist(playlist)
@@ -563,88 +664,28 @@ private fun UnifiedFavoritesContent(
         Modifier.fillMaxWidth().padding(horizontal = pageMargin),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 第一张：放大的「我喜欢的音乐」，网易云的大封面样式。
-        val hubContext = LocalContext.current
-        val likedSource = rememberSeamlessCardSource(
-            cornerRadius = cardRadius,
-            containerColor = heroFill,
-            // 按下就预取封面主色，展开落地时直接命中缓存。
-            onPress = { prefetchHomeBannerTheme(hubContext, liked?.artwork.orEmpty()) },
-            )
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .then(likedSource?.modifier ?: Modifier)
-                .heroHighlightSurface(cardShape, cardRadius, heroBrush)
-                .clickable {
-                    likedSource.runClick {
-                        when {
-                            !loggedIn -> login()
-                            liked != null -> model.openCloudPlaylist(liked)
-                            else -> onRefresh()
-                        }
-                    }
+        // 第一张：放大的「我喜欢的音乐」，与首页共用同一张卡和一镜展开转场。
+        // 封面与详情页同源：按当前排序/正倒序取第一张非空封面。
+        val likedCover = rememberLikedPlaylistCover(model, liked)
+        LikedMusicHeroCard(
+            model = model,
+            artwork = likedCover,
+            subtitle = when {
+                !loggedIn -> tr("login_to_sync_favorites", "登录后同步收藏")
+                liked != null && liked.count > 0 -> "${liked.count} ${tr("song_count", "首歌曲")}"
+                loading -> tr("syncing", "正在同步…")
+                else -> tr("no_songs_yet", "暂无歌曲")
+            },
+            loggedIn = loggedIn,
+            isKugou = isKugou,
+            onClick = {
+                when {
+                    !loggedIn -> login()
+                    liked != null -> model.openCloudPlaylist(liked)
+                    else -> onRefresh()
                 }
-                .padding(16.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Artwork(
-                    liked?.artwork.orEmpty(),
-                    Modifier.size(112.dp).shadow(9.dp, RoundedCornerShape(22.dp), clip = false),
-                    cornerRadius = 22.dp,
-                    requestSize = 384,
-                )
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        tr("liked_songs", "我喜欢的音乐"),
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        when {
-                            !loggedIn -> tr("login_to_sync_favorites", "登录后同步收藏")
-                            liked != null && liked.count > 0 -> "${liked.count} ${tr("song_count", "首歌曲")}"
-                            loading -> tr("syncing", "正在同步…")
-                            else -> tr("no_songs_yet", "暂无歌曲")
-                        },
-                        fontSize = 12.5.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(26.dp).clip(CircleShape)
-                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                MiuixIcons.Symbol.Play.toImageVector(),
-                                contentDescription = null,
-                                modifier = Modifier.size(13.dp),
-                                colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurfaceVariantSummary),
-                            )
-                        }
-                        Text(
-                            if (loggedIn) tr("open_playlist", "打开歌单") else tr("login", "登录"),
-                            fontSize = 11.5.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
-                }
-                if (isKugou) {
-                    Image(
-                        MiuixIcons.Symbol.ChevronForward.toImageVector(),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurfaceVariantSummary),
-                    )
-                }
-            }
-        }
+            },
+        )
 
         Row(
             Modifier.fillMaxWidth(),
@@ -677,12 +718,20 @@ private fun UnifiedFavoritesContent(
                 message.ifBlank { tr("load_failed", "加载失败，点此重试") },
                 cardShape, container, showBorder, borderColor, navigationStyle, onClick = onRefresh,
             )
-            loading && createdPlaylists.isEmpty() && collectedPlaylists.isEmpty() && albums.isEmpty() ->
-                FavoriteStateCard(tr("loading", "加载中…"), cardShape, container, showBorder, borderColor, navigationStyle, onClick = {})
+            loading && createdPlaylists.isEmpty() && collectedPlaylists.isEmpty() && albums.isEmpty() -> {
+                val skeletonColumns = if (LocalAuraLayout.current.tablet) 3 else 2
+                FavoriteGridSkeleton(
+                    columns = skeletonColumns,
+                    cornerRadius = gridRadius,
+                    container = container,
+                    showBorder = showBorder,
+                    borderColor = borderColor,
+                )
+            }
             else -> {
                 val entries = when (tab) {
-                    0 -> createdPlaylists.map(::playlistEntry)
-                    1 -> collectedPlaylists.map(::playlistEntry)
+                    0 -> createdPlaylists.map { playlistEntry(it) }
+                    1 -> collectedPlaylists.map { playlistEntry(it) }
                     else -> albums.map { album ->
                         FavoriteGridEntry(
                             key = "album:${album.id}:${album.title}",
@@ -697,7 +746,7 @@ private fun UnifiedFavoritesContent(
                 AnimatedContent(
                     targetState = tab,
                     transitionSpec = {
-                        (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = .985f)) togetherWith
+                        (fadeIn(AuraMotion.scaledTween(220)) + scaleIn(AuraMotion.scaledTween(220), initialScale = .985f)) togetherWith
                             (fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 1.01f))
                     },
                     label = "favoriteTabContent",
@@ -714,7 +763,10 @@ private fun UnifiedFavoritesContent(
                                     cardShape, container, showBorder, borderColor, navigationStyle, onClick = {},
                                 )
                             } else {
-                                FavoriteGrid(entries, gridShape, gridRadius, container, showBorder, borderColor, navigationStyle, scrolling)
+                                FavoriteGrid(
+                                    entries, gridShape, gridRadius, container, showBorder, borderColor,
+                                    navigationStyle, scrolling,
+                                )
                             }
                         }
                         if (tab < 2 && ((!isKugou && !isQq && model.cloudPlaylistsHasMore) || (isQq && false))) {
@@ -967,7 +1019,6 @@ private fun FavoriteStateCard(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FavoriteGrid(
     entries: List<FavoriteGridEntry>,
@@ -988,9 +1039,9 @@ private fun FavoriteGrid(
     // Grid cards are many and recycled while scrolling; the static material
     // keeps the same sheen without a per-tile backdrop shader.
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        entries.chunked(columns).forEach { row ->
+        entries.chunked(columns).forEachIndexed { rowIndex, row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                row.forEach { entry ->
+                row.forEachIndexed { colIndex, entry ->
                     val tileModifier = Modifier.weight(1f)
                     key(entry.key) {
                         FavoriteGridTile(
@@ -1012,6 +1063,44 @@ private fun FavoriteGrid(
     }
 }
 
+@Composable
+private fun FavoriteGridSkeleton(
+    columns: Int,
+    cornerRadius: androidx.compose.ui.unit.Dp,
+    container: Color,
+    showBorder: Boolean,
+    borderColor: Color,
+) {
+    val pulse = rememberSkeletonPulse()
+    val shape = RoundedCornerShape(cornerRadius)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        repeat(2) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                repeat(columns) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .background(container)
+                            .then(if (showBorder) Modifier.border(0.8.dp, borderColor, shape) else Modifier)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        AuraSkeletonBlock(
+                            Modifier.fillMaxWidth().aspectRatio(1f),
+                            shape = RoundedCornerShape(16.dp),
+                            pulse = pulse,
+                        )
+                        AuraSkeletonBlock(Modifier.fillMaxWidth(.76f), pulse = pulse)
+                        AuraSkeletonBlock(Modifier.fillMaxWidth(.46f), pulse = pulse)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FavoriteGridTile(
@@ -1027,6 +1116,8 @@ private fun FavoriteGridTile(
 ) {
     val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
     val cardContext = LocalContext.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressScale = rememberPressBounce(interaction)
     val source = rememberSeamlessCardSource(
         cornerRadius = cornerRadius,
         containerColor = surfaceColor,
@@ -1047,7 +1138,10 @@ private fun FavoriteGridTile(
                 ),
             )
             .then(if (showBorder) Modifier.border(0.8.dp, borderColor, shape) else Modifier)
+            .pressBounce(pressScale)
             .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
                 onClick = {
                     if (source != null) {
                         source.arm()
@@ -1065,11 +1159,12 @@ private fun FavoriteGridTile(
         verticalArrangement = Arrangement.spacedBy(7.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // 与歌单详情页头图共用 512px 请求尺寸：点开时共享元素/同步直出直接复用同一张位图，不二次解码也不发糊。
         Artwork(
             entry.artwork,
             Modifier.fillMaxWidth().aspectRatio(1f),
             cornerRadius = 16.dp,
-            requestSize = 384,
+            requestSizePx = PlaylistCoverRequestPx,
         )
         Text(
             entry.title,
@@ -1206,7 +1301,7 @@ private fun CloudQuickAccessRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(cards, key = { it.key }) { card ->
-            CloudQuickAccessCard(card)
+            Box(Modifier.animateItem()) { CloudQuickAccessCard(card) }
         }
     }
 }
@@ -1214,11 +1309,15 @@ private fun CloudQuickAccessRow(
 @Composable
 private fun CloudQuickAccessCard(data: CloudQuickCardData) {
     val scheme = MiuixTheme.colorScheme
+    val cardShape = rememberAuraSquircleShape(22.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val pressScale = rememberPressBounce(interaction)
     SeamlessCard(
         modifier = Modifier
             .width(152.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = data.onClick),
+            .clip(cardShape)
+            .pressBounce(pressScale)
+            .clickable(interactionSource = interaction, indication = null, onClick = data.onClick),
         cornerRadius = 22.dp,
         insideMargin = PaddingValues(14.dp),
     ) {
@@ -1383,6 +1482,7 @@ private fun CloudLibraryTabsCard(
     tabLabels: List<String>? = null,
     pageKinds: List<Int> = listOf(0, 1, 2),
     initialPage: Int = 0,
+    playlistCover: @Composable (CloudPlaylist) -> String = { it.artwork },
 ) {
     val tabs = tabLabels ?: listOf(
         tr("created_playlists", "自建歌单"),
@@ -1428,7 +1528,7 @@ private fun CloudLibraryTabsCard(
                                         onClick = { onOpenPlaylist(playlist) },
                                         startAction = {
                                             Artwork(
-                                                playlist.artwork,
+                                                playlistCover(playlist),
                                                 Modifier.padding(end = 12.dp).size(48.dp),
                                                 cornerRadius = ListArtworkCornerRadius,
                                             )
@@ -1454,7 +1554,7 @@ private fun CloudLibraryTabsCard(
                                         onClick = { onOpenPlaylist(playlist) },
                                         startAction = {
                                             Artwork(
-                                                playlist.artwork,
+                                                playlistCover(playlist),
                                                 Modifier.padding(end = 12.dp).size(48.dp),
                                                 cornerRadius = ListArtworkCornerRadius,
                                             )
@@ -1536,9 +1636,15 @@ internal fun CloudFollowsPage(model: AuraViewModel, padding: PaddingValues) {
         }
         wasEmpty = follows.isEmpty()
     }
+    PrefetchNearEnd(
+        listState = listState,
+        enabled = hasMore && !loading && !failed && follows.isNotEmpty(),
+    ) {
+        if (hasMore && !loading && !failed) request++
+    }
     WheelLazyColumn(pageContentModifier(), state = listState, contentPadding = padding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(follows, key = { it.userId }) { follow ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        items(follows, key = { it.userId }, contentType = { "follow_row" }) { follow ->
+            Row(Modifier.fillMaxWidth().animateItem().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Artwork(follow.avatar, Modifier.size(46.dp), circular = true)
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(follow.nickname, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1594,12 +1700,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.qqSection(
         )
     }
     item("qq_quick_cards") {
+        val likedQqCover = rememberLikedPlaylistCover(model, likedQqPlaylist)
         val qqCards = listOf(
             CloudQuickCardData(
                 key = "qq_liked",
                 title = tr("liked_short", "喜欢"),
                 count = likedQqPlaylist?.count?.takeIf { it > 0 },
-                artwork = likedQqPlaylist?.artwork.orEmpty(),
+                artwork = likedQqCover,
                 fallbackIcon = MiuixIcons.Symbol.Music1.toImageVector(),
                 playable = true,
                 onClick = {
@@ -1665,6 +1772,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.qqSection(
             albumsHasMore = false,
             onLoadMoreAlbums = model::refreshQq,
             onOpenPlaylist = model::openCloudPlaylist,
+            playlistCover = { rememberPlaylistCover(model, it) },
             onOpenAlbum = model::openCatalogAlbum,
             modifier = Modifier.padding(horizontal = pageMargin),
             emptyPlaylistMessage = if (model.qqFailed) model.qqMessage else tr("no_qq_playlists", "暂无 QQ音乐 歌单"),
@@ -1680,7 +1788,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.qqSection(
                         onClick = { model.openCloudPlaylist(playlist) },
                         startAction = {
                             Artwork(
-                                playlist.artwork,
+                                rememberPlaylistCover(model, playlist),
                                 Modifier.padding(end = 12.dp).size(48.dp),
                                 cornerRadius = ListArtworkCornerRadius,
                             )
@@ -1720,12 +1828,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.kugouSection(
     }
     item("kugou_quick_cards") {
         val likedPlaylist = model.kugouPlaylists.firstOrNull { it.specialType == 5 }
+        val likedKugouCover = rememberLikedPlaylistCover(model, likedPlaylist)
         val cards = listOf(
             CloudQuickCardData(
                 key = "kugou_liked",
                 title = tr("liked_short", "喜欢"),
                 count = likedPlaylist?.count?.takeIf { it > 0 },
-                artwork = likedPlaylist?.artwork.orEmpty(),
+                artwork = likedKugouCover,
                 fallbackIcon = MiuixIcons.Symbol.Music1.toImageVector(),
                 playable = true,
                 onClick = {
@@ -1823,6 +1932,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.kugouSection(
             albumsHasMore = false,
             onLoadMoreAlbums = model::refreshKugou,
             onOpenPlaylist = model::openCloudPlaylist,
+            playlistCover = { rememberPlaylistCover(model, it) },
             onOpenAlbum = model::openCatalogAlbum,
             modifier = Modifier.padding(horizontal = pageMargin),
             emptyPlaylistMessage = if (model.kugouFailed) model.kugouMessage else tr("no_kugou_playlists", "暂无酷狗歌单"),
@@ -1838,7 +1948,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.kugouSection(
                         onClick = { model.openCloudPlaylist(playlist) },
                         startAction = {
                             Artwork(
-                                playlist.artwork,
+                                rememberPlaylistCover(model, playlist),
                                 Modifier.padding(end = 12.dp).size(48.dp),
                                 cornerRadius = ListArtworkCornerRadius,
                             )
@@ -1879,6 +1989,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.neteaseFavoritesSecti
     }
     if (user != null && liked != null) item("netease_favorites_liked") {
         Box(Modifier.padding(horizontal = pageMargin)) {
+            val likedCover = rememberLikedPlaylistCover(model, liked)
             Group(tr("favorites", "收藏")) {
                 ArrowPreference(
                     title = tr("liked_songs", "我喜欢的音乐"),
@@ -1886,7 +1997,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.neteaseFavoritesSecti
                     onClick = { model.openCloudPlaylist(liked) },
                     startAction = {
                         Artwork(
-                            liked.artwork,
+                            likedCover,
                             Modifier.padding(end = 12.dp).size(48.dp),
                             cornerRadius = ListArtworkCornerRadius,
                         )
@@ -1913,6 +2024,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.neteaseFavoritesSecti
             albumsHasMore = model.subscribedAlbumsHasMore,
             onLoadMoreAlbums = { model.loadMoreSubscribedAlbums() },
             onOpenPlaylist = model::openCloudPlaylist,
+            playlistCover = { rememberPlaylistCover(model, it) },
             onOpenAlbum = model::openCatalogAlbum,
             modifier = Modifier.padding(horizontal = pageMargin),
         )
@@ -1950,6 +2062,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.qqFavoritesSection(
     }
     if (hasUser && liked != null) item("qq_favorites_liked") {
         Box(Modifier.padding(horizontal = pageMargin)) {
+            val likedCover = rememberLikedPlaylistCover(model, liked)
             Group(tr("favorites", "收藏")) {
                 ArrowPreference(
                     title = tr("liked_songs", "我喜欢的音乐"),
@@ -1957,7 +2070,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.qqFavoritesSection(
                     onClick = { model.openCloudPlaylist(liked) },
                     startAction = {
                         Artwork(
-                            liked.artwork,
+                            likedCover,
                             Modifier.padding(end = 12.dp).size(48.dp),
                             cornerRadius = ListArtworkCornerRadius,
                         )
@@ -1984,6 +2097,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.qqFavoritesSection(
             albumsHasMore = false,
             onLoadMoreAlbums = model::refreshQq,
             onOpenPlaylist = model::openCloudPlaylist,
+            playlistCover = { rememberPlaylistCover(model, it) },
             onOpenAlbum = model::openCatalogAlbum,
             modifier = Modifier.padding(horizontal = pageMargin),
             emptyPlaylistMessage = if (model.qqFailed) model.qqMessage else tr("no_qq_playlists", "暂无 QQ音乐 歌单"),
@@ -2072,7 +2186,7 @@ private fun KugouLibrarySection(
             }
         } else {
             Box(Modifier.padding(horizontal = pageMargin)) {
-                PlaylistGrid(playlists, onClick = { model.openCloudPlaylist(it) }, onLongClick = { menuTarget = it })
+                PlaylistGrid(model, playlists, onClick = { model.openCloudPlaylist(it) }, onLongClick = { menuTarget = it })
             }
         }
     }
@@ -2186,6 +2300,7 @@ private fun LibraryChip(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlaylistGrid(
+    model: AuraViewModel,
     playlists: List<CloudPlaylist>,
     onClick: (CloudPlaylist) -> Unit,
     onLongClick: (CloudPlaylist) -> Unit = {},
@@ -2197,6 +2312,7 @@ private fun PlaylistGrid(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 row.forEach { playlist ->
                     val isLiked = playlist.specialType == 5
+                    val cover = rememberPlaylistCover(model, playlist)
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -2208,9 +2324,10 @@ private fun PlaylistGrid(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Artwork(
-                            playlist.artwork,
+                            cover,
                             Modifier.fillMaxWidth().aspectRatio(1f),
                             cornerRadius = 16.dp,
+                            requestSizePx = PlaylistCoverRequestPx,
                         )
                         Text(
                             if (isLiked) tr("liked_songs_title", "我喜欢的歌") else playlist.name,

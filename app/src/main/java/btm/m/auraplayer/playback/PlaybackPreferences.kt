@@ -14,10 +14,58 @@ class PlaybackPreferences(context: Context) {
         const val CELLULAR_QUALITY_FOLLOW = "follow"
         const val DEFAULT_AUDIO_CACHE_MAX_MB = 2048
         val AUDIO_CACHE_LIMIT_OPTIONS_MB = listOf(512, 1024, 2048, 4096, 8192)
+        /** V3.9.79: 移动网络自动降档的音质上限可选档位（三音源都支持的档位）。 */
+        val CELLULAR_DOWNGRADE_OPTIONS = listOf(
+            StreamQuality.STANDARD, StreamQuality.HIGHER, StreamQuality.HIGH, StreamQuality.LOSSLESS,
+        )
+        /** 默认上限：极高（约 320 kbps，4 分钟一首约 8–10 MB，远低于无损 ~46 MB / 母带 ~160 MB）。 */
+        val DEFAULT_CELLULAR_DOWNGRADE = StreamQuality.HIGH
+        const val PREF_CELLULAR_AUTO_DOWNGRADE = "cellular_auto_downgrade"
+        const val PREF_CELLULAR_DOWNGRADE_QUALITY = "cellular_downgrade_quality"
+
+        /**
+         * 各音源实际支持的档位归一化：酷狗只有 128 / 320 / flac 三档（没有 exhigh），
+         * 上限「极高」在酷狗要落成 higher(320)，否则同一个 320k 会以 exhigh / higher 两个 key
+         * 各存一份缓存、互相命中不到。
+         */
+        fun normalizeQualityForProvider(provider: String, quality: StreamQuality): StreamQuality = when (provider) {
+            PROVIDER_KUGOU -> if (quality == StreamQuality.HIGH) StreamQuality.HIGHER else quality
+            else -> quality
+        }
+
+        /**
+         * 移动网络降档的核心判定（纯函数，便于单测）：
+         * 非计量网络 / 开关关闭（cap=null）→ 原样；请求档位不高于上限 → 原样；
+         * 高于上限 → 降到上限，并按音源归一化到该音源真实存在的档位。
+         */
+        fun resolveEffectiveQuality(
+            provider: String,
+            requested: StreamQuality,
+            metered: Boolean,
+            cap: StreamQuality?,
+        ): StreamQuality {
+            if (!metered || cap == null) return requested
+            if (requested.ordinal <= cap.ordinal) return requested
+            return normalizeQualityForProvider(provider, cap)
+        }
     }
 
     private val prefs = context.getSharedPreferences("aura.playback", Context.MODE_PRIVATE)
     private val bootCount = android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+
+    init {
+        // V3.9.79: 旧版只有「移动网络音质上限」下拉（默认 follow=跟随默认，等于不降档）。
+        // 首次进入带自动降档开关的版本时一次性迁移：开关默认开启，上限沿用旧值（若旧值是有效档位）或取默认「极高」。
+        if (!prefs.contains(PREF_CELLULAR_AUTO_DOWNGRADE)) {
+            val legacyRaw = prefs.getString("cellular_quality", null)
+            val legacyCap = StreamQuality.entries.firstOrNull { it.level == legacyRaw }
+            val target = legacyCap?.takeIf { it in CELLULAR_DOWNGRADE_OPTIONS } ?: DEFAULT_CELLULAR_DOWNGRADE
+            prefs.edit()
+                .putBoolean(PREF_CELLULAR_AUTO_DOWNGRADE, true)
+                .putString(PREF_CELLULAR_DOWNGRADE_QUALITY, target.level)
+                .apply()
+        }
+    }
     var quality: StreamQuality
         get() = StreamQuality.entries.firstOrNull { it.level == prefs.getString("quality", "standard") } ?: StreamQuality.STANDARD
         set(value) { prefs.edit().putString("quality", value.level).apply() }
@@ -49,16 +97,21 @@ class PlaybackPreferences(context: Context) {
     }
 
     fun defaultQualityFor(isQq: Boolean): StreamQuality = if (isQq) qqQuality else neteaseQuality
-    /** Maximum stream quality allowed on metered (cellular) networks; null means follow [quality]. */
-    var cellularQuality: StreamQuality?
-        get() {
-            val raw = prefs.getString("cellular_quality", StreamQuality.STANDARD.level)
-            if (raw == CELLULAR_QUALITY_FOLLOW) return null
-            return StreamQuality.entries.firstOrNull { it.level == raw } ?: StreamQuality.STANDARD
-        }
-        set(value) {
-            prefs.edit().putString("cellular_quality", value?.level ?: CELLULAR_QUALITY_FOLLOW).apply()
-        }
+    /** V3.9.79: 移动网络自动降档开关；开启后移动数据下高于 [cellularDowngradeQuality] 的请求自动降档。 */
+    var cellularAutoDowngrade: Boolean
+        get() = prefs.getBoolean(PREF_CELLULAR_AUTO_DOWNGRADE, true)
+        set(value) { prefs.edit().putBoolean(PREF_CELLULAR_AUTO_DOWNGRADE, value).apply() }
+
+    /** 移动网络自动降档的音质上限（标准 / 较高 / 极高 / 无损）。 */
+    var cellularDowngradeQuality: StreamQuality
+        get() = StreamQuality.entries.firstOrNull {
+            it.level == prefs.getString(PREF_CELLULAR_DOWNGRADE_QUALITY, DEFAULT_CELLULAR_DOWNGRADE.level)
+        } ?: DEFAULT_CELLULAR_DOWNGRADE
+        set(value) { prefs.edit().putString(PREF_CELLULAR_DOWNGRADE_QUALITY, value.level).apply() }
+
+    /** 当前生效的移动网络上限；开关关闭时为 null（跟随默认音质）。 */
+    val cellularQuality: StreamQuality?
+        get() = if (cellularAutoDowngrade) cellularDowngradeQuality else null
     var wifiOnlyMotionCover: Boolean
         get() = prefs.getBoolean("wifi_only_motion_cover", true)
         set(value) { prefs.edit().putBoolean("wifi_only_motion_cover", value).apply() }
@@ -93,11 +146,9 @@ class PlaybackPreferences(context: Context) {
         } ?: NextTrackPreloadPolicy.WIFI_ONLY
         set(value) { prefs.edit().putString("next_track_preload", value.name).apply() }
 
-    fun effectiveQuality(requested: StreamQuality, metered: Boolean): StreamQuality {
-        if (!metered) return requested
-        val cap = cellularQuality ?: return requested
-        return if (requested.ordinal <= cap.ordinal) requested else cap
-    }
+    /** V3.9.79: 按音源解析计量网络下的实际音质（三音源共用同一判据）。 */
+    fun effectiveQuality(provider: String, requested: StreamQuality, metered: Boolean): StreamQuality =
+        resolveEffectiveQuality(provider, requested, metered, cellularQuality)
     var translation: Boolean
         get() = prefs.getBoolean("translation", true)
         set(value) { prefs.edit().putBoolean("translation", value).apply() }

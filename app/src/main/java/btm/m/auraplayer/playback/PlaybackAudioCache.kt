@@ -191,6 +191,23 @@ object PlaybackAudioCache {
         return null
     }
 
+    /** V3.9.79: 酷狗（hash）已缓存音质查询，供移动网络降档时优先复用已下载的高音质缓存。 */
+    fun findCachedKugouQuality(
+        context: Context,
+        hash: String,
+        preferred: StreamQuality,
+        minQuality: StreamQuality,
+    ): StreamQuality? {
+        if (hash.isBlank()) return null
+        if (isFullyCached(context, kugouKey(context, hash, preferred.level))) return preferred
+        for (candidate in StreamQuality.entries.asReversed()) {
+            if (candidate.ordinal < minQuality.ordinal) break
+            if (candidate == preferred) continue
+            if (isFullyCached(context, kugouKey(context, hash, candidate.level))) return candidate
+        }
+        return null
+    }
+
     @Synchronized
     fun trimToLimit(context: Context, maxBytes: Long) {
         val cache = holder.get() ?: return
@@ -219,6 +236,11 @@ object PlaybackAudioCache {
     internal fun qqKey(context: Context, mid: String, level: String): String {
         val scope = (context.applicationContext as? btm.m.auraplayer.AuraApplication)?.qqAudioCacheScope().orEmpty()
         return checkNotNull(playbackAudioCacheKey("qqmusic", mid, level, scope))
+    }
+
+    internal fun kugouKey(context: Context, hash: String, level: String): String {
+        val scope = (context.applicationContext as? btm.m.auraplayer.AuraApplication)?.kugouAudioCacheScope().orEmpty()
+        return checkNotNull(playbackAudioCacheKey("kugou", hash, level, scope))
     }
 
     fun size(context: Context): Long = holder.get()?.cacheSpace ?: listOf(persistentDirectory(context), legacyDirectory(context))

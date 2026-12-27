@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.AuraMotion
+
 import android.graphics.Color as AndroidColor
 import android.media.AudioManager
 import android.view.RoundedCorner
@@ -184,7 +186,7 @@ fun RearPlayerScreen(
         spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
     }
     val floatSpec: androidx.compose.animation.core.Transition.Segment<RearDisplayMode>.() -> androidx.compose.animation.core.FiniteAnimationSpec<Float> = {
-        tween(340, easing = FastOutSlowInEasing)
+        AuraMotion.scaledTween(340, easing = FastOutSlowInEasing)
     }
     val lyricsAlpha by transition.animateFloat(transitionSpec = { floatSpec() }, label = "lyricAlpha") { mode ->
         if (mode == RearDisplayMode.LYRICS) 1f else 0f
@@ -759,7 +761,7 @@ fun RearPlayerScreen(
                     } else {
                         RearEmbeddedLyricView(
                             lyrics = model.lyrics,
-                            position = model.position,
+                            position = model.position - model.lyricOffsetMs,
                             playing = model.playing,
                             playbackSpeed = model.playbackSpeed,
                             showTranslation = rearConfig.showTranslation,
@@ -914,7 +916,7 @@ fun RearPlayerScreen(
                                 icon = MiuixIcons.Symbol.ChevronForward.toImageVector(),
                                 description = tr("rear_screen_exit", "退出背屏播放器"),
                                 backdrop = rearBackdrop,
-                                collapsedFraction = 1f,
+                                collapsedFraction = { 1f },
                                 containerPadding = PaddingValues(0.dp),
                                 buttonSize = exitButtonSize,
                                 iconSize = (exitButtonSize * 0.46f).coerceIn(13.dp, 20.dp),

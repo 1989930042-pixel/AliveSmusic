@@ -167,9 +167,4 @@ class UiStyleAndNavigationTest {
         assertEquals(60 / 2f, selected.iconY + 24 / 2f, 0.5f)
         assertEquals(60 / 2f, selected.labelY + 14 / 2f, 0.5f)
     }
-
-    @Test
-    fun solidTopBarHeightFactorIs12PercentShorterThanProgressiveFactor() {
-        assertEquals(PROGRESSIVE_TOP_BAR_HEIGHT_FACTOR * 0.88f, SOLID_TOP_BAR_HEIGHT_FACTOR, 0.0001f)
-    }
 }

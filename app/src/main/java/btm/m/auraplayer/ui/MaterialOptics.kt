@@ -12,7 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -65,14 +65,22 @@ internal fun Modifier.materialOptics(
     } else {
         Modifier
     }
-    return this.then(pointer).drawWithContent {
-        drawContent()
-        val path = outlinePath(shape)
-        if (innerGlow) {
-            drawMaterialInnerGlow(path, material.innerGlowScale(), dark, material.innerGlowRangeScale())
+    return this.then(pointer).drawWithCache {
+        // 按尺寸缓存轮廓 Path：内部只重绘状态变化，不再每帧创建新 Path 对象。
+        val path = Path()
+        when (val outline = shape.createOutline(size, layoutDirection, this)) {
+            is Outline.Rectangle -> path.addRect(outline.rect)
+            is Outline.Rounded -> path.addRoundRect(outline.roundRect)
+            is Outline.Generic -> path.addPath(outline.path)
         }
-        if (followLight && touching.value) {
-            drawMaterialFollowLight(path, touchPosition.value, material.followLight / 100f, dark)
+        onDrawWithContent {
+            drawContent()
+            if (innerGlow) {
+                drawMaterialInnerGlow(path, material.innerGlowScale(), dark, material.innerGlowRangeScale())
+            }
+            if (followLight && touching.value) {
+                drawMaterialFollowLight(path, touchPosition.value, material.followLight / 100f, dark)
+            }
         }
     }
 }
@@ -148,7 +156,8 @@ internal fun DrawScope.drawMaterialInnerGlow(
     val maxDepth = minOf(size.width, size.height) * .45f
     val depth = (baseDepth * rangeScale).coerceIn(0f, maxDepth)
     if (depth <= .1f) return
-    val steps = 24
+    // 小尺寸控件（搜索球、小胶囊）用更少层数即可得到同等柔光观感，减少描边次数。
+    val steps = if (minOf(size.width, size.height) < 56.dp.toPx()) 14 else 24
     val weightSum = (steps * (steps + 1) / 2f)
     clipPath(path) {
         for (i in steps downTo 1) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.data
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** 酷狗的 ID 可能是纯数字，也可能是 collection_3_xxx 这类字符串，统一转成稳定的 Long 做本地 key。 */
@@ -45,6 +46,105 @@ internal fun JSONObject.kugouImage(vararg keys: String): String {
         if (url.startsWith("http://") || url.startsWith("https://")) return url
     }
     return ""
+}
+
+private val KUGOU_COVER_CONTAINERS = listOf(
+    "trans_param", "transparam", "cover_info", "img_info", "pic_info", "cover", "pic", "img", "image",
+)
+private val KUGOU_NON_COVER_KEY_HINTS = listOf(
+    "avatar", "head_img", "user_pic", "singer", "artist", "creator", "author", "background", "banner",
+)
+private val KUGOU_IMAGE_KEY_HINTS = listOf("cover", "img", "pic", "image")
+
+private fun String.looksLikeKugouImageUrl(): Boolean {
+    val lower = lowercase()
+    return lower.contains(".jpg") || lower.contains(".jpeg") || lower.contains(".png") ||
+        lower.contains(".webp") || lower.contains(".gif") || lower.contains(".bmp") ||
+        lower.contains("stdmusic") || lower.contains("imge.kugou.com") ||
+        lower.contains("union") || lower.contains("cover") || lower.contains("pic")
+}
+
+private fun normalizeKugouImageUrl(raw: String): String {
+    val url = raw.kugouUrl()
+    return if (url.startsWith("http://") || url.startsWith("https://")) url else ""
+}
+
+private fun JSONArray?.kugouDeepArtwork(depth: Int, onlyImageKeys: Boolean): String {
+    if (this == null || depth > 4) return ""
+    for (i in 0 until length()) {
+        val value = opt(i) ?: continue
+        val found = when (value) {
+            is JSONObject -> value.kugouDeepArtwork(depth + 1, onlyImageKeys)
+            is JSONArray -> value.kugouDeepArtwork(depth + 1, onlyImageKeys)
+            is String -> extractKugouArtworkValue(value, depth + 1, broad = !onlyImageKeys)
+            else -> ""
+        }
+        if (found.isNotBlank()) return found
+    }
+    return ""
+}
+
+private fun extractKugouArtworkValue(value: Any?, depth: Int, broad: Boolean): String {
+    if (depth > 4) return ""
+    return when (value) {
+        is JSONObject -> value.kugouDeepArtwork(depth + 1, onlyImageKeys = true)
+            .ifBlank { value.kugouDeepArtwork(depth + 1, onlyImageKeys = false) }
+        is JSONArray -> value.kugouDeepArtwork(depth + 1, onlyImageKeys = true)
+            .ifBlank { value.kugouDeepArtwork(depth + 1, onlyImageKeys = false) }
+        is String -> {
+            val text = value.trim()
+            if (text.startsWith("{") || text.startsWith("[")) {
+                // 有些接口把 trans_param / cover 序列化成 JSON 字符串再返回，先解开再找。
+                runCatching {
+                    if (text.startsWith("{")) JSONObject(text) else JSONArray(text)
+                }.getOrNull()?.let { parsed ->
+                    extractKugouArtworkValue(parsed, depth + 1, broad)
+                }.orEmpty()
+            } else {
+                val url = normalizeKugouImageUrl(text)
+                if (url.isNotEmpty() && (!broad || url.looksLikeKugouImageUrl())) url else ""
+            }
+        }
+        else -> ""
+    }
+}
+
+private fun JSONObject.kugouDeepArtwork(depth: Int, onlyImageKeys: Boolean): String {
+    if (depth > 4) return ""
+    val iterator = keys()
+    val allKeys = generateSequence { if (iterator.hasNext()) iterator.next() else null }.toList()
+    val ordered = if (onlyImageKeys) {
+        allKeys.filter { key -> KUGOU_IMAGE_KEY_HINTS.any { key.lowercase().contains(it) } }
+    } else {
+        allKeys
+    }
+    for (key in ordered) {
+        val lower = key.lowercase()
+        if (KUGOU_NON_COVER_KEY_HINTS.any { lower.contains(it) }) continue
+        val found = extractKugouArtworkValue(opt(key), depth + 1, broad = !onlyImageKeys)
+        if (found.isNotBlank()) return found
+    }
+    return ""
+}
+
+/**
+ * 酷狗歌单/专辑封面兜底解析。
+ *
+ * `/user/playlist` 的封面字段在不同版本/账号下并不稳定：有时是 `sizable_cover`，有时只放在
+ * `trans_param.union_cover`，还会把 `trans_param` 直接拼成 JSON 字符串返回。这里先按字段名
+ * 依次取，再递归找嵌套对象 / JSON 字符串里的封面地址，最后才扫描带图片特征的 URL，避免
+ * 「个别歌单的封面一直是默认音符图」。
+ */
+internal fun JSONObject.kugouArtwork(vararg preferredKeys: String): String {
+    val direct = kugouImage(*preferredKeys)
+    if (direct.isNotBlank()) return direct
+    for (container in KUGOU_COVER_CONTAINERS) {
+        val value = opt(container) ?: continue
+        val found = extractKugouArtworkValue(value, depth = 0, broad = false)
+        if (found.isNotBlank()) return found
+    }
+    return kugouDeepArtwork(depth = 0, onlyImageKeys = true)
+        .ifBlank { kugouDeepArtwork(depth = 0, onlyImageKeys = false) }
 }
 
 /** 酷狗歌单。globalCollectionId 用于公开歌单取曲目，listId 用于自己的歌单取曲目。 */

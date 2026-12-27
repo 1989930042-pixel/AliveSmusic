@@ -51,6 +51,7 @@ import btm.m.auraplayer.lyrics.formatLlmCacheBytes
 import btm.m.auraplayer.lyrics.maskLlmApiKey
 import btm.m.auraplayer.lyrics.LyricParse
 import btm.m.auraplayer.playback.LyricTranslationSource
+import btm.m.auraplayer.ui.player.neutralSheetMaterial
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -516,6 +517,9 @@ fun LlmTranslationSettingsPage(model: AuraViewModel, padding: PaddingValues, ope
             title = tr("llm_generate_current", "立即生成当前歌曲翻译"),
             onDismissRequest = { if (!generating) generationOpen = false },
             onDismissFinished = { generationSong = null },
+            modifier = Modifier.neutralSheetMaterial(backdrop),
+            backgroundColor = androidx.compose.ui.graphics.Color.Transparent,
+            insideMargin = androidx.compose.ui.unit.DpSize(0.dp, 0.dp),
             allowDismiss = !generating,
         ) {
             Column(

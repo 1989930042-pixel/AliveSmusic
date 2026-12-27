@@ -84,6 +84,7 @@ final class LyricMatch {
     /** What the session says, cleaned once for every candidate it is compared with. */
     static final class Wanted {
         final String title;
+        final List<String> titleAliases;
         final List<String> artists;
         final String album;
         final long durationMs;
@@ -93,6 +94,7 @@ final class LyricMatch {
 
         Wanted(NcmLyrics.Query q) {
             title = clean(q.title);
+            titleAliases = aliases(q.title);
             artists = new ArrayList<>();
             int n = 0;
             for (String a : splitArtists(q.artist)) {
@@ -135,12 +137,39 @@ final class LyricMatch {
         int score = 0;
         if (w.durationMs > 0 && c.durationMs > 0) score += durationScore(w.durationMs, c.durationMs);
         String t = clean(c.title);
+        List<String> cAliases = aliases(c.title);
         // Both sides non-empty: a result whose title was all brackets cleans to "", and every
-        // title contains "".
-        if (!w.title.isEmpty() && !t.isEmpty()
-                && (w.title.equals(t) || t.contains(w.title) || w.title.contains(t))) {
-            score += 50;
+        // title contains "". Also compare bracketed title aliases both ways so a Chinese
+        // translation ("偶像") matches the catalogue's bilingual title ("アイドル (偶像)").
+        boolean titleMatched = titlesAgree(w.title, t);
+        if (!titleMatched) {
+            for (String ca : cAliases) {
+                if (titlesAgree(w.title, ca)) {
+                    titleMatched = true;
+                    break;
+                }
+            }
         }
+        if (!titleMatched) {
+            for (String wa : w.titleAliases) {
+                if (titlesAgree(wa, t)) {
+                    titleMatched = true;
+                    break;
+                }
+            }
+        }
+        if (!titleMatched) {
+            outer:
+            for (String wa : w.titleAliases) {
+                for (String ca : cAliases) {
+                    if (titlesAgree(wa, ca)) {
+                        titleMatched = true;
+                        break outer;
+                    }
+                }
+            }
+        }
+        if (titleMatched) score += 50;
         if (hasCommonArtist(w.artists, cleanedArtists(c.artist))) score += 30;
         score += albumScore(w.album, normalizeAlbum(c.album));
         if (!w.features.isEmpty()) {
@@ -194,7 +223,26 @@ final class LyricMatch {
 
     private static final java.util.regex.Pattern BRACKETS =
             java.util.regex.Pattern.compile("\\(.*?\\)|\\[.*?]|\\{.*?\\}");
+    private static final java.util.regex.Pattern BRACKET_GROUPS =
+            java.util.regex.Pattern.compile("[(（\\[【]([^()（）\\[\\]【】]+)[)）\\]】]");
     private static final java.util.regex.Pattern SPACE = java.util.regex.Pattern.compile("\\s+");
+
+    /** Bracket contents such as the Chinese translation in "アイドル (偶像)", cleaned for matching. */
+    private static List<String> aliases(String input) {
+        List<String> out = new ArrayList<>();
+        if (input == null) return out;
+        java.util.regex.Matcher matcher = BRACKET_GROUPS.matcher(input);
+        while (matcher.find()) {
+            String alias = clean(matcher.group(1));
+            if (!alias.isEmpty()) out.add(alias);
+        }
+        return out;
+    }
+
+    private static boolean titlesAgree(String wanted, String candidate) {
+        return !wanted.isEmpty() && !candidate.isEmpty()
+                && (wanted.equals(candidate) || candidate.contains(wanted) || wanted.contains(candidate));
+    }
 
     /** Brackets out, lower case, simplified script, no whitespace at all. */
     static String clean(String input) {
