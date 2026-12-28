@@ -30,6 +30,8 @@ internal class ListeningProfileTracker(
         var accumulatedPlayMs: Long = 0L,
         var playingSinceElapsedMs: Long = 0L,
         var recorded: Boolean = false,
+        val playlistKey: String = "",
+        val playlistTitle: String = "",
     )
 
     private var active: ActiveTrack? = null
@@ -127,6 +129,8 @@ internal class ListeningProfileTracker(
             durationSec = effectiveTotalSec,
             playedSec = playedSec,
             timestampMs = System.currentTimeMillis(),
+            playlistKey = session.playlistKey,
+            playlistTitle = session.playlistTitle,
         )
     }
 
@@ -148,6 +152,12 @@ internal class ListeningProfileTracker(
             songKey.startsWith("cloud:qq:") -> ListeningSource.QQ
             uri?.scheme == "aura" && uri.host == "bilibili" -> ListeningSource.BILIBILI
             songKey.startsWith("cloud:bilibili:") -> ListeningSource.BILIBILI
+            uri?.scheme == "aura" && uri.host == "soda" -> ListeningSource.SODA
+            songKey.startsWith("cloud:soda:") -> ListeningSource.SODA
+            uri?.scheme == "aura" && uri.host == "bodian" -> ListeningSource.BODIAN
+            songKey.startsWith("cloud:bodian:") -> ListeningSource.BODIAN
+            uri?.scheme == "aura" && uri.host == "kuwo" -> ListeningSource.KUWO
+            songKey.startsWith("cloud:kuwo:") -> ListeningSource.KUWO
             songKey.startsWith("cloud:") -> ListeningSource.NETEASE
             else -> ListeningSource.LOCAL
         }
@@ -160,6 +170,9 @@ internal class ListeningProfileTracker(
             ListeningSource.QQ -> songKey.removePrefix("cloud:qq:").toLongOrNull() ?: 0L
             ListeningSource.KUGOU -> 0L
             ListeningSource.BILIBILI -> extras?.getLong("albumId") ?: 0L
+            ListeningSource.SODA, ListeningSource.BODIAN, ListeningSource.KUWO ->
+                uri?.lastPathSegment?.takeIf { it.matches(Regex("[0-9]{1,20}")) }?.toLongOrNull()
+                    ?: songKey.hashCode().toLong()
             ListeningSource.LOCAL -> extras?.getLong("songId")
                 ?: uri?.lastPathSegment?.toLongOrNull()
                 ?: 0L
@@ -180,6 +193,8 @@ internal class ListeningProfileTracker(
             uri = uriString,
             durationMs = durationMs,
             playingSinceElapsedMs = if (isPlaying) SystemClock.elapsedRealtime() else 0L,
+            playlistKey = extras?.getString("playlistKey").orEmpty(),
+            playlistTitle = extras?.getString("playlistTitle").orEmpty(),
         )
     }
 }

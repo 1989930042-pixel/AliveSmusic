@@ -141,11 +141,11 @@ internal fun CloudHomePage(
         end = padding.calculateEndPadding(layoutDirection),
         bottom = padding.calculateBottomPadding(),
     )
-    val itemHorizontalPadding = (if (immersiveBanner) pageMargin else 0.dp) + railBleed
+    val itemHorizontalPadding = pageMargin + railBleed
     // 横滑行向左出血到悬浮导航栏下方：静止时第一项位置不变，只有往左滑才会滑到 Rail 底下。
     val rowContentPadding = PaddingValues(
-        start = (if (immersiveBanner) pageMargin else 0.dp) + railBleed,
-        end = if (immersiveBanner) pageMargin else 0.dp,
+        start = pageMargin + railBleed,
+        end = pageMargin,
     )
     val coloredHomeBg = immersiveBanner && styleConfig.backgroundStyle != HomeBackgroundStyle.DEFAULT
     val isBlurBg = styleConfig.backgroundStyle == HomeBackgroundStyle.COLOR_BLUR
@@ -621,11 +621,11 @@ internal fun QqHomePage(
         end = padding.calculateEndPadding(layoutDirection),
         bottom = padding.calculateBottomPadding(),
     )
-    val itemHorizontalPadding = (if (immersiveBanner) pageMargin else 0.dp) + railBleed
+    val itemHorizontalPadding = pageMargin + railBleed
     // 横滑行向左出血到悬浮导航栏下方：静止时第一项位置不变，只有往左滑才会滑到 Rail 底下。
     val rowContentPadding = PaddingValues(
-        start = (if (immersiveBanner) pageMargin else 0.dp) + railBleed,
-        end = if (immersiveBanner) pageMargin else 0.dp,
+        start = pageMargin + railBleed,
+        end = pageMargin,
     )
     val coloredQqBg = immersiveBanner && styleConfig.backgroundStyle != HomeBackgroundStyle.DEFAULT
     val isBlurBg = styleConfig.backgroundStyle == HomeBackgroundStyle.COLOR_BLUR
@@ -2011,11 +2011,11 @@ internal fun KugouHomePage(
         end = padding.calculateEndPadding(layoutDirection),
         bottom = padding.calculateBottomPadding(),
     )
-    val itemHorizontalPadding = (if (immersiveBanner) pageMargin else 0.dp) + railBleed
+    val itemHorizontalPadding = pageMargin + railBleed
     // 横滑行向左出血到悬浮导航栏下方：静止时第一项位置不变，只有往左滑才会滑到 Rail 底下。
     val rowContentPadding = PaddingValues(
-        start = (if (immersiveBanner) pageMargin else 0.dp) + railBleed,
-        end = if (immersiveBanner) pageMargin else 0.dp,
+        start = pageMargin + railBleed,
+        end = pageMargin,
     )
     val coloredBg = immersiveBanner && styleConfig.backgroundStyle != HomeBackgroundStyle.DEFAULT
     val isBlurBg = styleConfig.backgroundStyle == HomeBackgroundStyle.COLOR_BLUR

@@ -54,11 +54,16 @@ private fun ExtraAccountCard(
 ) {
     val account = model.extraCloudAccount(provider)
     val label = extraProviderLabel(provider)
+    val seamless = rememberSeamlessCardSource(
+        cornerRadius = 22.5.dp,
+        containerColor = MiuixTheme.colorScheme.surfaceContainer,
+    )
+    Box(Modifier.fillMaxWidth().then(seamless?.modifier ?: Modifier)) {
     SeamlessCard(
         Modifier.fillMaxWidth(),
         cornerRadius = 22.5.dp,
         insideMargin = PaddingValues(0.dp),
-        onClick = onLogin,
+        onClick = { seamless.runClick { onLogin() } },
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
@@ -106,6 +111,7 @@ private fun ExtraAccountCard(
                 fontWeight = FontWeight.SemiBold,
             )
         }
+    }
     }
 }
 
@@ -260,7 +266,7 @@ private fun ExtraSongShelf(
     if (section.songs.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (showTitle) Row(
-            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+            Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -286,7 +292,7 @@ private fun ExtraSongShelf(
             HomeCoverflowStrip(
                 songs = preview,
                 model = model,
-                margin = 2.dp,
+                margin = 0.dp,
                 accent = MiuixTheme.colorScheme.primary,
                 subtitle = { it.artist },
                 resetKey = section.id to preview.map { it.key },
@@ -294,7 +300,7 @@ private fun ExtraSongShelf(
         } else {
             HomeEdgeFadeLazyRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp),
+                contentPadding = PaddingValues(horizontal = 0.dp),
             ) {
                 items(section.songs.size, key = { "${section.id}_${section.songs[it].key}" }) { index ->
                     val song = section.songs[index]

@@ -152,10 +152,10 @@ internal fun HomePage(
         end = padding.calculateEndPadding(layoutDirection),
         bottom = padding.calculateBottomPadding(),
     )
-    val itemHorizontalPadding = (if (immersiveBanner) pageMargin else 0.dp) + railBleed
+    val itemHorizontalPadding = pageMargin + railBleed
     val rowContentPadding = PaddingValues(
-        start = (if (immersiveBanner) pageMargin else 0.dp) + railBleed,
-        end = if (immersiveBanner) pageMargin else 0.dp,
+        start = pageMargin + railBleed,
+        end = pageMargin,
     )
     val avatarUri = settings.localAvatarPath.ifBlank { if (model.cloudEnabled) model.account?.avatar.orEmpty() else "" }
     val displayName = settings.localUserName.ifBlank { if (model.cloudEnabled) model.account?.nickname.orEmpty() else "" }
@@ -353,7 +353,22 @@ internal fun HomeProfileHeader(
     } else {
         onClick
     }
-    val clickModifier = if (effectiveOnClick != null) Modifier.clickable(onClick = effectiveOnClick) else Modifier
+    // 用户卡片接入一镜展开：与其它首页卡片共用 Seamless 源，动态横幅重播时不触发页面转场。
+    val seamlessSource = rememberSeamlessCardSource(
+        cornerRadius = when (bannerStyle) {
+            LocalBannerStyle.ROUNDED_CARD, LocalBannerStyle.AURORA_AMBIENT -> 22.5.dp
+            LocalBannerStyle.GLASS_POSTER -> 24.dp
+            else -> 0.dp
+        },
+        containerColor = MiuixTheme.colorScheme.surfaceContainer,
+        enabled = !canReplayMotion,
+    )
+    val seamlessModifier = if (canReplayMotion) Modifier else seamlessSource?.modifier ?: Modifier
+    val clickModifier = if (effectiveOnClick != null) {
+        Modifier.clickable { seamlessSource.runClick { effectiveOnClick() } }
+    } else {
+        Modifier
+    }
     val layout = LocalAuraLayout.current
     val bannerTheme = rememberHomeBannerTheme(bannerUri)
     val adaptiveTextColors = rememberAdaptiveBannerTextColors(
@@ -376,7 +391,7 @@ internal fun HomeProfileHeader(
             avatarUri = avatarUri,
             displayName = displayName,
             signature = signature,
-            modifier = Modifier.fillMaxWidth().padding(start = contentStartInset).padding(top = 16.dp, bottom = 8.dp).then(clickModifier),
+            modifier = Modifier.fillMaxWidth().padding(start = contentStartInset).padding(top = 16.dp, bottom = 8.dp).then(clickModifier).then(seamlessModifier),
         )
         LocalBannerStyle.ROUNDED_CARD -> {
             val darkBanner = bannerUri.isNotBlank()
@@ -387,7 +402,8 @@ internal fun HomeProfileHeader(
                     .padding(top = 8.dp, bottom = 4.dp)
                     .heightIn(min = adaptiveHeight)
                     .clip(RoundedCornerShape(22.5.dp))
-                    .then(clickModifier),
+                    .then(clickModifier)
+                    .then(seamlessModifier),
             ) {
                 HomeBannerBackdrop(
                     bannerUri = bannerUri,
@@ -433,7 +449,8 @@ internal fun HomeProfileHeader(
                 Modifier
                     .fillMaxWidth()
                     .immersivePullHeight(adaptiveHeight, pullState)
-                    .then(clickModifier),
+                    .then(clickModifier)
+                    .then(seamlessModifier),
             ) {
                 ImmersiveHomeBannerBackdrop(
                     bannerUri = bannerUri,
@@ -471,7 +488,8 @@ internal fun HomeProfileHeader(
                 Modifier
                     .fillMaxWidth()
                     .immersivePullHeight(adaptiveHeight, pullState)
-                    .then(clickModifier),
+                    .then(clickModifier)
+                    .then(seamlessModifier),
             ) {
                 ImmersiveHomeBannerBackdrop(
                     bannerUri = bannerUri,
@@ -522,7 +540,8 @@ internal fun HomeProfileHeader(
                     .padding(top = 8.dp, bottom = 4.dp)
                     .heightIn(min = adaptiveHeight)
                     .clip(RoundedCornerShape(24.dp))
-                    .then(clickModifier),
+                    .then(clickModifier)
+                    .then(seamlessModifier),
             ) {
                 Box(Modifier.matchParentSize().layerBackdrop(posterBackdrop)) {
                     HomeBannerBackdrop(
@@ -578,7 +597,8 @@ internal fun HomeProfileHeader(
                     .heightIn(min = adaptiveHeight)
                     .clip(RoundedCornerShape(22.5.dp))
                     .background(surface)
-                    .then(clickModifier),
+                    .then(clickModifier)
+                    .then(seamlessModifier),
                 contentAlignment = Alignment.Center,
             ) {
                 if (bannerUri.isNotBlank()) {

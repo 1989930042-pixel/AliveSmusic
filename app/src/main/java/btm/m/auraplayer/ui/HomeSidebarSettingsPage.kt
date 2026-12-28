@@ -24,6 +24,9 @@ internal fun listeningSourceLabel(source: ListeningSource): String = when (sourc
     ListeningSource.NETEASE -> tr("netease", "网易云音乐")
     ListeningSource.QQ -> tr("qq_music", "QQ音乐")
     ListeningSource.BILIBILI -> tr("bilibili", "哔哩哔哩")
+    ListeningSource.SODA -> tr("soda_music", "汽水音乐")
+    ListeningSource.BODIAN -> tr("bodian_music", "波点音乐")
+    ListeningSource.KUWO -> tr("kuwo_music", "酷我音乐")
 }
 
 internal fun listeningSourceShortLabel(source: ListeningSource): String = when (source) {
@@ -32,6 +35,9 @@ internal fun listeningSourceShortLabel(source: ListeningSource): String = when (
     ListeningSource.NETEASE -> tr("sidebar_source_netease_short", "网易云")
     ListeningSource.QQ -> tr("sidebar_source_qq_short", "QQ音乐")
     ListeningSource.BILIBILI -> tr("sidebar_source_bilibili_short", "B站")
+    ListeningSource.SODA -> "汽水"
+    ListeningSource.BODIAN -> "波点"
+    ListeningSource.KUWO -> "酷我"
 }
 
 internal fun formatListeningSourcesSummary(
@@ -51,6 +57,7 @@ internal fun archivePeriodLabel(period: ArchivePeriod): String = when (period) {
     ArchivePeriod.DAY -> tr("report_day", "日")
     ArchivePeriod.WEEK -> tr("report_week", "周")
     ArchivePeriod.MONTH -> tr("report_month", "月")
+    ArchivePeriod.YEAR -> tr("report_year", "年")
     ArchivePeriod.ALL -> tr("sidebar_period_all", "全部")
 }
 
@@ -191,7 +198,7 @@ internal fun HomeSidebarSettingsPage(model: AuraViewModel, padding: PaddingValue
                     val availableSources = if (cloudDisabled) {
                         listOf(ListeningSource.LOCAL)
                     } else {
-                        listOf(ListeningSource.LOCAL, ListeningSource.NETEASE, ListeningSource.QQ, ListeningSource.KUGOU, ListeningSource.BILIBILI)
+                        ListeningSource.ALL_SET.toList()
                     }
                     val activeSources = if (cloudDisabled) {
                         setOf(ListeningSource.LOCAL)

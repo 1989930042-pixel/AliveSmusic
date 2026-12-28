@@ -134,6 +134,10 @@ class PlaybackPreferences(context: Context) {
     var smartSourceSwitch: Boolean
         get() = prefs.getBoolean("smart_source_switch", true)
         set(value) { prefs.edit().putBoolean("smart_source_switch", value).apply() }
+    /** 进入应用自动续播上次音乐：仅当退出时正在播放且本进程首次恢复状态时生效；默认关闭。 */
+    var autoResumeOnLaunch: Boolean
+        get() = prefs.getBoolean("auto_resume_on_launch", false)
+        set(value) { prefs.edit().putBoolean("auto_resume_on_launch", value).apply() }
     /** 长音频（>=10 分钟）切走后再回来时恢复上次进度；短歌不受影响。 */
     var resumeLongTracks: Boolean
         get() = prefs.getBoolean("resume_long_tracks", true)

@@ -1897,6 +1897,7 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
         "kugou_recommended" -> tr("recommended_playlists", "推荐歌单")
         "cloud_follows" -> tr("my_follows", "我的关注")
         "cloud_report" -> tr("listening_report", "听歌报告")
+        "listening_stats" -> tr("listening_stats", "听歌统计")
         "cloud_purchased", "qq_purchased", "kugou_purchased" -> tr("purchased_music", "已购")
         "kugou_login" -> tr("kugou_music", "酷狗概念版")
         "bilibili_login" -> tr("bilibili", "哔哩哔哩")
@@ -2507,6 +2508,7 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
             "kugou_charts" -> CloudChartsPage(model, contentPadding, kugouChartsTab, isKugou = true)
             "cloud_follows" -> CloudFollowsPage(model, contentPadding)
             "cloud_report" -> NeteaseListenReportPage(model, contentPadding, reportTab, reportRefreshNonce) { open("login") }
+            "listening_stats" -> ListeningStatsPage(model, contentPadding)
             "cloud_purchased" -> CloudPurchasedPage(model, contentPadding, purchasedTab, isQq = false)
             "qq_purchased" -> CloudPurchasedPage(model, contentPadding, qqPurchasedTab, isQq = true)
             "kugou_purchased" -> CloudPurchasedPage(model, contentPadding, kugouPurchasedTab, isKugou = true)

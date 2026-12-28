@@ -23,10 +23,13 @@ enum class ListeningSource(val key: String) {
     KUGOU("kugou"),
     NETEASE("netease"),
     QQ(PROVIDER_QQ),
-    BILIBILI(PROVIDER_BILIBILI);
+    BILIBILI(PROVIDER_BILIBILI),
+    SODA("soda"),
+    BODIAN("bodian"),
+    KUWO("kuwo");
 
     companion object {
-        val ALL_SET: Set<ListeningSource> = linkedSetOf(LOCAL, NETEASE, QQ, KUGOU, BILIBILI)
+        val ALL_SET: Set<ListeningSource> = linkedSetOf(LOCAL, NETEASE, QQ, KUGOU, BILIBILI, SODA, BODIAN, KUWO)
 
         fun fromKey(raw: String?): ListeningSource? = entries.firstOrNull { it.key == raw }
     }
@@ -36,6 +39,7 @@ enum class ArchivePeriod(val key: String) {
     DAY("day"),
     WEEK("week"),
     MONTH("month"),
+    YEAR("year"),
     ALL("all");
 
     companion object {
@@ -59,6 +63,8 @@ data class ListeningProfileRecord(
     val durationSec: Int,
     val playedSec: Int,
     val timestampMs: Long,
+    val playlistKey: String = "",
+    val playlistTitle: String = "",
 ) {
     fun toSong(): Song = Song(
         id = if (source == ListeningSource.KUGOU) {
@@ -79,6 +85,9 @@ data class ListeningProfileRecord(
             ListeningSource.KUGOU -> PROVIDER_KUGOU
             ListeningSource.QQ -> PROVIDER_QQ
             ListeningSource.BILIBILI -> PROVIDER_BILIBILI
+            ListeningSource.SODA -> PROVIDER_SODA
+            ListeningSource.BODIAN -> PROVIDER_BODIAN
+            ListeningSource.KUWO -> PROVIDER_KUWO
             else -> ""
         },
         albumRemoteId = albumRemoteId,
@@ -119,6 +128,8 @@ class ListeningProfileStore(private val storageFile: File) {
         durationSec: Int,
         playedSec: Int,
         timestampMs: Long = System.currentTimeMillis(),
+        playlistKey: String = "",
+        playlistTitle: String = "",
     ): String {
         val id = UUID.randomUUID().toString()
         if (songKey.isBlank() || playedSec <= 0) return id
@@ -140,6 +151,8 @@ class ListeningProfileStore(private val storageFile: File) {
                 durationSec = durationSec.coerceAtLeast(playedSec),
                 playedSec = playedSec,
                 timestampMs = timestampMs,
+                playlistKey = playlistKey,
+                playlistTitle = playlistTitle,
             )
             pruneLocked(timestampMs)
             persistLocked()
@@ -190,6 +203,8 @@ class ListeningProfileStore(private val storageFile: File) {
                     durationSec = o.optInt("durationSec", playedSec).coerceAtLeast(playedSec),
                     playedSec = playedSec,
                     timestampMs = o.optLong("timestampMs", 0L),
+                    playlistKey = o.optString("playlistKey"),
+                    playlistTitle = o.optString("playlistTitle"),
                 )
             }
         }
@@ -224,7 +239,9 @@ class ListeningProfileStore(private val storageFile: File) {
                         .put("uri", item.uri)
                         .put("durationSec", item.durationSec)
                         .put("playedSec", item.playedSec)
-                        .put("timestampMs", item.timestampMs),
+                        .put("timestampMs", item.timestampMs)
+                        .put("playlistKey", item.playlistKey)
+                        .put("playlistTitle", item.playlistTitle),
                 )
             }
             val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
@@ -255,6 +272,26 @@ data class ArchiveAlbumStat(
     val representativeSong: Song,
 )
 
+data class ArchiveArtistStat(
+    val key: String,
+    val name: String,
+    val artwork: String,
+    val source: ListeningSource,
+    val playCount: Int,
+    val durationSec: Long,
+    val representativeSong: Song,
+)
+
+data class ArchivePlaylistStat(
+    val key: String,
+    val title: String,
+    val artwork: String,
+    val source: ListeningSource,
+    val playCount: Int,
+    val durationSec: Long,
+    val representativeSong: Song,
+)
+
 data class ListeningArchiveSnapshot(
     val period: ArchivePeriod,
     val sources: Set<ListeningSource>,
@@ -266,6 +303,8 @@ data class ListeningArchiveSnapshot(
     val heatmapLevels: List<Int>,
     val topSongs: List<ArchiveSongStat>,
     val topAlbums: List<ArchiveAlbumStat>,
+    val topArtists: List<ArchiveArtistStat> = emptyList(),
+    val topPlaylists: List<ArchivePlaylistStat> = emptyList(),
 ) {
     val isEmpty: Boolean get() = totalPlayCount <= 0 && totalDurationSec <= 0L && topSongs.isEmpty()
 }
@@ -284,6 +323,8 @@ internal object ListeningProfileAggregator {
         sources: Set<ListeningSource>,
         topSongsLimit: Int = 6,
         topAlbumsLimit: Int = 4,
+        topArtistsLimit: Int = 6,
+        topPlaylistsLimit: Int = 4,
         allTimeLabel: String = "全部记录",
         nowMs: Long = System.currentTimeMillis(),
         zone: ZoneId = ZoneId.systemDefault(),
@@ -302,6 +343,10 @@ internal object ListeningProfileAggregator {
             ArchivePeriod.MONTH -> {
                 val monthStart = today.withDayOfMonth(1)
                 monthStart.atStartOfDay(zone).toInstant().toEpochMilli() to today.format(yearMonthFormatter)
+            }
+            ArchivePeriod.YEAR -> {
+                val yearStart = today.withDayOfYear(1)
+                yearStart.atStartOfDay(zone).toInstant().toEpochMilli() to "${today.year}年"
             }
             ArchivePeriod.ALL -> 0L to allTimeLabel
         }
@@ -435,8 +480,30 @@ internal object ListeningProfileAggregator {
             var representativeSong: Song,
         )
 
+        data class ArtistAcc(
+            val key: String,
+            var name: String,
+            var artwork: String,
+            val source: ListeningSource,
+            var playCount: Int = 0,
+            var durationSec: Long = 0L,
+            var representativeSong: Song,
+        )
+
+        data class PlaylistAcc(
+            val key: String,
+            var title: String,
+            var artwork: String,
+            val source: ListeningSource,
+            var playCount: Int = 0,
+            var durationSec: Long = 0L,
+            var representativeSong: Song,
+        )
+
         val songMap = LinkedHashMap<String, SongAcc>()
         val albumMap = LinkedHashMap<String, AlbumAcc>()
+        val artistMap = LinkedHashMap<String, ArtistAcc>()
+        val playlistMap = LinkedHashMap<String, PlaylistAcc>()
         val slotDurations = LongArray(4) // 0=morning, 1=afternoon, 2=evening, 3=late_night
         var totalDurationSec = 0L
         var totalPlayCount = 0
@@ -475,6 +542,54 @@ internal object ListeningProfileAggregator {
             songAcc.durationSec += addedDuration
             if (songAcc.song.artwork.isBlank() && resolvedSong.artwork.isNotBlank()) {
                 songAcc.song = resolvedSong
+            }
+
+            val primaryArtist = resolvedSong.artists.firstOrNull()?.name?.trim().orEmpty().ifBlank {
+                resolvedSong.artist.split("/", "、", ",", "&").firstOrNull()?.trim().orEmpty()
+            }
+            if (primaryArtist.isNotBlank()) {
+                val artistKey = when {
+                    resolvedSong.artists.firstOrNull()?.id?.let { it > 0L } == true ->
+                        "${record.source.key}:artist:${resolvedSong.artists.first().id}"
+                    else -> "artist:${primaryArtist.lowercase()}"
+                }
+                val artistAcc = artistMap.getOrPut(artistKey) {
+                    ArtistAcc(
+                        key = artistKey,
+                        name = primaryArtist,
+                        artwork = resolvedSong.artwork,
+                        source = record.source,
+                        representativeSong = resolvedSong,
+                    )
+                }
+                artistAcc.playCount += extraCount
+                artistAcc.durationSec += addedDuration
+                if (artistAcc.artwork.isBlank() && resolvedSong.artwork.isNotBlank()) {
+                    artistAcc.artwork = resolvedSong.artwork
+                    artistAcc.representativeSong = resolvedSong
+                }
+            }
+
+            val playlistTitle = record.playlistTitle.trim()
+            if (playlistTitle.isNotBlank()) {
+                val playlistKey = record.playlistKey.trim().ifBlank {
+                    "${record.source.key}:playlist:${playlistTitle.lowercase()}"
+                }
+                val playlistAcc = playlistMap.getOrPut(playlistKey) {
+                    PlaylistAcc(
+                        key = playlistKey,
+                        title = playlistTitle,
+                        artwork = resolvedSong.artwork,
+                        source = record.source,
+                        representativeSong = resolvedSong,
+                    )
+                }
+                playlistAcc.playCount += extraCount
+                playlistAcc.durationSec += addedDuration
+                if (playlistAcc.artwork.isBlank() && resolvedSong.artwork.isNotBlank()) {
+                    playlistAcc.artwork = resolvedSong.artwork
+                    playlistAcc.representativeSong = resolvedSong
+                }
             }
 
             val albumTitle = resolvedSong.album.trim()
@@ -547,6 +662,36 @@ internal object ListeningProfileAggregator {
                 )
             }
 
+        val topArtists = artistMap.values
+            .sortedWith(compareByDescending<ArtistAcc> { it.playCount }.thenByDescending { it.durationSec })
+            .take(topArtistsLimit.coerceIn(1, 20))
+            .map {
+                ArchiveArtistStat(
+                    key = it.key,
+                    name = it.name,
+                    artwork = it.artwork,
+                    source = it.source,
+                    playCount = it.playCount,
+                    durationSec = it.durationSec,
+                    representativeSong = it.representativeSong,
+                )
+            }
+
+        val topPlaylists = playlistMap.values
+            .sortedWith(compareByDescending<PlaylistAcc> { it.playCount }.thenByDescending { it.durationSec })
+            .take(topPlaylistsLimit.coerceIn(1, 12))
+            .map {
+                ArchivePlaylistStat(
+                    key = it.key,
+                    title = it.title,
+                    artwork = it.artwork,
+                    source = it.source,
+                    playCount = it.playCount,
+                    durationSec = it.durationSec,
+                    representativeSong = it.representativeSong,
+                )
+            }
+
         return ListeningArchiveSnapshot(
             period = period,
             sources = activeSources,
@@ -558,6 +703,8 @@ internal object ListeningProfileAggregator {
             heatmapLevels = heatmapLevels,
             topSongs = topSongs,
             topAlbums = topAlbums,
+            topArtists = topArtists,
+            topPlaylists = topPlaylists,
         )
     }
 }

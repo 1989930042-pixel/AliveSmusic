@@ -267,7 +267,7 @@ internal fun MyPage(
             item("my_account") { AccountCard(current, open) }
             item("my_actions") { ActionRow(actions) }
             if (isKugou) item("my_signin") { KugouSignCard(model, open) }
-            item("my_listening_stats") { MyListeningStatsCard(model) }
+            item("my_listening_stats") { MyListeningStatsCard(model) { open("listening_stats") } }
         }
     }
     }
@@ -591,8 +591,13 @@ private fun KugouSignCard(model: AuraViewModel, open: (String) -> Unit) {
 }
 
 @Composable
-private fun MyListeningStatsCard(model: AuraViewModel) {
+private fun MyListeningStatsCard(model: AuraViewModel, onClick: () -> Unit = {}) {
     val colors = MiuixTheme.colorScheme
+    val cardStyle = LocalMyCardStyle.current
+    val seamless = rememberSeamlessCardSource(
+        cornerRadius = cardStyle.radius,
+        containerColor = MiuixTheme.colorScheme.surfaceContainer,
+    )
     val profileRev = model.app.listeningProfileStore.revision
     val neteaseRev = model.app.neteaseListenStore.revision
     val historyRev = model.history.revision
@@ -616,11 +621,17 @@ private fun MyListeningStatsCard(model: AuraViewModel) {
     }
     val data = snapshot
     val minutes = ((data?.totalDurationSec ?: 0L) / 60L).toInt()
-    MyGlassCard(Modifier.fillMaxWidth()) {
+    MyGlassCard(
+        Modifier
+            .fillMaxWidth()
+            .then(seamless?.modifier ?: Modifier)
+            .clickable { seamless.runClick { onClick() } },
+    ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("my_listening_stats", "听歌统计"), modifier = Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text(tr("my_stats_this_month", "本月"), fontSize = 12.sp, color = colors.onSurfaceVariantSummary)
+                Text("  ›", fontSize = 14.sp, color = colors.onSurfaceVariantSummary)
             }
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

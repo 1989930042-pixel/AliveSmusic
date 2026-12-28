@@ -419,7 +419,7 @@ internal object ExtraMusicApi {
 
     private fun sodaSong(track: JSONObject): Song? {
         val id = track.str("track_id", "trackId", "id").takeIf { it.matches(Regex("[0-9]{8,24}")) && it.any { c -> c != '0' } } ?: return null
-        val title = track.str("name", "trackName", "title").takeIf { it.isNotBlank() } ?: return null
+        val title = track.str("originalName", "original_name", "name_original", "name", "trackName", "title").takeIf { it.isNotBlank() } ?: return null
         val album = track.optJSONObject("album")
         val artists = track.optJSONArray("artists")
         val artist = buildList {
@@ -584,7 +584,7 @@ internal object ExtraMusicApi {
         val info = sodaTrackInfo(id) ?: return null
         if (info.optInt("status_code", 0) != 0) return null
         if (!info.optBoolean("hasCopyright", true)) return null
-        val title = info.str("name", "track_name", "title").ifBlank { null } ?: return null
+        val title = info.str("originalName", "original_name", "name_original", "name", "track_name", "title").ifBlank { null } ?: return null
         val artists = info.optJSONArray("artists")
         val artist = buildList {
             if (artists != null) for (i in 0 until artists.length()) artists.optJSONObject(i)?.str("name")?.takeIf(String::isNotBlank)?.let(::add)
@@ -770,7 +770,7 @@ internal object ExtraMusicApi {
 
     private fun bodianSong(row: JSONObject): Song? {
         val id = row.str("musicId", "music_id", "rid", "id").takeIf { it.matches(Regex("[0-9]{1,20}")) && (it.toLongOrNull() ?: 0L) > 0L } ?: return null
-        val title = row.str("name", "songName", "title").takeIf { it.isNotBlank() } ?: return null
+        val title = row.str("originalName", "original_name", "name_original", "name", "songName", "title").takeIf { it.isNotBlank() } ?: return null
         val artist = row.str("artist").ifBlank {
             val artists = row.optJSONArray("artists")
             buildList {
@@ -1010,7 +1010,7 @@ internal object ExtraMusicApi {
 
     private fun kuwoSong(row: JSONObject): Song? {
         val rid = row.str("MUSICRID", "rid").removePrefix("MUSIC_").takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: return null
-        val title = row.str("SONGNAME", "NAME", "name", "title").takeIf { it.isNotBlank() } ?: return null
+        val title = row.str("SONGNAME", "NAME", "ORINAME", "oriName", "originalName", "name", "title").takeIf { it.isNotBlank() } ?: return null
         val pay = row.optJSONObject("payInfo")
         val cover = listOf("web_albumpic_short", "album_pic", "albumpic", "albumpic_short", "pic")
             .firstNotNullOfOrNull { normalizeImage(row.optString(it)).takeIf(String::isNotBlank) }
@@ -1037,7 +1037,7 @@ internal object ExtraMusicApi {
         val songs = (0 until rows.length()).mapNotNull { i ->
             val row = rows.optJSONObject(i) ?: return@mapNotNull null
             val rid = row.optLong("rid", row.optLong("id")).takeIf { it > 0 } ?: return@mapNotNull null
-            val title = row.str("name", "songname").ifBlank { return@mapNotNull null }
+            val title = row.str("SONGNAME", "NAME", "name", "songname").ifBlank { return@mapNotNull null }
             val seconds = row.optLong("song_duration").takeIf { it > 0 } ?: row.optLong("duration")
             Song(
                 id = rid, title = title, artist = row.optString("artist"), album = row.optString("album"),

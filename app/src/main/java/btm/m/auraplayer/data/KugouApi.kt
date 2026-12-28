@@ -31,6 +31,10 @@ val Song.isKugou: Boolean get() = cloud && provider == PROVIDER_KUGOU
 const val KUGOU_LIKED_FALLBACK_LIST_ID = "2"
 
 /** 酷狗歌曲主键 hash（aura://kugou/<hash>?...）。 */
+/** 按原始歌名优先的字段顺序，从酷狗任意层级的合并 JSON 中选标题。 */
+internal fun pickKugouTitle(obj: JSONObject): String? =
+    KugouApi.songTitleKeys.firstNotNullOfOrNull { key -> obj.optString(key).takeIf { it.isNotBlank() } }
+
 val Song.kugouHash: String
     get() = uri.substringAfter("aura://kugou/", "").substringBefore('?')
 
@@ -184,10 +188,14 @@ class KugouApi(
 
         /** 歌名候选，按可信度从高到低；末尾几项在专辑块里也会同名出现。 */
         val songTitleKeys = listOf(
+            // 原始歌名优先：部分歌单/会员接口会把 SongName/title 替换为中文译名，
+            // 而 ori_audio_name / songname_original 仍保留原始（外文）歌名。
+            "ori_audio_name", "oriSongName", "songname_original", "original_songname",
+            "original_name", "originalName", "originalNameCn",
             "SongName", "songname", "song_name", "songName", "title",
-            "ori_audio_name", "FileName", "filename", "audio_name", "audioName",
+            "FileName", "filename", "audio_name", "audioName",
             "song_title", "songTitle", "songtitle", "audio_title", "title_name",
-            "remark", "oriSongName", "name",
+            "remark", "name",
         )
 
         /**
@@ -412,7 +420,7 @@ class KugouApi(
         // 拿专辑块的文字，并标记为可疑，交给 /audio 详情回填。
         val audioView = mergeAudioView(item)
         val audioTitle = firstNonBlankKey(audioView, songTitleKeys)?.second
-        val rawTitle = audioTitle ?: firstNonBlankKey(merged, songTitleKeys)?.second.orEmpty()
+        val rawTitle = audioTitle ?: pickKugouTitle(merged).orEmpty()
         // 歌手页/歌单页的部分接口只给 "歌手 - 歌名" 这种拼串，没有单独的歌手字段，这里回退拆串。
         val artistFromTitle = rawTitle.takeIf { it.contains(" - ") }?.substringBefore(" - ")?.trim().orEmpty()
         val artist = artists.joinToString("、").ifBlank {
@@ -1825,7 +1833,7 @@ class KugouApi(
             ?.let { arr ->
                 (0 until minOf(3, arr.length())).mapNotNull { index ->
                     val song = arr.optJSONObject(index) ?: return@mapNotNull null
-                    val title = stripHtml(firstNonBlank(song, "songname", "SongName", "filename", "name").orEmpty())
+                    val title = stripHtml(firstNonBlank(song, "ori_audio_name", "oriSongName", "songname_original", "original_name", "SongName", "songname", "filename", "name").orEmpty())
                         .ifBlank { return@mapNotNull null }
                     val artist = stripHtml(
                         firstNonBlank(song, "singername", "author_name", "SingerName", "artist_name").orEmpty(),

@@ -50,6 +50,44 @@ class QqMusicApiTest {
     }
 
     @Test
+    fun parseSongsPrefersOriginalSongNameOverTranslatedSongname() {
+        val oldPlaylist = JSONArray().put(
+            JSONObject()
+                .put("songmid", "001Orig")
+                .put("songname", "最后一次")
+                .put("songorig", "One Last Time")
+                .put("singer", JSONArray().put(JSONObject().put("name", "Ariana Grande")))
+                .put("albumname", "My Everything")
+                .put("interval", 167),
+        )
+        val parsed = customApi.parseSongs(oldPlaylist).single()
+        assertEquals("One Last Time", parsed.title)
+
+        val modern = JSONArray().put(
+            JSONObject()
+                .put("mid", "002Modern")
+                .put("name", "Not Angry")
+                .put("songname", "不生气")
+                .put("singer", JSONArray().put(JSONObject().put("name", "Chris James"))),
+        )
+        assertEquals("Not Angry", customApi.parseSongs(modern).single().title)
+    }
+
+    @Test
+    fun kugouTitleKeysPreferOriginalFieldsOverLocalizedTitle() {
+        assertTrue(KugouApi.songTitleKeys.indexOf("ori_audio_name") < KugouApi.songTitleKeys.indexOf("SongName"))
+        assertTrue(KugouApi.songTitleKeys.indexOf("songname_original") < KugouApi.songTitleKeys.indexOf("title"))
+        val row = JSONObject()
+            .put("SongName", "最后一次")
+            .put("title", "流血的爱")
+            .put("ori_audio_name", "One Last Time")
+            .put("songname_original", "Bleeding Love")
+        assertEquals("One Last Time", pickKugouTitle(row))
+        assertEquals("Bleeding Love", pickKugouTitle(JSONObject().put("SongName", "流血的爱").put("songname_original", "Bleeding Love")))
+        assertEquals("Last Dance", pickKugouTitle(JSONObject().put("SongName", "Last Dance")))
+    }
+
+    @Test
     fun customSearchAndResolveMapSongsToQqProvider() = runBlocking {
         reply("""{"result":100,"data":{"list":[{"songid":77,"songmid":"001Mid","songname":"七里香","singer":[{"name":"周杰伦"}],"albummid":"002Alb","albumname":"七里香","interval":299}],"total":1}}""")
         val page = customApi.search("七里香")

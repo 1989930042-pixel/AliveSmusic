@@ -35,21 +35,34 @@ internal fun homeHorizontalEdgeFade(
     state: LazyListState,
     fadeWidth: Dp = 28.dp,
 ): Modifier {
-    val density = LocalDensity.current
-    val fadePx = with(density) { fadeWidth.toPx() }
     val canScrollBackward by remember(state) {
         derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0 }
     }
     val canScrollForward by remember(state) {
         derivedStateOf { state.canScrollForward }
     }
+    return homeConditionalEdgeFade(
+        startVisible = canScrollBackward,
+        endVisible = canScrollForward,
+        fadeWidth = fadeWidth,
+    )
+}
+
+/** 通用左右边缘羽化：由调用方决定两侧是否还有可滚动内容（如 CoverFlow 进度）。 */
+@Composable
+internal fun homeConditionalEdgeFade(
+    startVisible: Boolean,
+    endVisible: Boolean,
+    fadeWidth: Dp = 28.dp,
+): Modifier {
+    val fadePx = with(LocalDensity.current) { fadeWidth.toPx() }
     val startFade by animateFloatAsState(
-        targetValue = if (canScrollBackward) 1f else 0f,
+        targetValue = if (startVisible) 1f else 0f,
         animationSpec = tween(160),
         label = "homeEdgeStartFade",
     )
     val endFade by animateFloatAsState(
-        targetValue = if (canScrollForward) 1f else 0f,
+        targetValue = if (endVisible) 1f else 0f,
         animationSpec = tween(160),
         label = "homeEdgeEndFade",
     )

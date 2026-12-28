@@ -55,11 +55,16 @@ private fun BilibiliAccountCard(
 ) {
     val account = model.bilibiliAccount
     val loggedIn = model.bilibiliLoggedIn
+    val seamless = rememberSeamlessCardSource(
+        cornerRadius = 22.5.dp,
+        containerColor = MiuixTheme.colorScheme.surfaceContainer,
+    )
+    Box(Modifier.fillMaxWidth().then(seamless?.modifier ?: Modifier)) {
     SeamlessCard(
         Modifier.fillMaxWidth(),
         cornerRadius = 22.5.dp,
         insideMargin = PaddingValues(0.dp),
-        onClick = onLogin,
+        onClick = { seamless.runClick { onLogin() } },
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
@@ -114,6 +119,7 @@ private fun BilibiliAccountCard(
                 colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurfaceVariantSummary),
             )
         }
+    }
     }
 }
 

@@ -316,6 +316,14 @@ private fun <T> CoverflowDeck(
         reveal.animateTo(1f, tween(220))
     }
 
+    val fadeStart by remember(lastIndex) {
+        derivedStateOf { lastIndex > 0 && (directProgress ?: settled.value) > 0.01f }
+    }
+    val fadeEnd by remember(lastIndex) {
+        derivedStateOf { lastIndex > 0 && (directProgress ?: settled.value) < lastIndex - 0.01f }
+    }
+    val edgeFade = homeConditionalEdgeFade(startVisible = fadeStart, endVisible = fadeEnd)
+
     // 只组合当前焦点前后各 3 张；远侧卡片在屏幕外，拖动跨屏时随焦点重算窗口。
     val windowStart = (focusedIndex - 3).coerceIn(0, lastIndex)
     val windowEnd = (focusedIndex + 3).coerceAtMost(lastIndex)
@@ -323,6 +331,7 @@ private fun <T> CoverflowDeck(
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
+            .then(edgeFade)
             // 不在这里 clipToBounds：外层直接硬裁会把旋转卡片的投影在舞台上下与左右边界切成直线。
             // 卡片自身已有 22dp 圆角裁剪，投影只需足够大的舞台留白即可完整绘制。
             .graphicsLayer { alpha = reveal.value.coerceIn(0f, 1f) },

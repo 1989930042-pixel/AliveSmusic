@@ -2833,7 +2833,14 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun play(queue: List<Song>, start: Int = 0, shuffle: Boolean = false, sourceId: Long = 0L) {
+    fun play(
+        queue: List<Song>,
+        start: Int = 0,
+        shuffle: Boolean = false,
+        sourceId: Long = 0L,
+        playlistKey: String = "",
+        playlistTitle: String = "",
+    ) {
         if (queue.isEmpty()) return
         val player = controller ?: run { error = tr("player_connecting", "播放服务正在连接，请稍后重试"); return }
         spotlightPlayingKey = consumeSpotlightKey()
@@ -2849,7 +2856,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         shufflePrefetchJob?.cancel()
         shufflePrefetchJob = null
         registerSongs(queue)
-        val items = queue.map { mediaItem(it, sourceId) }
+        val activeCollection = collection?.takeIf { activeCollectionId != 0L }
+        val resolvedPlaylistKey = playlistKey.ifBlank { activeCollection?.key.orEmpty() }
+        val resolvedPlaylistTitle = playlistTitle.ifBlank { activeCollection?.title.orEmpty() }
+        val items = queue.map {
+            mediaItem(it, sourceId, playlistKey = resolvedPlaylistKey, playlistTitle = resolvedPlaylistTitle)
+        }
         val startIndex = if (shuffle) items.indices.random() else start.coerceIn(0, items.lastIndex)
         activeSongKey = queue[startIndex].key
         recordQueueHistory(queue[startIndex])
@@ -2929,6 +2941,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         sourceId: Long = 0L,
         manualQuality: Boolean = false,
         qualityOverride: btm.m.auraplayer.playback.StreamQuality? = null,
+        playlistKey: String = "",
+        playlistTitle: String = "",
     ): MediaItem {
         val targetQuality = qualityOverride ?: when {
             song.isQq -> qqQuality
@@ -2968,6 +2982,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 putLong(VivoIslandProtocol.SUPPORT_EVENT_KEY, VivoIslandProtocol.SUPPORT_EVENT)
             }
             putString("artists", encodeSongArtists(song.artists))
+            if (playlistKey.isNotBlank()) putString("playlistKey", playlistKey)
+            if (playlistTitle.isNotBlank()) putString("playlistTitle", playlistTitle)
             putString("artwork", song.artwork)
             if (song.albumRemoteId.isNotEmpty()) putString("albumRemoteId", song.albumRemoteId)
             if (song.isKugou) {
@@ -5388,7 +5404,14 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         shuffle: Boolean = false,
     ) {
         val sourceId = content?.playlist?.id?.takeIf { content.source in setOf("playlist", "album") } ?: 0L
-        play(tracks, index, shuffle = shuffle, sourceId = sourceId)
+        val playlistKey = content?.let { c ->
+            "cloud:${c.playlist.provider.ifBlank { "netease" }}:${c.source}:${c.playlist.remoteId.ifBlank { c.playlist.id.toString() }}"
+        }.orEmpty()
+        val playlistTitle = content?.playlist?.name.orEmpty()
+        play(
+            tracks, index, shuffle = shuffle, sourceId = sourceId,
+            playlistKey = playlistKey, playlistTitle = playlistTitle,
+        )
         if (controller != null && tracks.isNotEmpty() && content != null) {
             cloudQueue = content
             val activeIndex = controller?.currentMediaItemIndex ?: index

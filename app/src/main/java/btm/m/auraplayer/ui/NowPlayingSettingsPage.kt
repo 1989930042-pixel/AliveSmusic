@@ -29,6 +29,7 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
     val playbackPreferences = remember(context) { PlaybackPreferences(context) }
     var smartSourceSwitch by remember(context) { mutableStateOf(playbackPreferences.smartSourceSwitch) }
     var previousRestartsCurrent by remember(context) { mutableStateOf(playbackPreferences.previousRestartsCurrent) }
+    var autoResumeOnLaunch by remember(context) { mutableStateOf(playbackPreferences.autoResumeOnLaunch) }
     val transition = updateTransition(state.hasBlurControl, label = "player-blur-setting")
     val blur by transition.animateFloat(transitionSpec = { AuraMotion.scaledTween(220) }, label = "blur") { if (it) 0f else 8f }
     val immersion = updateTransition(state.immersiveLyrics, label = "player-immersive-setting")
@@ -263,6 +264,14 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                 ) { value ->
                     previousRestartsCurrent = value
                     playbackPreferences.previousRestartsCurrent = value
+                }
+                SwitchPreference(
+                    title = tr("player_auto_resume_launch", "进入应用自动续播"),
+                    summary = tr("player_auto_resume_launch_summary", "开启后，打开应用会从上次退出时的歌曲与进度继续播放；退出时处于暂停状态或正在收听电台/漫游时不会自动播放"),
+                    checked = autoResumeOnLaunch,
+                ) { value ->
+                    autoResumeOnLaunch = value
+                    playbackPreferences.autoResumeOnLaunch = value
                 }
                 SwitchPreference(
                     title = tr("player_smart_source_switch", "智能换源"),

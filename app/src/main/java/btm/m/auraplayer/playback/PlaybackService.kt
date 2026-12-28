@@ -102,6 +102,9 @@ import java.util.concurrent.atomic.AtomicLong
 @UnstableApi
 class PlaybackService : MediaLibraryService() {
     companion object {
+        /** 进程级一次性标记：只在本进程首次冷启动恢复状态时考虑自动续播。 */
+        private var autoResumeAttempted = false
+
         private const val VIVO_BROWSER_ACTION = "com.vivo.musicwidgetmix.support.service"
         private const val LIBRARY_ROOT_ID = "alivesmusic_root"
 
@@ -4552,6 +4555,8 @@ class PlaybackService : MediaLibraryService() {
                             putLong("sourceId", item.optLong("sourceId"))
                             putString("artists", item.optString("artists", "[]"))
                             item.optString("albumRemoteId").takeIf(String::isNotEmpty)?.let { putString("albumRemoteId", it) }
+                            item.optString("playlistKey").takeIf(String::isNotEmpty)?.let { putString("playlistKey", it) }
+                            item.optString("playlistTitle").takeIf(String::isNotEmpty)?.let { putString("playlistTitle", it) }
                             if (vivoIsland) {
                                 // Restored items bypass AuraViewModel.mediaItem(); publish the vivo
                                 // metadata capabilities here as well so seek/progress/favorite/lyrics
@@ -4580,13 +4585,25 @@ class PlaybackService : MediaLibraryService() {
         val durationMs = items[index].mediaMetadata.durationMs ?: 0L
         val position = sanitizeRestorePosition(savedPosition, durationMs)
         player.setMediaItems(items, index, position)
-        // Avoid eagerly buffering cloud streams on cold start until the user explicitly resumes playback.
+        val wasPlaying = state.getBoolean("playing", false)
+        val shouldAutoResume = !autoResumeAttempted &&
+            wasPlaying &&
+            !state.getBoolean("roaming", false) &&
+            PlaybackPreferences(this).autoResumeOnLaunch
+        autoResumeAttempted = true
         val restoredScheme = items[index].localConfiguration?.uri?.scheme
-        if (!restoredScheme.equals("aura", ignoreCase = true)) {
+        if (shouldAutoResume) {
+            // 用户开启「进入应用自动续播」且上次退出时正在播放：恢复后直接 prepare + 播放。
             player.prepare()
+            player.playWhenReady = true
+        } else {
+            // Avoid eagerly buffering cloud streams on cold start until the user explicitly resumes playback.
+            if (!restoredScheme.equals("aura", ignoreCase = true)) {
+                player.prepare()
+            }
+            // 默认保持恢复歌曲与进度，但不自动播放。
+            player.playWhenReady = false
         }
-        // Never resume auto-play on cold relaunch after exiting while playing; keep restored track and progress.
-        player.playWhenReady = false
     }
 
     private fun saveState(
@@ -4674,6 +4691,8 @@ class PlaybackService : MediaLibraryService() {
             put("sourceId", md.extras?.getLong("sourceId") ?: 0L)
             put("artists", md.extras?.getString("artists") ?: "[]")
             md.extras?.getString("albumRemoteId")?.let { put("albumRemoteId", it) }
+            md.extras?.getString("playlistKey")?.takeIf(String::isNotEmpty)?.let { put("playlistKey", it) }
+            md.extras?.getString("playlistTitle")?.takeIf(String::isNotEmpty)?.let { put("playlistTitle", it) }
             put("duration", md.durationMs ?: 0L)
             put("artwork", md.artworkUri?.toString().orEmpty())
         }.toString()
