@@ -191,8 +191,8 @@ class KugouApi(
             // 原始歌名优先：部分歌单/会员接口会把 SongName/title 替换为中文译名，
             // 而 ori_audio_name / songname_original 仍保留原始（外文）歌名。
             "ori_audio_name", "oriSongName", "songname_original", "original_songname",
-            "original_name", "originalName", "originalNameCn",
-            "SongName", "songname", "song_name", "songName", "title",
+            "original_name", "originalName",
+            "SongName", "songname", "song_name", "songName", "title", "originalNameCn",
             "FileName", "filename", "audio_name", "audioName",
             "song_title", "songTitle", "songtitle", "audio_title", "title_name",
             "remark", "name",
@@ -427,10 +427,12 @@ class KugouApi(
             firstNonBlank(merged, "SingerName", "singername", "author_name", "authorName", "singer_name", "author", "artist_name")
                 .orEmpty()
         }.ifBlank { artistFromTitle }.ifBlank { "未知歌手" }
-        val title = rawTitle.removePrefix("$artist - ").removePrefix("$artistFromTitle - ")
-            .stripAudioSuffix()
-            .ifBlank { rawTitle.substringAfter(" - ").stripAudioSuffix() }
-            .ifBlank { rawTitle.stripAudioSuffix() }
+        val title = stripTranslatedTitleSuffix(
+            rawTitle.removePrefix("$artist - ").removePrefix("$artistFromTitle - ")
+                .stripAudioSuffix()
+                .ifBlank { rawTitle.substringAfter(" - ").stripAudioSuffix() }
+                .ifBlank { rawTitle.stripAudioSuffix() }
+        )
         val albumName = firstNonBlank(merged, "AlbumName", "album_name", "albumname").orEmpty()
             // 收藏的专辑/部分歌单行只把专辑名放在专辑块的 name/title 里，顶层没有 album_name。
             // 只补空、不覆盖，且只读专辑块，避免把歌名误当专辑名。

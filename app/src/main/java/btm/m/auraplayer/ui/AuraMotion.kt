@@ -113,8 +113,8 @@ internal object AuraMotion {
         visibilityThreshold = SeamlessRecoverVisibilityThreshold,
     )
 
-    const val CoverflowDamping = .86f
-    const val CoverflowStiffness = 320f
+    const val CoverflowDamping = .9f
+    const val CoverflowStiffness = 380f
     const val CoverflowSnapDamping = .88f
     const val CoverflowSnapStiffness = 360f
 

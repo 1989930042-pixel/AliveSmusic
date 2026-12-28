@@ -1397,7 +1397,7 @@ class NeteaseApi(
         val album = o.optJSONObject("al") ?: o.optJSONObject("album") ?: JSONObject()
         val id = o.getLong("id")
         val vip = o.optInt("fee", 0) == 1
-        Song(id, o.optString("name"), artists.joinToString(" / ") { it.name },
+        Song(id, stripTranslatedTitleSuffix(o.optString("name")), artists.joinToString(" / ") { it.name },
             album.optString("name"), album.optLong("id"), artists.firstOrNull()?.id ?: 0,
             o.optLong("dt", o.optLong("duration")), "aura://netease/$id", album.optString("picUrl"), cloud = true, artists = artists, vip = vip)
     }

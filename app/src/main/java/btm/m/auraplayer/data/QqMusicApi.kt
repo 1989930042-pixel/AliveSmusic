@@ -864,8 +864,10 @@ class QqMusicApi(
         val vip = pay?.optInt("pay_play", pay.optInt("payplay", 0)) == 1 || o.optInt("isvip", 0) == 1
         // 原始歌名（songorig）优先，其次现代接口的 name / title，最后才回退旧接口的 songname。
         // 旧歌单接口会同时返回 songname 与 songorig，部分曲目会把 songname 给出中文译名。
-        val title = listOf("songorig", "name", "title", "songname")
-            .firstNotNullOfOrNull { key -> o.optString(key).takeIf { it.isNotBlank() } }.orEmpty()
+        val title = stripTranslatedTitleSuffix(
+            listOf("songorig", "name", "title", "songname")
+                .firstNotNullOfOrNull { key -> o.optString(key).takeIf { it.isNotBlank() } }.orEmpty()
+        )
         Song(id, title, artist, album, albumId,
             singers.firstOrNull()?.id ?: 0L, seconds * 1000L, "aura://qqmusic/$mid",
             qqAlbumArt(albumInfo?.optString("pmid").orEmpty().ifBlank { albumMid }),

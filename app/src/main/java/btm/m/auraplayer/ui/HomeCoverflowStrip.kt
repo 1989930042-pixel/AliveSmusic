@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -20,12 +19,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -191,8 +192,7 @@ private fun CoverflowHomeItemCard(
     Box(
         modifier
             .clip(CoverflowCardShape)
-            .background(MiuixTheme.colorScheme.surfaceContainer)
-            .then(if (isCenter) Modifier.border(1.dp, accent.copy(alpha = .42f), CoverflowCardShape) else Modifier),
+            .background(MiuixTheme.colorScheme.surfaceContainer),
     ) {
         Artwork(
             item.artwork,
@@ -261,10 +261,10 @@ internal fun homeCoverflowCardVisual(offset: Float): HomeCoverflowCardVisual {
     )
 }
 
-/** 把甩动速度换算为预测目标卡片（最多跨约 4.5 张），并夹在有效索引内。 */
+/** 把甩动速度换算为预测目标卡片（最多跨约 4 张），并夹在有效索引内。 */
 internal fun homeCoverflowFlingTarget(startProgress: Float, velocityProgress: Float, lastIndex: Int): Int {
     if (lastIndex <= 0) return 0
-    val projected = startProgress + (velocityProgress * .22f).coerceIn(-4.5f, 4.5f)
+    val projected = startProgress + (velocityProgress * .2f).coerceIn(-4f, 4f)
     return projected.roundToInt().coerceIn(0, lastIndex)
 }
 
@@ -282,6 +282,7 @@ private fun <T> CoverflowDeck(
     val localDensity = LocalDensity.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     val initialIndex = homeCoverflowInitialIndex(items.size)
     val settled = remember { Animatable(initialIndex.toFloat()) }
     var directProgress by remember { mutableStateOf<Float?>(null) }
@@ -371,7 +372,7 @@ private fun <T> CoverflowDeck(
             val velocityProgress = (velocityPxPerSec / centerGapPx).coerceIn(-28f, 28f)
             val target = homeCoverflowFlingTarget(startProgress, velocityProgress, lastIndex)
             // 目标已经吃进大部分甩动惯性；弹簧只保留一小段初速度做顺滑衔接，避免二次加速造成过冲。
-            val baseVelocity = (velocityProgress * .38f).coerceIn(-3.2f, 3.2f)
+            val baseVelocity = (velocityProgress * .42f).coerceIn(-3.5f, 3.5f)
             val clampedVelocity = when {
                 target == 0 && velocityProgress < 0f -> baseVelocity * .32f
                 target == lastIndex && velocityProgress > 0f -> baseVelocity * .32f
@@ -397,12 +398,13 @@ private fun <T> CoverflowDeck(
                         val startY = down.position.y
                         var dragging = false
                         var verticalScroll = false
-                        val tracker = VelocityTracker()
+                        var dragOriginX = startX
+                        var lastTickIndex = startProgress.roundToInt().coerceIn(0, lastIndex)
+                        var tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            tracker.addPosition(change.uptimeMillis, change.position)
                             val dx = change.position.x - startX
                             val dy = change.position.y - startY
                             if (!dragging && !verticalScroll) {
@@ -410,11 +412,26 @@ private fun <T> CoverflowDeck(
                                     verticalScroll = true
                                 } else if (abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy) * 1.15f) {
                                     dragging = true
+                                    // 从识别为横滑的位置起算位移并重置速度跟踪，避免卡片在越过 touchSlop 时向前跳一下、
+                                    // 也避免把起手前的竖向抖动算进甩动速度。
+                                    dragOriginX = change.position.x
+                                    tracker = VelocityTracker()
+                                    tracker.addPosition(change.uptimeMillis, change.position)
                                 }
+                            } else if (!dragging) {
+                                tracker.addPosition(change.uptimeMillis, change.position)
                             }
                             if (dragging) {
                                 change.consume()
-                                directProgress = applyRubberBand(startProgress - dx / centerGapPx)
+                                val moveDx = change.position.x - dragOriginX
+                                val progress = applyRubberBand(startProgress - moveDx / centerGapPx)
+                                directProgress = progress
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                val tickIndex = progress.roundToInt().coerceIn(0, lastIndex)
+                                if (tickIndex != lastTickIndex) {
+                                    lastTickIndex = tickIndex
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
                             }
                             if (!change.pressed) break
                         }
@@ -508,8 +525,7 @@ private fun CoverflowSongCard(
     Box(
         modifier
             .clip(CoverflowCardShape)
-            .background(MiuixTheme.colorScheme.surfaceContainer)
-            .then(if (isCenter) Modifier.border(1.dp, accent.copy(alpha = .42f), CoverflowCardShape) else Modifier),
+            .background(MiuixTheme.colorScheme.surfaceContainer),
     ) {
         AsyncImage(
             model = song.artwork,
@@ -570,8 +586,7 @@ private fun CoverflowPlaylistCard(
     Box(
         modifier
             .clip(CoverflowCardShape)
-            .background(MiuixTheme.colorScheme.surfaceContainer)
-            .then(if (isCenter) Modifier.border(1.dp, accent.copy(alpha = .42f), CoverflowCardShape) else Modifier),
+            .background(MiuixTheme.colorScheme.surfaceContainer),
     ) {
         Artwork(
             cover,

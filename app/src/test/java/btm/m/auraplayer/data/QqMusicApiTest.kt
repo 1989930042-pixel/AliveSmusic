@@ -71,6 +71,14 @@ class QqMusicApiTest {
                 .put("singer", JSONArray().put(JSONObject().put("name", "Chris James"))),
         )
         assertEquals("Not Angry", customApi.parseSongs(modern).single().title)
+
+        val localizedOnly = JSONArray().put(
+            JSONObject()
+                .put("mid", "003Localized")
+                .put("title", "Cry For Me (feat. Ami) (为我哭泣)")
+                .put("singer", JSONArray().put(JSONObject().put("name", "The Weeknd"))),
+        )
+        assertEquals("Cry For Me (feat. Ami)", customApi.parseSongs(localizedOnly).single().title)
     }
 
     @Test
