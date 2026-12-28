@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -122,17 +123,21 @@ internal fun AuraGlassCard(
     cornerRadius: Dp = AuraRadius.Card,
     level: AuraGlassLevel = AuraGlassLevel.Card,
     contentPadding: PaddingValues = PaddingValues(horizontal = AuraSpacing.CardPaddingH, vertical = AuraSpacing.CardPaddingV),
+    fillHeight: Boolean = false,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val clickModifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
     SeamlessCard(
-        modifier = modifier.fillMaxWidth().then(clickModifier),
+        modifier = modifier.fillMaxWidth().then(if (fillHeight) Modifier.fillMaxHeight() else Modifier).then(clickModifier),
         cornerRadius = cornerRadius,
         insideMargin = PaddingValues(0.dp),
         colors = CardDefaults.defaultColors(color = auraGlassFill(level)),
     ) {
-        Column(Modifier.fillMaxWidth().padding(contentPadding), content = content)
+        Column(
+            Modifier.fillMaxWidth().then(if (fillHeight) Modifier.fillMaxHeight() else Modifier).padding(contentPadding),
+            content = content,
+        )
     }
 }
 

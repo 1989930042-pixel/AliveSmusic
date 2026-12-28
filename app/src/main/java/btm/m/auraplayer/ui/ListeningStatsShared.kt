@@ -111,6 +111,16 @@ internal fun statsPosterCopy(snapshot: ListeningArchiveSnapshot): StatsPosterCop
     }
 }
 
+
+/** 海报背景水印：年度用四位年份，月度用大月份数字，周/日/全部用短英文周期词。 */
+internal fun statsPosterWatermark(period: ArchivePeriod, copy: StatsPosterCopy, dateLabel: String): String = when (period) {
+    ArchivePeriod.YEAR -> Regex("\\d{4}").find(dateLabel)?.value ?: "2026"
+    ArchivePeriod.MONTH -> copy.headline
+    ArchivePeriod.WEEK -> "WEEK"
+    ArchivePeriod.DAY -> "DAY"
+    ArchivePeriod.ALL -> "ALL"
+}
+
 internal fun statsWeekdayLabel(weekday: Int?): String = when (weekday) {
     1 -> "周一"
     2 -> "周二"

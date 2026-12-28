@@ -10,12 +10,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -59,7 +61,6 @@ import btm.m.auraplayer.data.ListeningProfileAggregator
 import btm.m.auraplayer.data.ListeningSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -161,7 +162,6 @@ internal fun ListeningStatsPage(
 ) {
     val context = LocalContext.current
     val settings = model.settings.value
-    val pageMargin = LocalAuraLayout.current.pageMargin
     val colors = MiuixTheme.colorScheme
     val isDark = colors.surface.luminance() < 0.5f
     val backdrop = LocalToolbarBackdrop.current
@@ -241,12 +241,7 @@ internal fun ListeningStatsPage(
 
         WheelLazyColumn(
             modifier = pageContentModifier(),
-            contentPadding = PaddingValues(
-                start = pageMargin,
-                end = pageMargin,
-                top = padding.calculateTopPadding() + 4.dp,
-                bottom = padding.calculateBottomPadding() + 32.dp,
-            ),
+            contentPadding = auraDetailContentPadding(padding, bottom = 32),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "period") {
@@ -317,19 +312,20 @@ internal fun ListeningStatsPage(
             }
 
             item(key = "collection_rhythm") {
+                // 用 IntrinsicSize.Max 让左右两卡等高，标题基线、卡片上缘与下缘保持对齐。
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
                     StatsPlaylistCard(
                         snapshot = data,
                         period = selectedPeriod,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     ) { playlist -> model.playFromListTap(listOf(playlist.representativeSong), 0) }
                     StatsRhythmCard(
                         snapshot = data,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
             }
@@ -358,19 +354,32 @@ internal fun ListeningStatsPage(
     }
 }
 
-/** 与其他页面一致的玻璃卡片：统一走全局玻璃层级 token 与 22.5dp 圆角。 */
+/**
+ * 与其他页面一致的玻璃卡片：统一走全局玻璃层级 token 与 22.5dp 圆角。
+ * 直接使用标准 Box/Column 而非自定义 Layout 卡片，保证双栏等高布局的 IntrinsicSize 测量可用。
+ */
 @Composable
 private fun StatsCard(
     modifier: Modifier = Modifier,
+    fillHeight: Boolean = false,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
-    AuraGlassCard(
-        modifier = modifier,
-        cornerRadius = AuraRadius.Card,
-        level = AuraGlassLevel.Card,
-        contentPadding = PaddingValues(horizontal = AuraSpacing.CardPaddingH, vertical = AuraSpacing.CardPaddingV),
-        content = content,
-    )
+    val shape = RoundedCornerShape(AuraRadius.Card)
+    Box(
+        modifier
+            .fillMaxWidth()
+            .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier)
+            .clip(shape)
+            .background(auraGlassFill(AuraGlassLevel.Card), shape),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier)
+                .padding(horizontal = AuraSpacing.CardPaddingH, vertical = AuraSpacing.CardPaddingV),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -379,7 +388,8 @@ private fun StatsPeriodBar(
     onSelect: (ArchivePeriod) -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
-    val shape = RoundedCornerShape(18.dp)
+    // 40dp 外胶囊 + 3dp 内边距 → 34dp/17dp 内胶囊，内外圆角同心，和我的页音源切换一致。
+    val shape = RoundedCornerShape(20.dp)
     Row(
         Modifier
             .fillMaxWidth()
@@ -400,7 +410,7 @@ private fun StatsPeriodBar(
                 Modifier
                     .weight(1f)
                     .height(34.dp)
-                    .clip(RoundedCornerShape(15.dp))
+                    .clip(RoundedCornerShape(17.dp))
                     .then(if (bg != null) Modifier.background(bg) else Modifier)
                     .clickable { onSelect(period) },
                 contentAlignment = Alignment.Center,
@@ -509,7 +519,7 @@ private fun StatsPersonaHeroCard(
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = 4.dp, bottom = 5.dp),
+                                modifier = Modifier.padding(start = 4.dp, bottom = 5.dp).weight(1f, fill = false),
                             )
                         }
                         Spacer(Modifier.height(3.dp))
@@ -684,9 +694,8 @@ private fun HeroPick(
             StatsArtworkBox(artwork, 34.dp, 10.dp, fallbackText = title.take(1))
             Column(Modifier.padding(start = 7.dp).weight(1f)) {
                 Text(title, color = white, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (subtitle.isNotBlank()) {
-                    Text(subtitle, color = white.copy(alpha = 0.62f), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                // 即使副标题为空也保留一行占位，左右两张 HeroPick 卡片高度保持一致。
+                Text(subtitle.ifBlank { " " }, color = white.copy(alpha = 0.62f), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -928,7 +937,7 @@ private fun StatsTopSongsCard(
                 modifier = Modifier.clip(CircleShape).background(colors.primary.copy(alpha = 0.10f)).padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
         topSongs.forEachIndexed { index, stat ->
             StatsSongRow(stat = stat, rank = index + 1, onClick = { onPlay(index) })
         }
@@ -992,8 +1001,8 @@ private fun StatsPlaylistCard(
         topAlbum != null -> "最常听专辑"
         else -> "最常听歌单"
     }
-    StatsCard(modifier) {
-        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariantSummary)
+    StatsCard(modifier, fillHeight = true) {
+        AuraSectionHeader(label)
         Spacer(Modifier.height(10.dp))
         when {
             topPlaylist != null -> {
@@ -1055,7 +1064,8 @@ private fun StatsPlaylistCard(
             else -> Text("暂无记录", fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
         }
         if (topPlaylist != null && topAlbum != null && topAlbum.title.isNotBlank()) {
-            Spacer(Modifier.height(9.dp))
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(6.dp))
             Text("常听专辑 · ${topAlbum.title}", fontSize = 9.5.sp, color = colors.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -1067,7 +1077,7 @@ private fun StatsRhythmCard(snapshot: ListeningArchiveSnapshot, modifier: Modifi
     val levels = snapshot.heatmapLevels
     val peakWeekday = snapshot.peakWeekday
     val activeTime = remember(snapshot) { statsActiveTimeLabel(snapshot) }
-    StatsCard(modifier) {
+    StatsCard(modifier, fillHeight = true) {
         AuraSectionHeader("收听节律")
         Spacer(Modifier.height(10.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1113,7 +1123,9 @@ private fun StatsRhythmCard(snapshot: ListeningArchiveSnapshot, modifier: Modifi
                 }
             }
         }
-        Spacer(Modifier.height(9.dp))
+        // 底部高峰时刻贴近卡片下缘，与左栏歌单卡的底部专辑行对齐。
+        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(10.dp))
         Text("近 30 天 · 高峰在", fontSize = 9.5.sp, color = colors.onSurfaceVariantSummary)
         Spacer(Modifier.height(2.dp))
         Text(
@@ -1142,8 +1154,9 @@ private fun StatsMbtiDetailCard(result: ListeningMbtiResult) {
                 )
             }
         }
-        Spacer(Modifier.height(11.dp))
-        result.axes.chunked(2).forEach { pair ->
+        Spacer(Modifier.height(10.dp))
+        val axisRows = result.axes.chunked(2)
+        axisRows.forEachIndexed { rowIndex, pair ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 pair.forEach { axis ->
                     val progress by animateFloatAsState(axis.dominantPercent / 100f, animationSpec = tween(480), label = "mbti-${axis.key}")
@@ -1188,8 +1201,9 @@ private fun StatsMbtiDetailCard(result: ListeningMbtiResult) {
                     }
                 }
             }
-            Spacer(Modifier.height(11.dp))
+            if (rowIndex < axisRows.lastIndex) Spacer(Modifier.height(11.dp))
         }
+        if (result.analysis.isNotEmpty()) Spacer(Modifier.height(8.dp))
         result.analysis.take(2).forEach { line ->
             Row(Modifier.padding(bottom = 5.dp)) {
                 Text("·", fontSize = 14.sp, color = colors.primary, modifier = Modifier.width(12.dp))

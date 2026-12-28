@@ -26,7 +26,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -282,8 +281,9 @@ private fun ProviderRow(
     if (providers.isEmpty()) return
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < .5f
-    val shape = RoundedCornerShape(22.dp)
-    val itemShape = RoundedCornerShape(16.dp)
+    // 外层 46dp 全圆角 + 内边距 4dp → 选中胶囊 38dp、19dp 圆角，内外圆角同心对齐。
+    val shape = RoundedCornerShape(23.dp)
+    val itemShape = RoundedCornerShape(19.dp)
     val fill = scheme.surfaceContainer.copy(alpha = if (dark) .58f else .76f)
     val scroll = rememberScrollState()
     val density = LocalDensity.current
@@ -296,15 +296,16 @@ private fun ProviderRow(
         itemWidths.map { width -> acc.also { acc += width } }
     }
     val totalWidth = itemWidths.fold(0.dp) { acc, width -> acc + width }
-    val maxItemWidthPx = with(density) { (itemWidths.maxOrNull() ?: 1.dp).toPx() }.coerceAtLeast(1f)
+    // 指示器位于已 padding(4dp) 的内层 Box 中，坐标原点已是内容左缘，不能再额外加 4dp；
+    // 否则选中胶囊会整体右移 4dp，左侧圆角与点击项错开。
     val indicatorX = animateFloatAsState(
-        targetValue = with(density) { prefixWidths[selectedIndex].toPx() } + with(density) { 4.dp.toPx() },
-        animationSpec = spring(dampingRatio = .78f, stiffness = 360f),
+        targetValue = with(density) { prefixWidths[selectedIndex].toPx() },
+        animationSpec = spring(dampingRatio = .82f, stiffness = 420f),
         label = "providerIndicatorX",
     )
     val indicatorWidth = animateFloatAsState(
         targetValue = with(density) { itemWidths[selectedIndex].toPx() }.coerceAtLeast(1f),
-        animationSpec = spring(dampingRatio = .78f, stiffness = 360f),
+        animationSpec = spring(dampingRatio = .82f, stiffness = 420f),
         label = "providerIndicatorWidth",
     )
     // 音源最多 7 个：横向滚动胶囊 + 按文案自适应宽度，并把选中项平滑滚到视口中央。
@@ -327,13 +328,11 @@ private fun ProviderRow(
         Box(Modifier.width(totalWidth + 8.dp).height(46.dp).padding(4.dp)) {
             Box(
                 Modifier
-                    .width(itemWidths.maxOrNull() ?: 64.dp)
+                    // 直接动画宽度而不是横向 scaleX：胶囊始终使用 19dp 圆角，不会在切换动画中
+                    // 把左右圆角压扁，也与下方等宽点击项保持逐像素对齐。
+                    .width(with(density) { indicatorWidth.value.toDp() }.coerceAtLeast(0.dp))
                     .fillMaxHeight()
-                    .graphicsLayer {
-                        translationX = indicatorX.value
-                        scaleX = (indicatorWidth.value / maxItemWidthPx).coerceIn(.05f, 1f)
-                        transformOrigin = TransformOrigin(0f, .5f)
-                    }
+                    .graphicsLayer { translationX = indicatorX.value }
                     .clip(itemShape)
                     .background(scheme.primaryContainer.copy(alpha = if (dark) .58f else .72f)),
             )

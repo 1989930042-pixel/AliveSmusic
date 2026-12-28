@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -373,8 +374,15 @@ private fun ListeningStatsPosterCanvas(
         fontWeight = FontWeight.Black,
         letterSpacing = theme.headlineTracking.sp,
     )
+    val sideLabel = when (period) {
+        ArchivePeriod.YEAR -> snapshot.dateLabel.ifBlank { "YEARLY" }
+        ArchivePeriod.MONTH -> "MONTHLY"
+        ArchivePeriod.WEEK -> "WEEKLY"
+        ArchivePeriod.DAY -> "DAILY"
+        ArchivePeriod.ALL -> "ALL TIME"
+    }
 
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(theme.bgTop, theme.bgMid, theme.bgBottom)))) {
+    Box(Modifier.fillMaxSize().clipToBounds().background(Brush.verticalGradient(listOf(theme.bgTop, theme.bgMid, theme.bgBottom)))) {
         // 周期专属背景：年度暖橙光晕、月度冰蓝光束、本周紫靛轨道与星点。
         Canvas(Modifier.matchParentSize()) {
             val w = size.width
@@ -480,6 +488,32 @@ private fun ListeningStatsPosterCanvas(
                 }
             }
         }
+        // 巨幅周期水印压在背景层：年度四位年份、月度双位月份、周/日短英文周期词，右侧裁切形成版式张力。
+        Text(
+            text = statsPosterWatermark(period, copy, snapshot.dateLabel),
+            color = Color.White.copy(alpha = 0.085f),
+            fontSize = when (period) {
+                ArchivePeriod.MONTH -> 150.sp
+                ArchivePeriod.YEAR -> 110.sp
+                ArchivePeriod.WEEK -> 96.sp
+                else -> 88.sp
+            },
+            lineHeight = when (period) {
+                ArchivePeriod.MONTH -> 158.sp
+                ArchivePeriod.YEAR -> 118.sp
+                else -> 100.sp
+            },
+            fontWeight = FontWeight.Black,
+            letterSpacing = (-5).sp,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .width(332.dp)
+                .padding(top = 30.dp, end = 8.dp),
+        )
         // 底部压暗场，保证信息区在暖色/亮色上仍有足够对比度。
         Box(
             Modifier.matchParentSize().background(
@@ -492,7 +526,7 @@ private fun ListeningStatsPosterCanvas(
             ),
         )
 
-        Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
             // 顶部身份行
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -519,50 +553,68 @@ private fun ListeningStatsPosterCanvas(
             }
 
             Spacer(Modifier.height(8.dp))
-            // 周期主标题区：年度 Replay'26 / 月度 12 / 本周 WEEKLY
+            // 周期主标题区：年度 Replay'26 / 月度 12 / 本周 WEEKLY；右侧期号与标题底对齐。
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        copy.kicker,
+                        color = theme.accentA,
+                        fontSize = 8.5.sp,
+                        letterSpacing = 1.7.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        copy.headline,
+                        style = headlineStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Column(Modifier.padding(start = 8.dp, bottom = 5.dp), horizontalAlignment = Alignment.End) {
+                    Text(
+                        sideLabel,
+                        color = white.copy(alpha = 0.86f),
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "NO. 01",
+                        color = theme.accentA,
+                        fontSize = 7.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.4.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.height(2.dp))
             Text(
-                copy.kicker,
-                color = theme.accentA,
-                fontSize = 8.5.sp,
-                letterSpacing = 1.7.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                copy.headline,
-                style = headlineStyle,
+                copy.subline,
+                color = white.copy(alpha = 0.86f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    copy.subline,
-                    color = white,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    snapshot.period.let { if (it == ArchivePeriod.YEAR || it == ArchivePeriod.ALL) "" else snapshot.dateLabel },
-                    color = white.copy(alpha = 0.64f),
-                    fontSize = 8.5.sp,
-                    maxLines = 1,
-                )
-            }
 
-            Spacer(Modifier.height(9.dp))
+            Spacer(Modifier.height(8.dp))
             // 音乐人格大卡（参考图 3/4）：TYPE 称号 + 三特质胶囊 + 黑胶 + 2×2 指标
             PosterGlassPanel {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            "MUSIC PERSONA · ${copy.badge}",
-                            color = theme.accentA,
-                            fontSize = 7.5.sp,
-                            letterSpacing = 1.3.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.width(12.dp).height(1.8.dp).clip(CircleShape).background(theme.accentA))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "MUSIC PERSONA · ${copy.badge}",
+                                color = theme.accentA,
+                                fontSize = 7.5.sp,
+                                letterSpacing = 1.3.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                         if (mbti != null) {
                             Row(verticalAlignment = Alignment.Bottom) {
                                 Text(
@@ -581,7 +633,7 @@ private fun ListeningStatsPosterCanvas(
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 3.dp, bottom = 4.dp),
+                                    modifier = Modifier.padding(start = 3.dp, bottom = 4.dp).weight(1f, fill = false),
                                 )
                             }
                             Text(
@@ -600,7 +652,7 @@ private fun ListeningStatsPosterCanvas(
                     }
                     Spacer(Modifier.width(6.dp))
                     StatsVinylDisc(
-                        modifier = Modifier.size(74.dp),
+                        modifier = Modifier.size(68.dp),
                         discColor = Color(0xFF101018),
                         grooveColor = white.copy(alpha = 0.16f),
                         rimColor = white.copy(alpha = 0.28f),
@@ -640,23 +692,26 @@ private fun ListeningStatsPosterCanvas(
 
                 Spacer(Modifier.height(8.dp))
                 Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(white.copy(alpha = 0.08f)).padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(white.copy(alpha = 0.08f)).padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Row(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         PosterMetric("听歌时长", "$figure $unit", Modifier.weight(1f))
-                        PosterMetric("播放次数", "${snapshot.totalPlayCount} 次", Modifier.weight(1f))
+                        PosterMetricDivider()
+                        PosterMetric("播放次数", "${snapshot.totalPlayCount} 次", Modifier.weight(1f).padding(start = 10.dp))
                     }
-                    Row(Modifier.fillMaxWidth()) {
+                    Box(Modifier.fillMaxWidth().height(0.6.dp).background(white.copy(alpha = 0.12f)))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         PosterMetric("歌曲数量", "${snapshot.uniqueTrackCount} 首", Modifier.weight(1f))
-                        PosterMetric(copy.activeLabel, activeTime, Modifier.weight(1f))
+                        PosterMetricDivider()
+                        PosterMetric(copy.activeLabel, activeTime, Modifier.weight(1f).padding(start = 10.dp))
                     }
                 }
             }
 
             Spacer(Modifier.height(8.dp))
             // 常听单曲 + 最常听歌手
-            Row(Modifier.fillMaxWidth().height(74.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(Modifier.fillMaxWidth().height(72.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PosterPickCard(
                     label = copy.topSongLabel,
                     title = topSong?.song?.title ?: "暂无记录",
@@ -664,7 +719,7 @@ private fun ListeningStatsPosterCanvas(
                     artwork = topSong?.song?.artwork,
                     accent = theme.accentA,
                     artworkMap = artworkMap,
-                    modifier = Modifier.weight(1.08f),
+                    modifier = Modifier.weight(1f),
                 )
                 PosterPickCard(
                     label = copy.topArtistLabel,
@@ -673,7 +728,7 @@ private fun ListeningStatsPosterCanvas(
                     artwork = topArtist?.artwork,
                     accent = theme.accentB,
                     artworkMap = artworkMap,
-                    modifier = Modifier.weight(0.92f),
+                    modifier = Modifier.weight(1f),
                 )
             }
 
@@ -691,9 +746,16 @@ private fun ListeningStatsPosterCanvas(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Text("TOP ${snapshot.topArtists.take(3).size}", color = white.copy(alpha = 0.56f), fontSize = 7.2.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "TOP ${snapshot.topArtists.take(3).size}",
+                        color = theme.accentA.copy(alpha = 0.82f),
+                        fontSize = 7.2.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp,
+                        modifier = Modifier.clip(CircleShape).background(white.copy(alpha = 0.10f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(6.dp))
                 val artists = snapshot.topArtists.take(3)
                 if (artists.isEmpty()) {
                     val fallbackTitle = topPlaylist?.title ?: topAlbum?.title
@@ -706,7 +768,7 @@ private fun ListeningStatsPosterCanvas(
                     )
                 } else {
                     artists.forEachIndexed { index, artist ->
-                        Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().padding(bottom = if (index == artists.lastIndex) 0.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 (index + 1).toString().padStart(2, '0'),
                                 color = if (index == 0) theme.accentA else white.copy(alpha = 0.48f),
@@ -714,7 +776,7 @@ private fun ListeningStatsPosterCanvas(
                                 fontWeight = FontWeight.Black,
                                 modifier = Modifier.width(17.dp),
                             )
-                            PosterArtwork(artworkMap[artist.artwork], 21.dp, 7.dp)
+                            PosterArtwork(artworkMap[artist.artwork], 20.dp, 7.dp)
                             Text(
                                 artist.name,
                                 color = white,
@@ -735,9 +797,11 @@ private fun ListeningStatsPosterCanvas(
                 }
                 Spacer(Modifier.weight(1f))
                 Box(Modifier.fillMaxWidth().height(0.7.dp).background(white.copy(alpha = 0.14f)))
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(copy.activeLabel, color = white.copy(alpha = 0.58f), fontSize = 7.5.sp)
+                    Box(Modifier.width(5.dp).height(5.dp).clip(CircleShape).background(theme.accentA))
+                    Spacer(Modifier.width(5.dp))
+                    Text(copy.activeLabel, color = white.copy(alpha = 0.62f), fontSize = 7.5.sp)
                     Spacer(Modifier.width(5.dp))
                     Text(activeTime, color = white, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
@@ -748,6 +812,8 @@ private fun ListeningStatsPosterCanvas(
             }
 
             Spacer(Modifier.height(8.dp))
+            Box(Modifier.fillMaxWidth().height(0.6.dp).background(white.copy(alpha = 0.12f)))
+            Spacer(Modifier.height(5.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("AliveSmusic", color = white.copy(alpha = 0.86f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(5.dp))
@@ -767,6 +833,11 @@ private fun PosterMetric(label: String, value: String, modifier: Modifier = Modi
         Spacer(Modifier.height(1.5.dp))
         Text(value, color = white, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+@Composable
+private fun PosterMetricDivider() {
+    Box(Modifier.width(0.7.dp).height(24.dp).background(Color.White.copy(alpha = 0.14f)))
 }
 
 @Composable
@@ -812,7 +883,7 @@ private fun PosterGlassPanel(
             .clip(RoundedCornerShape(AuraRadius.Poster))
             .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.125f), Color.White.copy(alpha = 0.055f))))
             .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(AuraRadius.Poster))
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         content = content,
     )
 }

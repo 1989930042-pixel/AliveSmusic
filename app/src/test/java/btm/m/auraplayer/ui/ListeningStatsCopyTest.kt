@@ -50,6 +50,13 @@ class ListeningStatsCopyTest {
     }
 
     @Test
+    fun posterWatermarkFollowsPeriod() {
+        assertEquals("2026", statsPosterWatermark(ArchivePeriod.YEAR, statsPosterCopy(snapshot(ArchivePeriod.YEAR, "2026年")), "2026年"))
+        assertEquals("12", statsPosterWatermark(ArchivePeriod.MONTH, statsPosterCopy(snapshot(ArchivePeriod.MONTH, "2026.12")), "2026.12"))
+        assertEquals("WEEK", statsPosterWatermark(ArchivePeriod.WEEK, statsPosterCopy(snapshot(ArchivePeriod.WEEK, "12.22 — 12.28")), "12.22 — 12.28"))
+    }
+
+    @Test
     fun posterThemesUseDistinctPeriodPalettes() {
         val year = statsPosterTheme(ArchivePeriod.YEAR)
         val month = statsPosterTheme(ArchivePeriod.MONTH)

@@ -36,6 +36,7 @@ import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.data.CloudHomeItem
 import btm.m.auraplayer.data.CloudPlaylist
 import btm.m.auraplayer.data.Song
+import btm.m.auraplayer.ui.player.prefetchPlayerArtwork
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -69,7 +70,9 @@ internal fun HomeCoverflowStrip(
     onPlay: (Int) -> Unit,
 ) {
     if (songs.isEmpty()) return
+    val context = LocalContext.current
     val reduceMotion = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
+    val prefetch = { song: Song -> prefetchPlayerArtwork(context, song.artwork) }
     if (!enabled || reduceMotion || songs.size == 1) {
         HomeCoverflowFlatFallback(
             items = songs,
@@ -78,6 +81,7 @@ internal fun HomeCoverflowStrip(
             cardHeight = 156.dp * .86f,
             keyOf = { it.key },
             onItemClick = { index, _ -> onPlay(index) },
+            onItemPress = prefetch,
         ) { song ->
             CoverflowSongCard(song, model, accent, subtitle(song), isCenter = false, modifier = Modifier.fillMaxSize())
         }
@@ -89,6 +93,7 @@ internal fun HomeCoverflowStrip(
         resetKey = resetKey,
         cardAspect = .86f,
         onItemClick = { index, _ -> onPlay(index) },
+        onItemPress = prefetch,
     ) { song, isCenter ->
         CoverflowSongCard(song, model, accent, subtitle(song), isCenter, Modifier.fillMaxSize())
     }
@@ -107,7 +112,9 @@ internal fun HomeCoverflowPlaylistStrip(
     onOpen: (Int) -> Unit,
 ) {
     if (playlists.isEmpty()) return
+    val context = LocalContext.current
     val reduceMotion = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
+    val prefetch = { playlist: CloudPlaylist -> prefetchHomeBannerTheme(context, playlist.artwork) }
     if (!enabled || reduceMotion || playlists.size == 1) {
         HomeCoverflowFlatFallback(
             items = playlists,
@@ -116,6 +123,7 @@ internal fun HomeCoverflowPlaylistStrip(
             cardHeight = 174.dp,
             keyOf = { it.id },
             onItemClick = { index, _ -> onOpen(index) },
+            onItemPress = prefetch,
         ) { playlist ->
             CoverflowPlaylistCard(playlist, model, accent, isCenter = false, modifier = Modifier.fillMaxSize())
         }
@@ -127,6 +135,7 @@ internal fun HomeCoverflowPlaylistStrip(
         resetKey = resetKey,
         cardAspect = .88f,
         onItemClick = { index, _ -> onOpen(index) },
+        onItemPress = prefetch,
     ) { playlist, isCenter ->
         CoverflowPlaylistCard(playlist, model, accent, isCenter, Modifier.fillMaxSize())
     }
@@ -143,7 +152,9 @@ internal fun HomeCoverflowCloudItemStrip(
     onOpen: (Int) -> Unit,
 ) {
     if (items.isEmpty()) return
+    val context = LocalContext.current
     val reduceMotion = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
+    val prefetch = { item: CloudHomeItem -> prefetchHomeBannerTheme(context, item.artwork) }
     if (reduceMotion || items.size == 1) {
         HomeCoverflowFlatFallback(
             items = items,
@@ -152,6 +163,7 @@ internal fun HomeCoverflowCloudItemStrip(
             cardHeight = 174.dp,
             keyOf = { "${it.kind}-${it.id}" },
             onItemClick = { index, _ -> onOpen(index) },
+            onItemPress = prefetch,
         ) { item ->
             CoverflowHomeItemCard(item, accent, isCenter = false, modifier = Modifier.fillMaxSize())
         }
@@ -163,6 +175,7 @@ internal fun HomeCoverflowCloudItemStrip(
         resetKey = resetKey,
         cardAspect = .88f,
         onItemClick = { index, _ -> onOpen(index) },
+        onItemPress = prefetch,
     ) { item, isCenter ->
         CoverflowHomeItemCard(item, accent, isCenter, Modifier.fillMaxSize())
     }
@@ -262,6 +275,7 @@ private fun <T> CoverflowDeck(
     resetKey: Any? = null,
     cardAspect: Float = .86f,
     onItemClick: (Int, T) -> Unit,
+    onItemPress: (T) -> Unit = {},
     card: @Composable (T, Boolean) -> Unit,
 ) {
     val lastIndex = items.lastIndex
@@ -436,35 +450,46 @@ private fun <T> CoverflowDeck(
         ) {
             for (index in windowStart..windowEnd) {
                 val item = items[index]
-                Box(
-                    modifier = Modifier
-                        .width(cardWidth)
-                        .height(cardHeight)
-                        .graphicsLayer {
-                            val pos = directProgress ?: settled.value
-                            val visual = homeCoverflowCardVisual(index - pos)
-                            translationX = visual.translationFactor * centerGapPx
-                            rotationY = visual.rotationY
-                            scaleX = visual.scale
-                            scaleY = visual.scale
-                            alpha = visual.alpha
-                            cameraDistance = perspectivePx
-                            transformOrigin = TransformOrigin.Center
-                        }
-                        .zIndex(10f - abs(index - focusedIndex))
-                        .auraClickScale()
-                        .clickable(
-                            interactionSource = null,
-                            indication = null,
-                        ) {
-                            if (index == focusedIndex && directProgress == null) {
-                                onItemClick(index, item)
-                            } else {
-                                launchSettle(index)
+                key(index) {
+                    // 与云端/首页横滑同一套共享元素来源：前景中心卡片点击进入详情时直接一镜展开，
+                    // 两侧卡片仅吸附归位，不触发快照录制与页面跳转。
+                    val seamlessSource = rememberSeamlessCardSource(
+                        cornerRadius = 22.dp,
+                        containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                        enabled = index == focusedIndex,
+                        onPress = { onItemPress(item) },
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(cardWidth)
+                            .height(cardHeight)
+                            .graphicsLayer {
+                                val pos = directProgress ?: settled.value
+                                val visual = homeCoverflowCardVisual(index - pos)
+                                translationX = visual.translationFactor * centerGapPx
+                                rotationY = visual.rotationY
+                                scaleX = visual.scale
+                                scaleY = visual.scale
+                                alpha = visual.alpha
+                                cameraDistance = perspectivePx
+                                transformOrigin = TransformOrigin.Center
                             }
-                        },
-                ) {
-                    card(item, index == focusedIndex)
+                            .then(seamlessSource?.modifier ?: Modifier)
+                            .zIndex(10f - abs(index - focusedIndex))
+                            .auraClickScale()
+                            .clickable(
+                                interactionSource = null,
+                                indication = null,
+                            ) {
+                                if (index == focusedIndex && directProgress == null) {
+                                    seamlessSource.runClick { onItemClick(index, item) }
+                                } else {
+                                    launchSettle(index)
+                                }
+                            },
+                    ) {
+                        card(item, index == focusedIndex)
+                    }
                 }
             }
         }
@@ -607,18 +632,29 @@ private fun <T> HomeCoverflowFlatFallback(
     cardHeight: Dp,
     keyOf: (T) -> Any,
     onItemClick: (Int, T) -> Unit,
+    onItemPress: (T) -> Unit = {},
     card: @Composable (T) -> Unit,
 ) {
     HomeEdgeFadeLazyRow(
         contentPadding = PaddingValues(horizontal = margin),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        itemsIndexed(items, key = { index, item -> "coverflow-flat-${keyOf(item)}-$index" }) { index, item ->
+        itemsIndexed(
+            items,
+            key = { index, item -> "coverflow-flat-${keyOf(item)}-$index" },
+            contentType = { _, _ -> "coverflow_fallback_card" },
+        ) { index, item ->
+            val seamlessSource = rememberSeamlessCardSource(
+                cornerRadius = 22.dp,
+                containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                onPress = { onItemPress(item) },
+            )
             Box(
                 Modifier
                     .width(cardWidth)
                     .height(cardHeight)
-                    .clickable { onItemClick(index, item) },
+                    .then(seamlessSource?.modifier ?: Modifier)
+                    .clickable { seamlessSource.runClick { onItemClick(index, item) } },
             ) {
                 card(item)
             }
