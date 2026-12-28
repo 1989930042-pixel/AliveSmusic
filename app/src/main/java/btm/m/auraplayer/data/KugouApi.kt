@@ -1032,13 +1032,19 @@ class KugouApi(
         ).joinToString("|")
     }
 
+    private fun kugouTrackAddData(songs: List<KugouSong>): String = buildKugouTrackAddData(songs)
+
     /** 收藏到指定歌单：data 是 `歌名|hash|专辑id|album_audio_id` 的裸串。 */
     suspend fun addLikedTrack(listId: String, song: Song): Boolean {
         lastAddError = ""
         if (listId.isBlank()) { lastAddError = "歌单 id 为空"; return false }
         val hash = song.kugouHash
         if (hash.isBlank()) { lastAddError = "歌曲 hash 为空"; return false }
-        val data = trackAddData(listOf(song))
+        return addTracksToPlaylist(listId, trackAddData(listOf(song)))
+    }
+
+    private suspend fun addTracksToPlaylist(listId: String, data: String): Boolean {
+        if (listId.isBlank()) { lastAddError = "歌单 id 为空"; return false }
         var lastMessage = ""
         // 本地服务有 GET 缓存，且上游偶发限流 / 短暂超时；写操作绕过缓存并重试一次。
         // acceptAnyStatus：本地服务把上游业务失败包成 HTTP 502 + JSON（带 error_code/msg），
@@ -1068,6 +1074,49 @@ class KugouApi(
         }
         lastAddError = lastMessage
         return false
+    }
+
+    /**
+     * 酷狗的「收藏歌单」只会在我的歌单里建一个空副本（`/playlist/add` 不复制歌曲），
+     * 必须再把原歌单曲目通过 `/playlist/tracks/add` 写入新 listid，否则收藏页看得到歌单、
+     * 点进去却是空的。这里分页读取原歌单并分批写入，任何一批失败都返回 false 供调用方回滚。
+     */
+    suspend fun copyPlaylistSongsToMyList(
+        sourceGlobalCollectionId: String,
+        targetListId: String,
+        expectedSongCount: Int = 0,
+    ): Boolean {
+        if (sourceGlobalCollectionId.isBlank() || targetListId.isBlank()) return false
+        var page = 1
+        var added = 0
+        var retriesOnEmpty = 0
+        while (page <= 200) {
+            val source = playlistSongs(sourceGlobalCollectionId, page, 100, refresh = true)
+            if (source.items.isEmpty()) {
+                val expectedPages = if (expectedSongCount > 0) (expectedSongCount + 99) / 100 else 1
+                if (page <= expectedPages && retriesOnEmpty < 2) {
+                    retriesOnEmpty++
+                    kotlinx.coroutines.delay(300)
+                    continue
+                }
+                if (added == 0 && expectedSongCount > 0) return false
+                break
+            }
+            retriesOnEmpty = 0
+            for (chunk in source.items.chunked(30)) {
+                if (addTracksToPlaylist(targetListId, kugouTrackAddData(chunk))) {
+                    added += chunk.size
+                } else {
+                    // 单批里混入不可用/缺字段歌曲时，拆成单曲重试，跳过坏条目而不是整个收藏回滚。
+                    for (song in chunk) {
+                        if (addTracksToPlaylist(targetListId, kugouTrackAddData(listOf(song)))) added++
+                    }
+                }
+            }
+            if (!source.hasMore) break
+            page++
+        }
+        return added > 0 || expectedSongCount <= 0
     }
 
     /** 取消收藏：上游按歌单记录 fileid 匹配，先反查 hash 对应的记录 id，找不到才退回 hash。 */
@@ -1191,8 +1240,9 @@ class KugouApi(
             noCache = true,
         ) ?: return null
         if (!isBizOk(json)) return null
-        val data = json.optJSONObject("data") ?: json
-        return firstNonBlank(data, "listid", "list_id", "global_collection_id") ?: ""
+        // 本地服务把新歌单的 listid 放在 data.info 里；之前只看 data 顶层导致返回空串，
+        // 后续既没法把原歌单歌曲写进副本，也无法和原歌单建立收藏映射。
+        return parseKugouCollectedListId(json)
     }
 
     /** 删除歌单。删除端点的 type 语义与 update 相反：1 = 自建、0 = 取消收藏。 */
@@ -1738,6 +1788,7 @@ class KugouApi(
             Log.d(TAG, "playlist cover missing id=${gcid.ifBlank { listId }} keys=${item.keys().asSequence().toList()}")
         }
         val count = firstPositiveLong(item, "songcount", "song_count", "count", "total").toInt()
+        val (originGcid, sourceUserId, sourceListId) = parseKugouPlaylistOrigin(item, gcid, listId)
         return KugouPlaylist(
             globalCollectionId = gcid,
             listId = listId,
@@ -1750,6 +1801,9 @@ class KugouApi(
             creatorId = firstNonBlank(item, "list_create_userid", "userid", "create_userid").orEmpty(),
             albumId = firstNonBlank(item, "album_id", "albumid", "musiclib_id").orEmpty(),
             isDef = item.optInt("is_def", 0),
+            originGlobalCollectionId = originGcid,
+            sourceUserId = sourceUserId,
+            sourceListId = sourceListId,
         )
     }
 

@@ -559,6 +559,14 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private val kugouFileIdsByList = mutableMapOf<String, MutableMap<String, Long>>()
     /** 收藏来的歌单（别人建的）：global_collection_id → 自己的 listid，取消收藏要用。 */
     private val kugouCollectedListIds = mutableStateMapOf<String, String>()
+    /** 收藏歌单副本自身的数值 id → 自己的 listid，副本 remoteId 为空或不是原 gcid 时兜底。 */
+    private val kugouCollectedListIdsById = mutableStateMapOf<Long, String>()
+    /** 被收藏的原歌单 global_collection_id → 收藏副本的 listid；服务端异步/不回来源字段时保持星标。 */
+    private val kugouCollectAliases = mutableMapOf<String, String>()
+    /** 刚完成收藏、尚待服务端 /user/playlist 确认的映射时间戳。 */
+    private val kugouPendingCollects = mutableMapOf<String, Long>()
+    /** 最近一次 /user/playlist 返回的 listid 集合，用于在收藏响应缺 listid 时找出新副本。 */
+    private var kugouServerListIds: Set<String> = emptySet()
     /** 正在进行的强制刷新：酷狗列表还在加载时避免了刷新被直接丢弃。 */
     private var pendingKugouRefresh = false
     private var kugouJob: Job? = null
@@ -570,6 +578,39 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private var kugouGeneration = 0
     private var lastKugouRefreshMs = 0L
     private var lastVipRefreshMs = 0L
+
+    private fun loadKugouCollectAliases() {
+        runCatching {
+            val raw = app.getSharedPreferences("aura.cloud", android.content.Context.MODE_PRIVATE)
+                .getString("kugouCollectOrigins", "").orEmpty()
+            if (raw.isBlank()) return
+            val obj = org.json.JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = obj.optString(key).trim()
+                if (key.isNotBlank() && value.isNotBlank()) kugouCollectAliases[key] = value
+            }
+        }
+    }
+
+    private fun persistKugouCollectAliases() {
+        runCatching {
+            val obj = org.json.JSONObject()
+            kugouCollectAliases.forEach { (key, value) -> if (key.isNotBlank() && value.isNotBlank()) obj.put(key, value) }
+            app.getSharedPreferences("aura.cloud", android.content.Context.MODE_PRIVATE)
+                .edit().putString("kugouCollectOrigins", obj.toString()).apply()
+        }
+    }
+
+    private fun clearKugouCollectAliases() {
+        kugouCollectAliases.clear()
+        kugouPendingCollects.clear()
+        runCatching {
+            app.getSharedPreferences("aura.cloud", android.content.Context.MODE_PRIVATE)
+                .edit().remove("kugouCollectOrigins").apply()
+        }
+    }
 
     fun refreshKugou(force: Boolean = false) {
         if (!cloudEnabled) return
@@ -596,22 +637,69 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     if (mineList != null) {
                         val all = mineList
                         kugouOwnListIds.clear()
-                        val collectedIds = HashMap<String, String>()
-                        all.filter { (it.isOwn || it.isLiked) && it.listId.isNotBlank() }
+                        kugouCollectedListIdsById.clear()
+                        val collectedIds = LinkedHashMap<String, String>()
+                        val collectedById = HashMap<Long, String>()
+                        val collectedRows = all.filter { it.isCollectedCopy && it.listId.isNotBlank() }
+                        collectedRows.forEach { row ->
+                            val listId = row.listId
+                            if (row.globalCollectionId.isNotBlank()) collectedIds[row.globalCollectionId] = listId
+                            if (row.originGlobalCollectionId.isNotBlank()) collectedIds[row.originGlobalCollectionId] = listId
+                            collectedById[row.toCloudPlaylist().id] = listId
+                        }
+                        // 自建/我喜欢（排除带来源元数据的收藏副本，即使上游把 type 误回成 0）。
+                        all.filter { (it.isOwn || it.isLiked) && !it.isCollectedCopy && it.listId.isNotBlank() }
                             .forEach { kugouOwnListIds[it.toCloudPlaylist().id] = it.listId }
-                        // 别人的歌单（type=1）：记下 global_collection_id → 自己 listid，供取消收藏用。
-                        all.filterNot { it.isOwn || it.isLiked || it.isCollectedAlbum }
-                            .filter { it.globalCollectionId.isNotBlank() && it.listId.isNotBlank() }
-                            .forEach { collectedIds[it.globalCollectionId] = it.listId }
+                        val serverListIds = all.mapNotNull { it.listId.takeIf(String::isNotBlank) }.toSet()
+                        if (serverListIds.isNotEmpty()) kugouServerListIds = serverListIds
+
+                        // 收藏来源映射：优先用服务端来源字段确认；刚收藏时服务端列表可能还没同步，
+                        // 保留本地映射短暂等待确认，避免星标闪一下又恢复未收藏。
+                        val now = System.currentTimeMillis()
+                        val aliasUpdates = HashMap<String, String>()
+                        val aliasRemovals = ArrayList<String>()
+                        kugouCollectAliases.entries.toList().forEach { (origin, target) ->
+                            val matched = collectedRows.firstOrNull { it.matchesCollectedOrigin(origin) || it.listId == target }
+                            if (matched != null) {
+                                collectedIds[origin] = matched.listId
+                                aliasUpdates[origin] = matched.listId
+                                kugouPendingCollects.remove(origin)
+                            } else if (all.isEmpty() || target in serverListIds) {
+                                collectedIds[origin] = target
+                                kugouPendingCollects.remove(origin)
+                            } else {
+                                val pendingSince = kugouPendingCollects[origin]
+                                if (pendingSince != null && now - pendingSince < 60_000L) {
+                                    collectedIds[origin] = target
+                                } else {
+                                    aliasRemovals += origin
+                                    kugouPendingCollects.remove(origin)
+                                }
+                            }
+                        }
+                        aliasUpdates.forEach { (origin, target) -> kugouCollectAliases[origin] = target }
+                        if (aliasRemovals.isNotEmpty()) {
+                            aliasRemovals.forEach { origin -> kugouCollectAliases.remove(origin) }
+                            persistKugouCollectAliases()
+                        }
                         kugouCollectedListIds.clear()
                         kugouCollectedListIds.putAll(collectedIds)
+                        kugouCollectedListIdsById.putAll(collectedById)
                         val loaded = all.filterNot { it.isCollectedAlbum }.map { it.toCloudPlaylist() }
                             .filterNot { playlist ->
+                                val collectedListId = kugouCollectedListIds[playlist.remoteId].orEmpty()
+                                    .ifBlank { kugouCollectedListIdsById[playlist.id].orEmpty() }
                                 hiddenKugouPlaylistIds.contains(playlist.remoteId) ||
                                     hiddenKugouPlaylistIds.contains(kugouOwnListIds[playlist.id].orEmpty()) ||
+                                    hiddenKugouPlaylistIds.contains(collectedListId) ||
                                     app.deletedPlaylists.isDeleted(
                                         PROVIDER_KUGOU,
-                                        listOf(playlist.remoteId, playlist.id.toString(), kugouOwnListIds[playlist.id].orEmpty()),
+                                        listOf(
+                                            playlist.remoteId,
+                                            playlist.id.toString(),
+                                            kugouOwnListIds[playlist.id].orEmpty(),
+                                            collectedListId,
+                                        ),
                                     )
                             }
                         pendingKugouPlaylists = pendingKugouPlaylists.filter { pending ->
@@ -707,7 +795,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun resolveKugouPlaylistCover(playlist: CloudPlaylist): String {
         val ownListId = kugouOwnListIds[playlist.id].orEmpty()
         val collectedListId = kugouCollectedListIds[playlist.remoteId].orEmpty()
-        val candidateIds = listOf(playlist.remoteId, ownListId, collectedListId)
+            .ifBlank { kugouCollectedListIdsById[playlist.id].orEmpty() }
+        val originId = kugouCollectAliases.entries.firstOrNull { it.value == collectedListId }?.key.orEmpty()
+        val candidateIds = listOf(playlist.remoteId, originId, ownListId, collectedListId)
             .filter { it.isNotBlank() }.distinct()
         for (id in candidateIds) {
             val cover = runCatching { app.kugou.playlistInfo(id)?.artwork }.getOrNull().orEmpty()
@@ -1122,6 +1212,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun kugouManageListId(playlist: CloudPlaylist): String =
         kugouOwnListIds[playlist.id]
             ?: kugouCollectedListIds[playlist.remoteId].orEmpty().ifBlank { null }
+            ?: kugouCollectedListIdsById[playlist.id]
             ?: playlist.remoteId
 
     fun kugouRenamePlaylist(remoteId: String, name: String, onResult: (Boolean) -> Unit) {
@@ -1160,6 +1251,17 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val ok = runCatching { app.kugou.deletePlaylist(remoteId, collected) }.getOrDefault(false)
             if (ok) {
+                if (collected) {
+                    val removedOrigins = kugouCollectAliases.filterValues { it == remoteId }.keys.toList()
+                    removedOrigins.forEach { origin ->
+                        kugouCollectAliases.remove(origin)
+                        kugouPendingCollects.remove(origin)
+                    }
+                    kugouPendingCollects.keys.removeAll { it in tombstoneIds }
+                    kugouCollectedListIds.entries.removeAll { it.value == remoteId }
+                    kugouCollectedListIdsById.entries.removeAll { it.value == remoteId }
+                    if (removedOrigins.isNotEmpty()) persistKugouCollectAliases()
+                }
                 kugouMessage = if (collected) tr("kugou_uncollect_done", "已取消收藏")
                     else tr("kugou_playlist_deleted", "歌单已删除")
                 kugouPlaylistBusy = false
@@ -1245,6 +1347,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun isKugouCollected(globalCollectionId: String): Boolean {
         if (globalCollectionId.isBlank()) return false
         if (globalCollectionId in kugouCollectedListIds) return true
+        if (globalCollectionId in kugouCollectAliases) return true
         return kugouPlaylists.any { it.remoteId == globalCollectionId && !isKugouOwned(it) }
     }
 
@@ -1256,6 +1359,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         if (playlist.remoteId.isBlank()) return true
         // 明确在「收藏来的歌单」映射里：收藏歌单（type=1）不能改名/删除。
         if (playlist.remoteId in kugouCollectedListIds) return false
+        if (kugouCollectedListIdsById.containsKey(playlist.id)) return false
         // 只有列表外的公开歌单（搜索/推荐/外链）才退回按创建者判断；
         // /user/playlist 里收藏歌单的 creatorId 也会等于自己，不能用于列表内歌单。
         val owner = kugouAccount?.userId ?: 0L
@@ -1291,6 +1395,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             // 以 UI 判定为准，避免刷新竞态期间把「已收藏」误当成未收藏再次调用收藏接口。
             val collected = isKugouCollected(gcid)
             val targetListId = kugouCollectedListIds[gcid].orEmpty()
+                .ifBlank { kugouCollectedListIdsById[playlist.id].orEmpty() }
             if (collected && targetListId.isBlank()) {
                 kugouPlaylistBusy = false
                 refreshKugou(force = true)
@@ -1303,25 +1408,76 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 if (collected) {
                     if (targetListId.isBlank()) false else app.kugou.deletePlaylist(targetListId, collected = true)
                 } else {
-                    app.kugou.collectPlaylist(playlist.name, gcid).also { newListId = it } != null
+                    val rawListId = app.kugou.collectPlaylist(playlist.name, gcid)
+                    if (rawListId == null) {
+                        false
+                    } else {
+                        var listId = rawListId
+                        if (listId.isBlank()) listId = resolveNewCollectedListId(gcid, playlist.name)
+                        if (listId.isBlank()) {
+                            false
+                        } else {
+                            // 酷狗 /playlist/add 只创建空副本，必须把原歌单曲目复制进去。
+                            val copied = app.kugou.copyPlaylistSongsToMyList(gcid, listId, playlist.count)
+                            if (!copied) {
+                                runCatching { app.kugou.deletePlaylist(listId, collected = true) }
+                                app.deletedPlaylists.add(PROVIDER_KUGOU, listOf(listId))
+                                false
+                            } else {
+                                newListId = listId
+                                true
+                            }
+                        }
+                    }
                 }
             }.getOrDefault(false)
             if (ok) {
                 if (collected) {
-                    kugouCollectedListIds.remove(gcid)
-                    kugouPlaylists = kugouPlaylists.filterNot { it.provider == PROVIDER_KUGOU && it.remoteId == gcid }
-                } else {
-                    app.deletedPlaylists.remove(PROVIDER_KUGOU, listOf(gcid, playlist.id.toString()))
-                    kugouCollectedListIds[gcid] = newListId.orEmpty()
-                    if (kugouPlaylists.none { it.provider == PROVIDER_KUGOU && it.remoteId == gcid }) {
-                        kugouPlaylists = kugouPlaylists + playlist.copy(
-                            remoteId = gcid,
-                            provider = PROVIDER_KUGOU,
-                        )
+                    val matches = kugouPlaylists.filter {
+                        it.provider == PROVIDER_KUGOU && (it.remoteId == gcid || kugouManageListId(it) == targetListId)
                     }
+                    val tombstoneIds = buildList {
+                        add(gcid)
+                        add(targetListId)
+                        matches.forEach { playlist ->
+                            add(playlist.remoteId)
+                            add(playlist.id.toString())
+                            kugouCollectedListIds[playlist.remoteId]?.let(::add)
+                        }
+                    }.filter { it.isNotBlank() }.distinct()
+                    hiddenKugouPlaylistIds.addAll(tombstoneIds)
+                    app.deletedPlaylists.add(PROVIDER_KUGOU, tombstoneIds)
+                    val removedOrigins = kugouCollectAliases.filterValues { it == targetListId }.keys.toList() + gcid
+                    removedOrigins.forEach { origin ->
+                        kugouCollectAliases.remove(origin)
+                        kugouPendingCollects.remove(origin)
+                    }
+                    kugouCollectedListIds.entries.removeAll { it.key == gcid || it.value == targetListId }
+                    kugouCollectedListIdsById.entries.removeAll { it.value == targetListId }
+                    kugouPlaylists = kugouPlaylists.filterNot { it in matches }
+                    persistKugouCollectAliases()
+                } else {
+                    val listId = newListId.orEmpty()
+                    app.deletedPlaylists.remove(PROVIDER_KUGOU, listOf(gcid, playlist.id.toString()))
+                    hiddenKugouPlaylistIds.removeAll(setOf(gcid, playlist.id.toString()))
+                    kugouCollectAliases[gcid] = listId
+                    kugouPendingCollects[gcid] = System.currentTimeMillis()
+                    if (listId.isNotBlank()) {
+                        kugouCollectedListIds[gcid] = listId
+                        kugouCollectedListIdsById[playlist.id] = listId
+                    }
+                    persistKugouCollectAliases()
                 }
                 kugouMessage = if (collected) tr("kugou_uncollected", "已取消收藏") else tr("kugou_collected", "已收藏到我的歌单")
+                // 稍等服务端写后同步再拉取，避免刚收藏时 /user/playlist 仍返回旧列表。
+                if (!collected) delay(500)
                 refreshKugou(force = true)
+                if (!collected) {
+                    launch {
+                        delay(1500)
+                        if (kugouPendingCollects.containsKey(gcid)) refreshKugou(force = true)
+                    }
+                }
             } else {
                 val failed = if (collected) tr("kugou_uncollect_failed", "取消收藏失败")
                 else tr("kugou_collect_failed", "收藏失败，请稍后重试")
@@ -1331,6 +1487,21 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             kugouPlaylistBusy = false
             onResult(ok)
         }
+    }
+
+    /** 收藏接口没回 listid 时，从最新 /user/playlist 里按来源字段或新出现的同名副本找回新 listid。 */
+    private suspend fun resolveNewCollectedListId(originGcid: String, name: String): String {
+        repeat(3) { attempt ->
+            if (attempt > 0) delay(450)
+            val rows = runCatching { app.kugou.userPlaylists(1, 60, noCache = true) }
+                .getOrDefault(emptyList())
+                .filter { it.isCollectedCopy && it.listId.isNotBlank() }
+            rows.firstOrNull { it.matchesCollectedOrigin(originGcid) }?.let { return it.listId }
+            val unknown = rows.filter { it.listId !in kugouServerListIds }
+            unknown.firstOrNull { it.name.trim() == name.trim() }?.let { return it.listId }
+            if (unknown.size == 1) return unknown.first().listId
+        }
+        return ""
     }
 
     fun importKugouPlaylist(url: String, onResult: (Boolean) -> Unit) {
@@ -1761,6 +1932,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         kugouLikedFresh = false
         kugouLikedSongs = emptyList(); kugouLikedHashes = emptySet(); kugouLikedListId = ""
         kugouLikedFileIds.clear(); kugouCollectedListIds.clear()
+        kugouCollectedListIdsById.clear()
+        kugouServerListIds = emptySet()
+        clearKugouCollectAliases()
         kugouFileIdsByList.clear()
         // 待同步队列属于上一个账号的意图，换号/登出后必须丢掉，否则会被套用到新账号上。
         KugouSyncQueue.clearAll(app.getSharedPreferences("aura.cloud", android.content.Context.MODE_PRIVATE))
@@ -2461,6 +2635,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        loadKugouCollectAliases()
         restoreAccount()
         // 本地曲库扫描与已下载列表放到首帧后启动，避免冷启动第一帧被大量列表构建/IO 阻塞。
         viewModelScope.launch {
@@ -5237,17 +5412,35 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             kugouLikedListId.takeIf { it.isNotBlank() } ?: KUGOU_LIKED_FALLBACK_LIST_ID
         } else null
         val ownListId = kugouOwnListIds[content.playlist.id]?.takeIf { it.isNotBlank() } ?: likedListId
+        val collectedListId = kugouCollectedListIds[content.playlist.remoteId].orEmpty()
+            .ifBlank { kugouCollectedListIds[remoteId].orEmpty() }
+            .ifBlank { kugouCollectedListIdsById[content.playlist.id].orEmpty() }
+            .ifBlank { kugouCollectAliases[remoteId].orEmpty() }
+        val originId = if (collectedListId.isNotBlank()) {
+            kugouCollectAliases.entries.firstOrNull { it.value == collectedListId }?.key.orEmpty()
+        } else ""
+        // 酷狗收藏歌单是自己的副本，优先用副本 listid；若副本没同步好，再按副本/原歌单 gcid 兜底。
         // 下拉刷新时绕过本地服务的 120s 响应缓存，否则刚收藏/取消的歌要等缓存过期才看得到。
-        val primary = if (ownListId != null) app.kugou.ownPlaylistSongs(ownListId, page, 50, refresh = refresh)
-        else app.kugou.playlistSongs(remoteId, page, 50, refresh = refresh)
-        if (ownListId != null && primary.items.isNotEmpty()) {
-            val cache = kugouFileIdsByList.getOrPut(ownListId) { mutableMapOf() }
-            primary.items.forEach { item -> if (item.fileId > 0L) cache[item.hash] = item.fileId }
+        val candidates = LinkedHashSet<Pair<Boolean, String>>()
+        ownListId?.takeIf { it.isNotBlank() }?.let { candidates += true to it }
+        collectedListId.takeIf { it.isNotBlank() }?.let { candidates += true to it }
+        listOf(remoteId, content.playlist.remoteId, originId, content.playlist.id.toString())
+            .filter { it.isNotBlank() }
+            .forEach { candidates += false to it }
+        var last: CloudPage<Song>? = null
+        for ((isOwnList, id) in candidates) {
+            val result = if (isOwnList) app.kugou.ownPlaylistSongs(id, page, 50, refresh = refresh)
+            else app.kugou.playlistSongs(id, page, 50, refresh = refresh)
+            if (result.items.isNotEmpty()) {
+                if (isOwnList) {
+                    val cache = kugouFileIdsByList.getOrPut(id) { mutableMapOf() }
+                    result.items.forEach { item -> if (item.fileId > 0L) cache[item.hash] = item.fileId }
+                }
+                return result.toSongPage()
+            }
+            if (last == null) last = result.toSongPage()
         }
-        if (primary.items.isNotEmpty() || remoteId.isBlank()) return primary.toSongPage()
-        val fallback = if (ownListId != null) app.kugou.playlistSongs(remoteId, page, 50, refresh = refresh)
-        else app.kugou.ownPlaylistSongs(content.playlist.remoteId.ifBlank { content.playlist.id.toString() }, page, 50, refresh = refresh)
-        return if (fallback.items.isNotEmpty()) fallback.toSongPage() else primary.toSongPage()
+        return last ?: CloudPage(emptyList(), 0, false, 0)
     }
 
     private fun loadCloudSongs(
