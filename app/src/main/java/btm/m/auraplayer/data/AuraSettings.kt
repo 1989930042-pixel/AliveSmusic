@@ -9,6 +9,17 @@ import org.json.JSONObject
 
 internal val homeContentSources = listOf("local", "netease", PROVIDER_QQ, PROVIDER_KUGOU, PROVIDER_BILIBILI)
 
+/** 云端音乐音源列表（按「我的」页面展示顺序）。 */
+internal val CLOUD_MUSIC_SOURCES = listOf("netease", PROVIDER_QQ, PROVIDER_KUGOU, PROVIDER_BILIBILI)
+internal val DEFAULT_CLOUD_VISIBLE_SOURCES: Set<String> = CLOUD_MUSIC_SOURCES.toSet()
+internal val CLOUD_SOURCE_VALUES: Set<String> = CLOUD_MUSIC_SOURCES.toSet()
+
+/** 「我的」页面展示的云端音源至少保留一个，未知值一律丢弃。 */
+internal fun normalizeCloudVisibleSources(values: Set<String>?): Set<String> {
+    val filtered = CLOUD_MUSIC_SOURCES.filterTo(LinkedHashSet()) { it in values.orEmpty() }
+    return filtered.ifEmpty { DEFAULT_CLOUD_VISIBLE_SOURCES }
+}
+
 internal fun normalizeHomeContent(value: String?) = when (value) {
     "cloud", "netease" -> "netease"
     PROVIDER_QQ -> PROVIDER_QQ
@@ -510,8 +521,10 @@ data class Appearance(
     val filenameBlockRules: FilenameBlockRules = FilenameBlockRules(),
     val disableAdvancedMaterial: Boolean = false,
     val adaptIrregularCovers: Boolean = false,
-    /** Which cloud provider(s) the Cloud tab shows: "netease", "qq", "kugou" or "all". */
+    /** 当前生效的云端音源（由「我的」页面切换，首页/收藏/搜索跟随）；不再支持 "all"。 */
     val cloudSource: String = "kugou",
+    /** 设置-云端中勾选展示的音源：只有勾选的音源才会出现在「我的」页面并可切换。 */
+    val cloudVisibleSources: Set<String> = DEFAULT_CLOUD_VISIBLE_SOURCES,
     /** Cloud search provider, independent of the providers displayed in the Cloud tab. */
     val cloudSearchSource: String = "kugou",
     /** Pure local player mode: hides and disables every cloud feature. */
@@ -734,7 +747,10 @@ class AuraSettings(context: Context) {
             ),
             disableAdvancedMaterial = prefs.getBoolean("disableAdvancedMaterial", false),
             adaptIrregularCovers = prefs.getBoolean("adaptIrregularCovers", false),
-            cloudSource = prefs.getString("cloudSource", "kugou")!!.takeIf { it in setOf("netease", "qq", "kugou", "bilibili", "all") } ?: "kugou",
+            cloudSource = prefs.getString("cloudSource", "kugou")!!.takeIf { it in CLOUD_SOURCE_VALUES } ?: "kugou",
+            cloudVisibleSources = normalizeCloudVisibleSources(
+                prefs.getStringSet("cloudVisibleSources", null) ?: DEFAULT_CLOUD_VISIBLE_SOURCES,
+            ),
             cloudSearchSource = normalizeCloudSearchSource(prefs.getString("cloudSearchSource", null), prefs.getString("cloudSource", "kugou")),
             cloudDisabled = prefs.getBoolean("cloudDisabled", false),
             heartbeatEnabled = prefs.getBoolean("heartbeatEnabled", true),
@@ -781,12 +797,13 @@ class AuraSettings(context: Context) {
                 prefs.getString("notificationRightButton", null),
             ),
         ).let { loaded ->
-            val source = loaded.cloudSource.takeIf { it in setOf("netease", "qq", "kugou", "bilibili", "all") } ?: "kugou"
+            val source = loaded.cloudSource.takeIf { it in CLOUD_SOURCE_VALUES } ?: "kugou"
             loaded.copy(
                 kugouOnly = source == "kugou",
                 homeContent = if (loaded.cloudDisabled) "local"
-                    else loaded.homeContent.takeIf { it in homeContentSources } ?: source.takeIf { it != "all" } ?: "kugou",
+                    else loaded.homeContent.takeIf { it in homeContentSources } ?: source,
                 cloudSource = source,
+                cloudVisibleSources = normalizeCloudVisibleSources(loaded.cloudVisibleSources),
                 cloudSearchSource = normalizeCloudSearchSource(loaded.cloudSearchSource, source),
             )
         }
@@ -821,10 +838,11 @@ class AuraSettings(context: Context) {
 
     fun update(transform: (Appearance) -> Appearance) {
         val v = transform(value).let {
-            val source = it.cloudSource.takeIf { s -> s in setOf("netease", "qq", "kugou", "bilibili", "all") } ?: "kugou"
+            val source = it.cloudSource.takeIf { s -> s in CLOUD_SOURCE_VALUES } ?: "kugou"
             it.copy(
                 kugouOnly = source == "kugou",
                 cloudSource = source,
+                cloudVisibleSources = normalizeCloudVisibleSources(it.cloudVisibleSources),
                 cloudSearchSource = normalizeCloudSearchSource(it.cloudSearchSource, source),
                 uiStyle = normalizeUiStyle(it.uiStyle),
                 neteaseShowCloudUpload = !it.cloudDisabled && it.neteaseShowCloudUpload,
@@ -833,7 +851,7 @@ class AuraSettings(context: Context) {
                 seamlessDim = it.seamlessDim.coerceIn(SEAMLESS_DIM_RANGE),
                 customUiScalePercentHundredths = it.customUiScalePercentHundredths.coerceIn(UI_SCALE_PERCENT_HUNDREDTHS_RANGE),
                 bottomNavigationTabs = it.bottomNavigationTabs.ifEmpty { BottomNavigationTab.defaults },
-                homeContent = if (it.cloudDisabled) "local" else it.homeContent.takeIf { h -> h in homeContentSources } ?: source.takeIf { s -> s != "all" } ?: "kugou",
+                homeContent = if (it.cloudDisabled) "local" else it.homeContent.takeIf { h -> h in homeContentSources } ?: source,
                 minimumSeconds = it.minimumSeconds.coerceIn(SCAN_MINIMUM_SECONDS_RANGE),
                 localBannerGlassRefraction = it.localBannerGlassRefraction.coerceIn(0, 200),
                 localBannerGlassBlur = it.localBannerGlassBlur.coerceIn(0, 300),
@@ -890,6 +908,7 @@ class AuraSettings(context: Context) {
             .putBoolean("disableAdvancedMaterial", v.disableAdvancedMaterial)
             .putBoolean("adaptIrregularCovers", v.adaptIrregularCovers)
             .putString("cloudSource", v.cloudSource).putString("cloudSearchSource", v.cloudSearchSource)
+            .putStringSet("cloudVisibleSources", v.cloudVisibleSources)
             .putBoolean("cloudDisabled", v.cloudDisabled).putBoolean("heartbeatEnabled", v.heartbeatEnabled)
             .putBoolean("neteaseScrobbleEnabled", v.neteaseScrobbleEnabled)
             .putBoolean("neteaseShowVipBadge", v.neteaseShowVipBadge)

@@ -14,7 +14,14 @@ enum class GlowProgressStyle { OFF, HYPER, ONE }
 enum class MaterialPlayerBackground { MATERIAL, BLUR, AURORA, AURORA_BLUR }
 enum class PlayerWeather { NONE, SNOW, RAIN }
 enum class CoverAnimation { DEFAULT, CARD, BLUR, COVER, PAGE, STACK, VERTICAL_FLIP, HORIZONTAL_FLIP }
-enum class CoverTheme { SQUARE, COVERFLOW, TILED, VINYL }
+enum class CoverTheme { SQUARE, COVERFLOW, TILED, VINYL, BILIBILI }
+
+/** 自动 16:9 只在当前是 B 站曲目且开关开启时生效；不改写用户保存的 coverTheme，切回其他音源即还原。 */
+internal fun resolveConfiguredCoverTheme(
+    configured: CoverTheme,
+    isBilibiliSong: Boolean,
+    bilibiliAutoCover16x9: Boolean,
+): CoverTheme = if (isBilibiliSong && bilibiliAutoCover16x9) CoverTheme.BILIBILI else configured
 enum class StatusBarHideMode { NEVER, ALWAYS, NOW_PLAYING_ONLY, LANDSCAPE_ONLY }
 enum class LyricCopyMode {
     ASK_EVERY_TIME,
@@ -114,6 +121,8 @@ data class NowPlayingConfig(
     val artistAnimatedCover: Boolean = false,
     val artistWordmarkLogo: Boolean = true,
     val coverTheme: CoverTheme = CoverTheme.SQUARE,
+    /** B 站音源自动切到 16:9 视频封面样式；不覆盖用户原 coverTheme，切回其他音源自动恢复。 */
+    val bilibiliAutoCover16x9: Boolean = false,
     val tiledSwitchDwellSeconds: Float = 2.0f,
     val coverflowParallax: Boolean = false,
     val coverflowParallaxSensitivity: Float = PARALLAX_SENSITIVITY_DEFAULT,
@@ -308,6 +317,7 @@ internal object NowPlayingCodec {
         put("artistAnimatedCover", c.artistAnimatedCover)
         put("artistWordmarkLogo", c.artistWordmarkLogo)
         put("coverTheme", c.coverTheme.name)
+        put("bilibiliAutoCover16x9", c.bilibiliAutoCover16x9)
         put("tiledSwitchDwellSeconds", c.tiledSwitchDwellSeconds.toDouble())
         put("coverflowParallax", c.coverflowParallax)
         put("coverflowParallaxSensitivity", c.coverflowParallaxSensitivity.toDouble())
@@ -393,6 +403,7 @@ internal object NowPlayingCodec {
                 // 旧版独立「黑胶封面旋转」开关迁移为封面主题里的「黑胶」选项。
                 if (j.optBoolean("vinylSpin", false) && parsed == CoverTheme.SQUARE) CoverTheme.VINYL else parsed
             },
+            bilibiliAutoCover16x9 = j.optBoolean("bilibiliAutoCover16x9", defaults.bilibiliAutoCover16x9),
             tiledSwitchDwellSeconds = ((j.optDouble("tiledSwitchDwellSeconds", defaults.tiledSwitchDwellSeconds.toDouble()).toFloat().coerceIn(0.1f, 5.0f) * 10f).roundToInt() / 10f),
             coverflowParallax = j.optBoolean("coverflowParallax", defaults.coverflowParallax),
             coverflowParallaxSensitivity = j.optDouble(

@@ -900,42 +900,41 @@ fun CloudSettingsPage(
             1 -> neteaseCloudItems(model, context, neteaseState, open, includeCachePreference = false)
             2 -> qqCloudItems(model, context, qqState, open)
             3 -> kugouCloudItems(model, open)
+            4 -> bilibiliCloudItems(model, open)
         }
     }
 }
 
 private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
+    item(key = "cloud_general_sources") {
+        val value = model.settings.value
+        val sourceLabels = listOf(
+            "netease" to tr("netease", "网易云音乐"),
+            "qq" to tr("qq_music", "QQ音乐"),
+            "kugou" to tr("kugou_music", "酷狗概念版"),
+            "bilibili" to tr("bilibili", "哔哩哔哩"),
+        )
+        val lastChecked = value.cloudVisibleSources.size <= 1
+        Group(tr("cloud_my_page_sources", "「我的」页面音源")) {
+            sourceLabels.forEachIndexed { index, (source, label) ->
+                val checked = source in value.cloudVisibleSources
+                SwitchPreference(
+                    title = label,
+                    summary = if (index == 0) {
+                        tr("cloud_my_page_sources_summary", "勾选的音源会显示在「我的」页面并可切换，至少保留一个")
+                    } else {
+                        null
+                    },
+                    checked = checked,
+                    enabled = !(checked && lastChecked),
+                    onCheckedChange = { visible -> model.setCloudSourceVisible(source, visible) },
+                )
+            }
+        }
+    }
     item(key = "cloud_general_display") {
         val value = model.settings.value
         Group(tr("cloud_general_display", "内容与显示")) {
-            val providerValues = listOf("netease", "qq", "kugou", "bilibili", "all")
-            val providerLabels = listOf(
-                tr("netease", "网易云音乐"),
-                tr("qq_music", "QQ音乐"),
-                tr("kugou_music", "酷狗概念版"),
-                tr("bilibili", "哔哩哔哩"),
-                tr("all_cloud_sources", "全部（聚合）"),
-            )
-            val currentSource = value.cloudSource.takeIf { it in providerValues } ?: "kugou"
-            GlassDropdownPreference(
-                title = tr("default_music_service", "默认音乐服务"),
-                items = providerLabels,
-                selectedIndex = providerValues.indexOf(currentSource).coerceAtLeast(0),
-                backdrop = LocalToolbarBackdrop.current,
-            ) { index ->
-                val source = providerValues[index]
-                if (source == "all") {
-                    model.updateSettings {
-                        it.copy(
-                            cloudSource = "all",
-                            kugouOnly = false,
-                            cloudDisabled = false,
-                        )
-                    }
-                } else {
-                    model.selectMusicSource(source)
-                }
-            }
             SwitchPreference(
                 title = tr("cloud_show_vip_level", "显示账号 VIP 等级"),
                 summary = tr("cloud_show_vip_level_summary", "在云端页面显示黑胶 VIP / SVIP / 绿钻标识，关闭则显示 UID"),
@@ -1003,6 +1002,34 @@ private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
                 model.changeAudioCacheMaxMb(cacheOptions[index])
             }
             CloudCachePreference(model)
+        }
+    }
+}
+
+private fun LazyListScope.bilibiliCloudItems(
+    model: AuraViewModel,
+    open: (String) -> Unit,
+) {
+    item(key = "bilibili_cloud_account") {
+        val account = model.bilibiliAccount
+        val loggedIn = model.bilibiliLoggedIn
+        SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
+            if (loggedIn) {
+                Preference(
+                    title = account?.nickname?.takeIf { it.isNotBlank() } ?: tr("bilibili_logged_in", "已登录哔哩哔哩"),
+                    summary = "Bilibili" + (account?.userId?.takeIf { it > 0L }?.let { " · UID $it" } ?: "") +
+                        " · " + tr("bilibili_account_ready", "收藏夹、原带/AI 字幕与视频播放可用"),
+                ) { open("bilibili_login") }
+                Preference(
+                    title = tr("logout", "退出登录"),
+                    summary = tr("bilibili_logout_summary", "退出当前 B 站账号，已下载缓存不受影响"),
+                ) { model.logoutBilibili() }
+            } else {
+                Preference(
+                    title = tr("bilibili_login", "登录哔哩哔哩"),
+                    summary = tr("bilibili_login_summary", "App 内扫码登录，解锁收藏夹、原带字幕/AI 字幕与更高音质"),
+                ) { open("bilibili_login") }
+            }
         }
     }
 }

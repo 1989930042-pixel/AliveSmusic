@@ -2232,6 +2232,7 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
                             tr("netease", "网易云音乐"),
                             tr("qq_music", "QQ音乐"),
                             tr("kugou_music", "酷狗概念版"),
+                            tr("bilibili", "哔哩哔哩"),
                         )
                     }
                     val displayCloudTab = if (kugouOnly) {

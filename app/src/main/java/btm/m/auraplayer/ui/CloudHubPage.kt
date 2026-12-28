@@ -2273,7 +2273,7 @@ private fun KugouLibrarySection(
 }
 
 @Composable
-private fun LibraryChip(
+internal fun LibraryChip(
     label: String,
     navigationStyle: String = "",
     onClick: () -> Unit,

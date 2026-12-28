@@ -1,5 +1,7 @@
 package btm.m.auraplayer.data
 
+import btm.m.auraplayer.playback.CoverTheme
+import btm.m.auraplayer.playback.resolveConfiguredCoverTheme
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -59,5 +61,31 @@ class BilibiliApiTest {
         assertEquals("1:35", formatBilibiliDuration(95_000L))
         assertEquals("1:02:03", formatBilibiliDuration(3_723_000L))
         assertEquals("0:00", formatBilibiliDuration(0L))
+    }
+
+    @Test fun folderImportParsersHandleLinksIdsAndBvLists() {
+        assertEquals(123456L, parseBilibiliFolderId("https://space.bilibili.com/504512495/favlist?fid=123456&ftype=create"))
+        assertEquals(98765L, parseBilibiliFolderId("https://www.bilibili.com/medialist/detail/ml98765?spm_id_from=333"))
+        assertEquals(555L, parseBilibiliFolderId("555"))
+        assertEquals(0L, parseBilibiliFolderId("BV1xx411c7mD"))
+        assertEquals(listOf("BV1xx411c7mD"), parseBilibiliBvids("看这个 BV1xx411c7mD 和 BV1xx411c7mD"))
+        assertEquals(
+            listOf("BV1aa411c7mA", "BV1bb411c7mB"),
+            parseBilibiliBvids("https://www.bilibili.com/video/BV1aa411c7mA\nhttps://b23.tv/BV1bb411c7mB"),
+        )
+    }
+
+    @Test fun cloudVisibleSourcesAlwaysKeepAtLeastOneValidSource() {
+        assertEquals(DEFAULT_CLOUD_VISIBLE_SOURCES, normalizeCloudVisibleSources(emptySet()))
+        assertEquals(setOf("qq"), normalizeCloudVisibleSources(setOf("qq", "unknown")))
+        assertEquals(listOf("netease", "kugou"), normalizeCloudVisibleSources(setOf("kugou", "netease")).toList())
+        assertEquals(CLOUD_MUSIC_SOURCES.toSet(), DEFAULT_CLOUD_VISIBLE_SOURCES)
+    }
+
+    @Test fun bilibiliAutoCoverOnlyOverridesBilibiliSongsAndRestoresOtherwise() {
+        assertEquals(CoverTheme.BILIBILI, resolveConfiguredCoverTheme(CoverTheme.VINYL, true, true))
+        assertEquals(CoverTheme.VINYL, resolveConfiguredCoverTheme(CoverTheme.VINYL, false, true))
+        assertEquals(CoverTheme.SQUARE, resolveConfiguredCoverTheme(CoverTheme.SQUARE, true, false))
+        assertEquals(CoverTheme.BILIBILI, resolveConfiguredCoverTheme(CoverTheme.BILIBILI, false, false))
     }
 }

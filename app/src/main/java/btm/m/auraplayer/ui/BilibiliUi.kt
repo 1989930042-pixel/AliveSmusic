@@ -1,5 +1,6 @@
 package btm.m.auraplayer.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -22,10 +24,12 @@ import androidx.compose.ui.unit.sp
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.data.CloudPlaylist
 import btm.m.auraplayer.data.Song
+import btm.m.auraplayer.data.bilibiliBvid
 import btm.m.auraplayer.data.isBilibili
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -113,95 +117,160 @@ private fun BilibiliAccountCard(
 }
 
 @Composable
-private fun BilibiliFolderCard(folder: CloudPlaylist, onClick: () -> Unit) {
-    SeamlessCard(
-        Modifier.width(142.dp),
-        cornerRadius = 18.dp,
-        insideMargin = PaddingValues(0.dp),
-        onClick = onClick,
-    ) {
-        Artwork(
-            folder.artwork,
-            Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-            cornerRadius = 14.dp,
-            adaptIrregular = false,
-            requestSizePx = PlaylistCoverRequestPx,
-        )
-        Column(Modifier.padding(10.dp)) {
-            Text(
-                folder.name,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                tr("bilibili_folder_count", "%d 个视频").format(folder.count),
-                fontSize = 11.sp,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
-            )
+private fun BilibiliFolderGrid(
+    folders: List<CloudPlaylist>,
+    onClick: (CloudPlaylist) -> Unit,
+) {
+    val columns = if (LocalAuraLayout.current.tablet) 3 else 2
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        folders.chunked(columns).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                row.forEach { folder ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onClick(folder) },
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Artwork(
+                            folder.artwork,
+                            Modifier.fillMaxWidth().aspectRatio(1f),
+                            cornerRadius = 16.dp,
+                            requestSizePx = PlaylistCoverRequestPx,
+                        )
+                        Text(
+                            folder.name,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            tr("bilibili_folder_count", "%d 个视频").format(folder.count),
+                            fontSize = 11.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+            }
         }
     }
 }
 
 @Composable
-private fun BilibiliFavoritesSection(
+private fun BilibiliCreateFolderDialog(
     model: AuraViewModel,
-    onLogin: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                tr("bilibili_favorites", "我的收藏夹"),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var title by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    WindowDialog(
+        show = true,
+        title = tr("bilibili_new_folder", "新建收藏夹"),
+        summary = tr("bilibili_new_folder_summary", "将在当前登录的 B 站账号中创建，B 站 App 与这里会同步显示"),
+        onDismissRequest = { if (!busy) onDismiss() },
+    ) {
+        AuraTextField(
+            value = title,
+            onValueChange = { if (it.length <= 40) title = it },
+            label = tr("bilibili_folder_name", "收藏夹名称"),
+            singleLine = true,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            GlassDialogButton({ if (!busy) onDismiss() }, Modifier.weight(1f)) {
+                Text(tr("cancel", "取消"))
+            }
+            GlassDialogButton(
+                onClick = {
+                    if (busy) return@GlassDialogButton
+                    busy = true
+                    scope.launch {
+                        val result = model.createBilibiliFavoriteFolder(title)
+                        busy = false
+                        result.onSuccess { folder ->
+                            Toast.makeText(
+                                context,
+                                tr("bilibili_folder_created", "已新建收藏夹「%s」").format(folder.name),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            onDismiss()
+                        }.onFailure { error ->
+                            Toast.makeText(context, model.bilibiliActionError(error), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
                 modifier = Modifier.weight(1f),
-            )
-            if (model.bilibiliLoggedIn) {
-                Text(
-                    tr("refresh", "刷新"),
-                    fontSize = 13.sp,
-                    color = MiuixTheme.colorScheme.primary,
-                    modifier = Modifier.clip(RoundedCornerShape(10.dp))
-                        .clickable { model.refreshBilibiliFavorites(force = true) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                enabled = title.isNotBlank() && !busy,
+                colors = ButtonDefaults.buttonColorsPrimary(),
+            ) {
+                Text(if (busy) tr("saving", "保存中…") else tr("save", "保存"))
             }
         }
-        when {
-            !model.bilibiliLoggedIn -> SeamlessCard(
-                Modifier.fillMaxWidth(), cornerRadius = 20.dp, insideMargin = PaddingValues(0.dp), onClick = onLogin,
-            ) {
-                Preference(
-                    tr("bilibili_login_for_favorites", "登录 B 站同步收藏夹"),
-                    tr("bilibili_login_for_favorites_summary", "扫码登录后可在这里浏览你的 B 站收藏夹"),
-                ) { onLogin() }
+    }
+}
+
+@Composable
+private fun BilibiliImportFolderDialog(
+    model: AuraViewModel,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var input by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    WindowDialog(
+        show = true,
+        title = tr("bilibili_import_folder", "导入收藏夹"),
+        summary = tr(
+            "bilibili_import_folder_summary",
+            "支持 B 站收藏夹分享链接、收藏夹 ID，或直接粘贴 BV 号（多个用空格/换行分隔）；会在你的 B 站账号中新建收藏夹并导入其中视频",
+        ),
+        onDismissRequest = { if (!busy) onDismiss() },
+    ) {
+        AuraTextField(
+            value = input,
+            onValueChange = { if (it.length <= 8000) input = it },
+            label = tr("bilibili_import_input", "收藏夹链接 / ID / BV 号"),
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+        )
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            GlassDialogButton({ if (!busy) onDismiss() }, Modifier.weight(1f)) {
+                Text(tr("cancel", "取消"))
             }
-            model.bilibiliPlaylists.isEmpty() && (model.bilibiliPlaylistsLoading || model.bilibiliPlaylistsFailed) -> Box(
-                Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                contentAlignment = Alignment.Center,
+            GlassDialogButton(
+                onClick = {
+                    if (busy) return@GlassDialogButton
+                    busy = true
+                    scope.launch {
+                        val result = model.importBilibiliFavoriteFolder(input)
+                        busy = false
+                        result.onSuccess { imported ->
+                            Toast.makeText(
+                                context,
+                                tr("bilibili_folder_imported", "已导入 %d 个视频到「%s」")
+                                    .format(imported.added, imported.folder.name),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            onDismiss()
+                        }.onFailure { error ->
+                            Toast.makeText(context, model.bilibiliActionError(error), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f),
+                enabled = input.isNotBlank() && !busy,
+                colors = ButtonDefaults.buttonColorsPrimary(),
             ) {
-                CloudPagingFooter(model.bilibiliPlaylistsLoading, model.bilibiliPlaylistsFailed) {
-                    model.refreshBilibiliFavorites(force = true)
-                }
-            }
-            model.bilibiliPlaylists.isEmpty() -> SeamlessCard(
-                Modifier.fillMaxWidth(), cornerRadius = 20.dp, insideMargin = PaddingValues(0.dp),
-            ) {
-                Preference(
-                    tr("bilibili_no_favorites", "暂无收藏夹"),
-                    tr("bilibili_no_favorites_summary", "在 B 站收藏视频后会同步显示"),
-                ) { model.refreshBilibiliFavorites(force = true) }
-            }
-            else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(model.bilibiliPlaylists, key = { "${it.provider}:${it.remoteId}:${it.id}" }) { folder ->
-                    BilibiliFolderCard(folder) { model.openCloudPlaylist(folder) }
-                }
+                Text(if (busy) tr("importing", "导入中…") else tr("import", "导入"))
             }
         }
     }
@@ -279,6 +348,32 @@ internal fun BilibiliPagesDialog(
 }
 
 @Composable
+private fun BilibiliFilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MiuixTheme.colorScheme
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(
+                if (selected) scheme.primaryContainer.copy(alpha = 0.78f)
+                else scheme.surfaceContainer.copy(alpha = 0.68f),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariantSummary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 internal fun BilibiliHomePage(
     model: AuraViewModel,
     padding: PaddingValues,
@@ -292,18 +387,32 @@ internal fun BilibiliHomePage(
     var isRefreshing by remember { mutableStateOf(false) }
     var pagesDialog by remember { mutableStateOf<List<Song>?>(null) }
     val listState = rememberLazyListState()
-
+    val tnames = model.bilibiliHomeTnames
+    val filter = model.bilibiliHomeFilter
+    val allSongs = model.bilibiliHomeSongs
+    val categories = remember(allSongs, tnames) {
+        val counts = LinkedHashMap<String, Int>()
+        allSongs.forEach { song ->
+            val tname = tnames[song.bilibiliBvid].orEmpty().trim()
+            if (tname.isNotEmpty()) counts[tname] = (counts[tname] ?: 0) + 1
+        }
+        counts.entries.sortedByDescending { it.value }.map { it.key }.take(12)
+    }
+    val visibleSongs = remember(allSongs, tnames, filter) {
+        if (filter.isBlank()) allSongs else allSongs.filter { tnames[it.bilibiliBvid] == filter }
+    }
     LaunchedEffect(Unit) {
         if (model.bilibiliHomeSongs.isEmpty()) model.refreshBilibiliHome()
-        if (model.bilibiliLoggedIn) model.refreshBilibiliFavorites()
+    }
+    LaunchedEffect(categories, filter) {
+        if (filter.isNotBlank() && filter !in categories) model.selectBilibiliHomeFilter("")
     }
     LaunchedEffect(isRefreshing) {
         if (!isRefreshing) return@LaunchedEffect
         val start = System.currentTimeMillis()
         try {
             model.refreshBilibiliHome(force = true)
-            model.refreshBilibiliFavorites(force = true)
-            snapshotFlow { model.bilibiliHomeLoading || model.bilibiliPlaylistsLoading }.first { !it }
+            snapshotFlow { model.bilibiliHomeLoading }.first { !it }
             val elapsed = System.currentTimeMillis() - start
             if (elapsed < 350L) delay(350L - elapsed)
         } finally {
@@ -337,14 +446,6 @@ internal fun BilibiliHomePage(
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item("bilibili_account") {
-                BilibiliAccountCard(model, login)
-            }
-            if (model.bilibiliLoggedIn) {
-                item("bilibili_favorites") {
-                    BilibiliFavoritesSection(model, login)
-                }
-            }
             item("bilibili_hot_header") {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 2.dp),
@@ -357,7 +458,7 @@ internal fun BilibiliHomePage(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            tr("bilibili_hot_subtitle", "沉浸式封面自动静音播放视频，字幕取自视频原带/AI 字幕"),
+                            tr("bilibili_hot_subtitle", "按分区筛选热门视频，沉浸式封面自动静音播放视频"),
                             fontSize = 12.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
@@ -372,7 +473,26 @@ internal fun BilibiliHomePage(
                     )
                 }
             }
-            if (model.bilibiliHomeSongs.isEmpty()) {
+            if (categories.isNotEmpty()) {
+                item("bilibili_hot_filters") {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp),
+                    ) {
+                        item("bili_filter_all") {
+                            BilibiliFilterChip(tr("all", "全部"), filter.isBlank()) {
+                                model.selectBilibiliHomeFilter("")
+                            }
+                        }
+                        items(categories, key = { "bili_filter_$it" }) { category ->
+                            BilibiliFilterChip(category, filter == category) {
+                                model.selectBilibiliHomeFilter(if (filter == category) "" else category)
+                            }
+                        }
+                    }
+                }
+            }
+            if (allSongs.isEmpty()) {
                 item("bilibili_home_empty") {
                     Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
                         CloudPagingFooter(model.bilibiliHomeLoading, model.bilibiliHomeFailed) {
@@ -380,8 +500,22 @@ internal fun BilibiliHomePage(
                         }
                     }
                 }
+            } else if (visibleSongs.isEmpty()) {
+                item("bilibili_filter_empty") {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
+                        if (model.bilibiliHomeHasMore) {
+                            CloudPagingFooter(model.bilibiliHomeLoadingMore, false) { model.loadMoreBilibiliHome() }
+                        } else {
+                            Text(
+                                tr("bilibili_filter_empty", "当前分区暂无更多视频，可切换其他分区"),
+                                fontSize = 13.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
+                }
             } else {
-                val rows = (model.bilibiliHomeSongs.size + 1) / 2
+                val rows = (visibleSongs.size + 1) / 2
                 items(rows, key = { "bilibili_row_$it" }, contentType = { "bilibili_home_row" }) { row ->
                     Row(
                         Modifier.fillMaxWidth(),
@@ -389,7 +523,7 @@ internal fun BilibiliHomePage(
                     ) {
                         for (column in 0..1) {
                             val index = row * 2 + column
-                            val song = model.bilibiliHomeSongs.getOrNull(index)
+                            val song = visibleSongs.getOrNull(index)
                             if (song == null) {
                                 Spacer(Modifier.weight(1f))
                             } else {
@@ -402,7 +536,7 @@ internal fun BilibiliHomePage(
                                             if (pages.size > 1) {
                                                 pagesDialog = pages
                                             } else {
-                                                model.playFromListTap(model.bilibiliHomeSongs, index)
+                                                model.playFromListTap(visibleSongs, index)
                                             }
                                         }
                                     },
@@ -415,7 +549,7 @@ internal fun BilibiliHomePage(
                     item("bilibili_home_more") {
                         CloudPagingFooter(
                             model.bilibiliHomeLoadingMore,
-                            model.bilibiliHomeFailed && model.bilibiliHomeSongs.isEmpty(),
+                            model.bilibiliHomeFailed && visibleSongs.isEmpty(),
                         ) { model.loadMoreBilibiliHome() }
                     }
                 }
@@ -442,11 +576,10 @@ internal fun BilibiliHubPage(
     openPage: (String) -> Unit,
 ) {
     val pageMargin = LocalAuraLayout.current.pageMargin
-    val scope = rememberCoroutineScope()
-    var pagesDialog by remember { mutableStateOf<List<Song>?>(null) }
+    var createOpen by remember { mutableStateOf(false) }
+    var importOpen by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (model.bilibiliLoggedIn) model.refreshBilibiliFavorites()
-        if (model.bilibiliHomeSongs.isEmpty()) model.refreshBilibiliHome()
     }
     WheelLazyColumn(
         modifier = pageContentModifier(),
@@ -458,80 +591,119 @@ internal fun BilibiliHubPage(
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item("bilibili_hub_account") {
-            BilibiliAccountCard(model) { openPage("bilibili_login") }
-        }
-        if (model.bilibiliLoggedIn) {
-            item("bilibili_hub_favorites") {
-                BilibiliFavoritesSection(model) { openPage("bilibili_login") }
+        item("bilibili_hub_header") {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        tr("bilibili_favorites", "我的收藏夹"),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        if (model.bilibiliLoggedIn) {
+                            tr("bilibili_folder_total", "%d 个收藏夹 · 与 B 站账号同步")
+                                .format(model.bilibiliPlaylists.size)
+                        } else {
+                            tr("bilibili_login_for_favorites", "登录 B 站同步收藏夹")
+                        },
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                if (model.bilibiliLoggedIn) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LibraryChip(tr("new_folder", "新建")) { createOpen = true }
+                        LibraryChip(tr("import", "导入")) { importOpen = true }
+                    }
+                }
             }
-        } else {
-            item("bilibili_hub_guest") {
-                SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
+        }
+        when {
+            !model.bilibiliLoggedIn -> item("bilibili_hub_guest") {
+                SeamlessCard(
+                    Modifier.fillMaxWidth(),
+                    cornerRadius = 22.5.dp,
+                    insideMargin = PaddingValues(0.dp),
+                    onClick = { openPage("bilibili_login") },
+                ) {
                     Preference(
                         tr("bilibili_login", "登录哔哩哔哩"),
                         tr("bilibili_login_summary", "App 内扫码登录，解锁收藏夹、原带字幕/AI 字幕与更高音质"),
                     ) { openPage("bilibili_login") }
                 }
             }
-        }
-        item("bilibili_hub_hot_header") {
-            Text(
-                tr("bilibili_hot", "B站热门推荐"),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 2.dp),
-            )
-        }
-        if (model.bilibiliHomeSongs.isEmpty()) {
-            item("bilibili_hub_hot_empty") {
-                Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
-                    CloudPagingFooter(model.bilibiliHomeLoading, model.bilibiliHomeFailed) {
-                        model.refreshBilibiliHome(force = true)
+            model.bilibiliPlaylists.isEmpty() && (model.bilibiliPlaylistsLoading || model.bilibiliPlaylistsFailed) -> item("bilibili_hub_loading") {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (model.bilibiliPlaylistsFailed && model.bilibiliPlaylistsError.isNotBlank()) {
+                        Text(
+                            model.bilibiliPlaylistsError,
+                            fontSize = 13.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                        if (model.bilibiliPlaylistsError.contains("过期") || model.bilibiliPlaylistsError.contains("重新扫码")) {
+                            GlassDialogButton(
+                                { openPage("bilibili_login") },
+                                Modifier.padding(bottom = 4.dp),
+                            ) { Text(tr("bilibili_relogin", "重新扫码登录")) }
+                        }
                     }
+                    CloudPagingFooter(
+                        model.bilibiliPlaylistsLoading,
+                        model.bilibiliPlaylistsFailed,
+                        model.bilibiliPlaylistsError,
+                    ) { model.refreshBilibiliFavorites(force = true) }
                 }
             }
-        } else {
-            val rows = (model.bilibiliHomeSongs.size + 1) / 2
-            items(rows, key = { "bilibili_hub_row_$it" }) { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    for (column in 0..1) {
-                        val index = row * 2 + column
-                        val song = model.bilibiliHomeSongs.getOrNull(index)
-                        if (song == null) {
-                            Spacer(Modifier.weight(1f))
-                        } else {
-                            BilibiliVideoCard(
-                                song = song,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    scope.launch {
-                                        val pages = model.bilibiliPagesFor(song)
-                                        if (pages.size > 1) pagesDialog = pages
-                                        else model.playFromListTap(model.bilibiliHomeSongs, index)
-                                    }
-                                },
-                            )
+            model.bilibiliPlaylists.isEmpty() -> item("bilibili_hub_empty") {
+                SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
+                    Preference(
+                        tr("bilibili_no_favorites", "暂无收藏夹"),
+                        tr("bilibili_no_favorites_summary", "可以新建收藏夹，或从 B 站收藏夹链接 / BV 号导入"),
+                    ) { createOpen = true }
+                    Preference(tr("bilibili_import_folder", "导入收藏夹")) { importOpen = true }
+                }
+            }
+            else -> {
+                item("bilibili_hub_grid") {
+                    BilibiliFolderGrid(model.bilibiliPlaylists) { folder ->
+                        model.openCloudPlaylist(folder)
+                    }
+                }
+                if (model.bilibiliPlaylistsFailed) {
+                    item("bilibili_hub_failed") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (model.bilibiliPlaylistsError.isNotBlank()) {
+                                Text(
+                                    model.bilibiliPlaylistsError,
+                                    fontSize = 12.5.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                            GlassDialogButton({ model.refreshBilibiliFavorites(force = true) }) {
+                                Text(tr("cloud_load_retry", "加载失败，点击重试"))
+                            }
                         }
                     }
                 }
             }
-            if (model.bilibiliHomeHasMore) {
-                item("bilibili_hub_hot_more") {
-                    CloudPagingFooter(model.bilibiliHomeLoadingMore, false) { model.loadMoreBilibiliHome() }
-                }
-            }
         }
     }
-    pagesDialog?.let { pages ->
-        BilibiliPagesDialog(
-            pages = pages,
-            onDismiss = { pagesDialog = null },
-            onPick = { index ->
-                pagesDialog = null
-                model.play(pages, index)
-            },
-        )
+    if (createOpen) {
+        BilibiliCreateFolderDialog(model) { createOpen = false }
+    }
+    if (importOpen) {
+        BilibiliImportFolderDialog(model) { importOpen = false }
     }
 }
 
@@ -604,7 +776,7 @@ internal fun BilibiliLoginPage(
                 Group(tr("bilibili_login_tips_title", "登录后可用")) {
                     Preference(
                         tr("bilibili_login_feature_fav", "收藏夹同步"),
-                        tr("bilibili_login_feature_fav_summary", "在首页/收藏页浏览你的 B 站收藏夹"),
+                        tr("bilibili_login_feature_fav_summary", "在收藏页浏览你的 B 站收藏夹"),
                     ) { model.startBilibiliLogin() }
                     Preference(
                         tr("bilibili_login_feature_lyrics", "原带字幕 / AI 字幕"),

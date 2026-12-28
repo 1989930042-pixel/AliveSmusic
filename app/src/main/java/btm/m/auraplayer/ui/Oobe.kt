@@ -682,12 +682,12 @@ private fun OobeStatusCard(
 
 @Composable
 private fun OobeMusicSourceCard(model: AuraViewModel) {
-    val values = listOf("netease", "qq", "kugou", "all")
+    val values = listOf("netease", "qq", "kugou", "bilibili")
     val labels = listOf(
         tr("netease", "网易云音乐"),
         tr("qq_music", "QQ音乐"),
         tr("kugou_music", "酷狗概念版"),
-        tr("all_cloud_sources", "全部（聚合）"),
+        tr("bilibili", "哔哩哔哩"),
     )
     val current = model.settings.value.cloudSource.takeIf { it in values } ?: "kugou"
     SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
@@ -697,14 +697,7 @@ private fun OobeMusicSourceCard(model: AuraViewModel) {
             selectedIndex = values.indexOf(current).coerceAtLeast(0),
             backdrop = LocalToolbarBackdrop.current,
         ) { index ->
-            val source = values[index]
-            if (source == "all") {
-                model.updateSettings {
-                    it.copy(cloudSource = "all", kugouOnly = false, cloudDisabled = false)
-                }
-            } else {
-                model.selectMusicSource(source)
-            }
+            model.selectMusicSource(values[index])
         }
     }
 }

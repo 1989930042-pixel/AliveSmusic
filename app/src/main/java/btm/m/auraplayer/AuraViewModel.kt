@@ -8,6 +8,7 @@ import android.database.ContentObserver
 import android.net.Uri
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -2509,6 +2510,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { current ->
             current.copy(
                 cloudSource = normalized,
+                // 能切换到的音源一定展示在「我的」页面，避免设置勾选后仍不可见。
+                cloudVisibleSources = current.cloudVisibleSources + normalized,
                 cloudSearchSource = normalized,
                 homeContent = normalized,
                 kugouOnly = normalized == "kugou",
@@ -2527,6 +2530,25 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 refreshKugouLiked()
             }
             "bilibili" -> refreshBilibili()
+        }
+    }
+
+    /**
+     * 设置-云端勾选「我的」页面展示的音源。只改变展示项，不主动切换当前音源；
+     * 仅当取消勾选的正好是当前生效音源时，才在剩余勾选音源里选一个兜底，避免当前页签指向已隐藏源。
+     */
+    fun setCloudSourceVisible(source: String, visible: Boolean) {
+        if (source !in CLOUD_MUSIC_SOURCES) return
+        val current = settings.value
+        val next = CLOUD_MUSIC_SOURCES.filterTo(LinkedHashSet()) {
+            if (it == source) visible else it in current.cloudVisibleSources
+        }
+        if (next.isEmpty()) return
+        if (next == current.cloudVisibleSources) return
+        updateSettings { it.copy(cloudVisibleSources = next) }
+        if (!visible && current.cloudSource == source) {
+            val fallback = CLOUD_MUSIC_SOURCES.firstOrNull { it in next } ?: next.first()
+            selectMusicSource(fallback)
         }
     }
 
@@ -3531,6 +3553,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     var bilibiliPlaylists by mutableStateOf<List<CloudPlaylist>>(emptyList()); private set
     var bilibiliPlaylistsLoading by mutableStateOf(false); private set
     var bilibiliPlaylistsFailed by mutableStateOf(false); private set
+    var bilibiliPlaylistsError by mutableStateOf(""); private set
+    /** bvid -> 热门分区名，用于 B 站首页的分类筛选（热门接口不返回过滤参数）。 */
+    var bilibiliHomeTnames by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    /** 当前 B 站首页选中的分区；空串表示「全部」。 */
+    var bilibiliHomeFilter by mutableStateOf(""); private set
     private var bilibiliHomePage = 0
     private var bilibiliHomeJob: Job? = null
     private var bilibiliPlaylistsJob: Job? = null
@@ -3554,6 +3581,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 val songs = withContext(Dispatchers.Default) { page.items.flatMap { app.bilibili.toSongs(it) } }
                 ensureActive()
                 bilibiliHomeSongs = songs.distinctBy { it.key }
+                bilibiliHomeTnames = page.items.associate { it.bvid to it.tname.trim() }
                 bilibiliHomePage = 1
                 bilibiliHomeHasMore = page.hasMore
                 registerSongs(songs)
@@ -3577,6 +3605,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 val songs = withContext(Dispatchers.Default) { page.items.flatMap { app.bilibili.toSongs(it) } }
                 ensureActive()
                 bilibiliHomeSongs = (bilibiliHomeSongs + songs).distinctBy { it.key }
+                bilibiliHomeTnames = bilibiliHomeTnames + page.items.associate { it.bvid to it.tname.trim() }
                 bilibiliHomePage = nextPage
                 bilibiliHomeHasMore = page.hasMore
                 registerSongs(songs)
@@ -3589,6 +3618,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectBilibiliHomeFilter(category: String) {
+        bilibiliHomeFilter = category.trim()
+    }
+
     fun refreshBilibiliFavorites(force: Boolean = false) {
         if (!cloudEnabled) return
         if (app.bilibiliCookie.isBlank()) {
@@ -3596,6 +3629,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             bilibiliPlaylists = emptyList()
             bilibiliPlaylistsLoading = false
             bilibiliPlaylistsFailed = false
+            bilibiliPlaylistsError = ""
             return
         }
         if (bilibiliPlaylistsLoading) return
@@ -3603,22 +3637,108 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val mid = bilibiliAccount?.userId?.takeIf { it > 0L } ?: app.bilibiliMid
         if (mid <= 0L) {
             bilibiliPlaylistsFailed = true
+            bilibiliPlaylistsError = tr("bilibili_login_required", "请先登录 B 站账号")
             return
         }
         bilibiliPlaylistsJob?.cancel()
         bilibiliPlaylistsLoading = true
         bilibiliPlaylistsFailed = false
+        bilibiliPlaylistsError = ""
         bilibiliPlaylistsJob = viewModelScope.launch {
             try {
                 val list = withContext(Dispatchers.IO) { app.bilibili.favoriteFolders(mid) }
                 ensureActive()
                 bilibiliPlaylists = list
+                bilibiliPlaylistsFailed = false
+                bilibiliPlaylistsError = ""
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) {
+            catch (e: Exception) {
                 bilibiliPlaylistsFailed = true
+                val raw = e.message.orEmpty()
+                bilibiliPlaylistsError = when {
+                    raw.contains("BILIBILI_LOGIN_EXPIRED") || raw.contains("BILIBILI_LOGIN_REQUIRED") || raw.contains("(-101)") ->
+                        tr("bilibili_session_expired", "B 站登录已过期，请重新扫码登录")
+                    raw.contains("BILIBILI_CSRF_MISSING") ->
+                        tr("bilibili_csrf_missing", "B 站登录凭证不完整，请重新扫码登录")
+                    else -> tr("bilibili_request_failed", "B站请求失败，请检查网络或重新登录")
+                }
             } finally {
                 bilibiliPlaylistsLoading = false
             }
+        }
+    }
+
+    fun bilibiliActionError(e: Throwable): String {
+        val raw = e.message.orEmpty()
+        return when {
+            raw.contains("BILIBILI_LOGIN_EXPIRED") || raw.contains("BILIBILI_LOGIN_REQUIRED") || raw.contains("(-101)") ->
+                tr("bilibili_session_expired", "B 站登录已过期，请重新扫码登录")
+            raw.contains("BILIBILI_CSRF_MISSING") ->
+                tr("bilibili_csrf_missing", "B 站登录凭证不完整，请重新扫码登录")
+            raw.contains("BILIBILI_EMPTY_TITLE") -> tr("bilibili_empty_title", "收藏夹名称不能为空")
+            raw.contains("BILIBILI_FAV_EMPTY_SOURCE") -> tr("bilibili_import_empty", "来源收藏夹里没有可导入的视频")
+            else -> tr("bilibili_request_failed", "B站请求失败，请检查网络或重新登录")
+        }
+    }
+
+    /** 在当前登录的 B 站账号里新建收藏夹；调用方负责 Toast 反馈。 */
+    suspend fun createBilibiliFavoriteFolder(title: String): Result<CloudPlaylist> {
+        if (app.bilibiliCookie.isBlank()) return Result.failure(IOException("BILIBILI_LOGIN_REQUIRED"))
+        val result = withContext(Dispatchers.IO) {
+            runCatching { app.bilibili.createFavoriteFolder(title.trim()) }
+        }
+        result.onSuccess { folder ->
+            // 先本地插入新建收藏夹，避免首页刷新仍处于加载时吞掉本次刷新。
+            bilibiliPlaylists = bilibiliPlaylists.filterNot { it.id == folder.id } + folder
+            bilibiliPlaylistsJob?.cancel()
+            bilibiliPlaylistsLoading = false
+            refreshBilibiliFavorites(force = true)
+        }.onFailure {
+            bilibiliPlaylistsError = bilibiliActionError(it)
+        }
+        return result
+    }
+
+    /**
+     * 从 B 站收藏夹链接/ID 或一组 BV 号导入：在账号里新建收藏夹并批量加入来源视频。
+     * 支持 `space.bilibili.com/.../favlist?fid=123`、`bilibili.com/medialist/detail/ml123`、纯收藏夹 ID、BV 号（可多个）。
+     */
+    suspend fun importBilibiliFavoriteFolder(rawInput: String): Result<BilibiliFolderImportResult> {
+        if (app.bilibiliCookie.isBlank()) return Result.failure(IOException("BILIBILI_LOGIN_REQUIRED"))
+        val input = rawInput.trim()
+        if (input.isEmpty()) return Result.failure(IOException("BILIBILI_EMPTY_TITLE"))
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val folderId = parseBilibiliFolderId(input)
+                if (folderId > 0L) {
+                    val info = runCatching { app.bilibili.favoriteFolderInfo(folderId) }.getOrNull()
+                    val aids = app.bilibili.favoriteVideoAids(folderId)
+                    if (aids.isEmpty()) throw IOException("BILIBILI_FAV_EMPTY_SOURCE")
+                    val title = info?.name?.takeIf { it.isNotBlank() } ?: "导入收藏夹"
+                    val created = app.bilibili.createFavoriteFolder(title)
+                    app.bilibili.addVideosToFavoriteFolder(created.id, aids)
+                    val updated = created.copy(count = aids.size)
+                    BilibiliFolderImportResult(updated, title, aids.size, aids.size)
+                } else {
+                    val bvids = parseBilibiliBvids(input)
+                    if (bvids.isEmpty()) throw IOException("BILIBILI_EMPTY_TITLE")
+                    val aids = bvids.mapNotNull { bvid ->
+                        runCatching { app.bilibili.videoDetail(bvid).aid }.getOrNull()?.takeIf { it > 0L }
+                    }.distinct()
+                    if (aids.isEmpty()) throw IOException("BILIBILI_FAV_EMPTY_SOURCE")
+                    val created = app.bilibili.createFavoriteFolder("导入收藏夹")
+                    app.bilibili.addVideosToFavoriteFolder(created.id, aids)
+                    val updated = created.copy(count = aids.size)
+                    BilibiliFolderImportResult(updated, "BV", bvids.size, aids.size)
+                }
+            }
+        }.onSuccess { imported ->
+            bilibiliPlaylists = bilibiliPlaylists.filterNot { it.id == imported.folder.id } + imported.folder
+            bilibiliPlaylistsJob?.cancel()
+            bilibiliPlaylistsLoading = false
+            refreshBilibiliFavorites(force = true)
+        }.onFailure {
+            bilibiliPlaylistsError = bilibiliActionError(it)
         }
     }
 
@@ -3697,6 +3817,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         bilibiliQrLoading = false
         bilibiliLoginMessage = ""
         bilibiliPlaylists = emptyList()
+        bilibiliPlaylistsError = ""
         if (settings.value.cloudDisabled) {
             updateSettings { it.copy(cloudDisabled = false, cloudSource = "bilibili", cloudSearchSource = "bilibili", homeContent = "bilibili", homeSidebar = it.homeSidebar.copy(sources = setOf(ListeningSource.BILIBILI))) }
         } else if (settings.value.homeContent == "local" && settings.value.cloudSource == "bilibili") {
@@ -3735,6 +3856,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         bilibiliPlaylists = emptyList()
         bilibiliPlaylistsLoading = false
         bilibiliPlaylistsFailed = false
+        bilibiliPlaylistsError = ""
     }
 
     /** 读取当前 B 站视频的全部分 P；用于首页/播放页选集。 */

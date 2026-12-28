@@ -134,7 +134,7 @@ internal fun MyPage(
     open: (String) -> Unit,
 ) {
     val settings = model.settings.value
-    val providers = listOf(
+    val allProviders = listOf(
         MyProviderState(
             PROVIDER_NETEASE, tr("netease", "网易云音乐"), model.account, model.cloudVipInfo,
             "login", qualityText(model.neteaseQuality.level),
@@ -152,17 +152,13 @@ internal fun MyPage(
             "bilibili_login", tr("auto", "自动"),
         ),
     )
-    val fallbackProvider = when {
-        model.account != null -> PROVIDER_NETEASE
-        model.qqAccount != null -> PROVIDER_QQ
-        model.kugouAccount != null -> PROVIDER_KUGOU
-        model.bilibiliLoggedIn -> PROVIDER_BILIBILI
-        else -> PROVIDER_KUGOU
-    }
-    val activeProvider = settings.cloudSource.takeIf {
-        it == PROVIDER_NETEASE || it == PROVIDER_QQ || it == PROVIDER_KUGOU || it == PROVIDER_BILIBILI
-    } ?: fallbackProvider
-    val current = providers.firstOrNull { it.key == activeProvider } ?: providers.last()
+    // 只展示在「设置-云端」勾选的音源；勾选项始终至少有一个，这里再做一次兜底。
+    val providers = allProviders.filter { it.key in settings.cloudVisibleSources }
+        .ifEmpty { listOf(allProviders.first { it.key == PROVIDER_KUGOU }) }
+    val activeProvider = settings.cloudSource.takeIf { source -> providers.any { it.key == source } }
+        ?: providers.firstOrNull { it.account != null || (it.key == PROVIDER_BILIBILI && model.bilibiliLoggedIn) }?.key
+        ?: providers.first().key
+    val current = providers.firstOrNull { it.key == activeProvider } ?: providers.first()
     val isKugou = current.key == PROVIDER_KUGOU
     val isBilibili = current.key == PROVIDER_BILIBILI
 

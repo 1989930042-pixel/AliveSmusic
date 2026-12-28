@@ -2,6 +2,7 @@ package btm.m.auraplayer.data
 
 import android.util.Log
 import btm.m.auraplayer.lyrics.LyricLine
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -49,6 +50,7 @@ data class BilibiliVideo(
     val description: String = "",
     val pages: List<BilibiliPage> = emptyList(),
     val pubdate: Long = 0L,
+    val tname: String = "",
 )
 
 data class BilibiliPlayStream(
@@ -85,6 +87,29 @@ data class BilibiliFavoritePage(
     val hasMore: Boolean,
     val total: Int = 0,
 )
+
+data class BilibiliFolderImportResult(
+    val folder: CloudPlaylist,
+    val sourceTitle: String,
+    val total: Int,
+    val added: Int,
+)
+
+private val BILIBILI_FOLDER_ID_URL = Regex("""(?:[?&]fid=|/detail/ml|/favlist\?fid=)(\d+)""")
+private val BILIBILI_BV_REGEX = Regex("""BV[0-9A-Za-z]{8,}""")
+
+/** 从 B 站收藏夹分享链接/纯 ID 中解析收藏夹 media_id；不是收藏夹链接时返回 0。 */
+internal fun parseBilibiliFolderId(input: String): Long {
+    val text = input.trim()
+    if (text.isEmpty()) return 0L
+    val match = BILIBILI_FOLDER_ID_URL.find(text)
+    if (match != null) return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L } ?: 0L
+    return text.toLongOrNull()?.takeIf { it > 0L && !text.contains("BV", ignoreCase = true) } ?: 0L
+}
+
+/** 提取文本中的所有 BV 号（去重）。 */
+internal fun parseBilibiliBvids(input: String): List<String> =
+    BILIBILI_BV_REGEX.findAll(input).map { it.value }.distinct().toList()
 
 /** Standard Bilibili WBI signing (wts + mixin-key MD5). */
 internal object BilibiliWbi {
@@ -142,6 +167,9 @@ class BilibiliApi(
     @Volatile private var mixinKeyCache: String = ""
     @Volatile private var mixinKeyDay: String = ""
     @Volatile private var mixinKeyFailAt: Long = 0L
+    @Volatile private var buvid3: String = ""
+    @Volatile private var buvid4: String = ""
+    @Volatile private var buvidFetchedAt: Long = 0L
 
     private val playCache = ConcurrentHashMap<String, Pair<Long, BilibiliPlayStream>>()
     private val detailCache = ConcurrentHashMap<String, Pair<Long, BilibiliVideo>>()
@@ -159,14 +187,45 @@ class BilibiliApi(
     // HTTP core
     // ---------------------------------------------------------------------
 
-    private fun requestBuilder(
-        url: String,
-        params: Map<String, String> = emptyMap(),
-        cookieOverride: String? = null,
-    ): Request.Builder {
+    /**
+     * B 站大量 Web 接口会校验 buvid3/buvid4 风控指纹；仅带 SESSDATA 登录 cookie 时，
+     * 收藏夹等接口可能返回 data:null 或直接风控。这里在首次需要时匿名申请一组设备指纹并拼接到请求 cookie。
+     */
+    private fun ensureBuvidCookie(cookie: String): String {
+        if (cookie.isBlank() || cookie.contains("buvid3=")) return cookie
+        val now = nowMs()
+        if (buvid3.isBlank() || now - buvidFetchedAt > BUViD_TTL_MS) {
+            synchronized(this) {
+                if (buvid3.isBlank() || nowMs() - buvidFetchedAt > BUViD_TTL_MS) {
+                    val data = runCatching {
+                        val raw = rawRequestBuilder("$apiBase/x/frontend/finger/spi").get().build()
+                        client.newCall(raw).execute().use { response ->
+                            if (!response.isSuccessful) return@use null
+                            JSONObject(response.body?.string().orEmpty()).optJSONObject("data")
+                        }
+                    }.getOrNull()
+                    val b3 = data?.optString("b_3").orEmpty()
+                    val b4 = data?.optString("b_4").orEmpty()
+                    if (b3.isNotBlank()) {
+                        buvid3 = b3
+                        buvid4 = b4
+                        buvidFetchedAt = nowMs()
+                    }
+                }
+            }
+        }
+        if (buvid3.isBlank()) return cookie
+        return buildString {
+            append(cookie)
+            append("; buvid3=").append(buvid3)
+            if (buvid4.isNotBlank()) append("; buvid4=").append(buvid4)
+            if (!cookie.contains("b_nut=")) append("; b_nut=").append((now / 1000L).toString())
+        }
+    }
+
+    private fun rawRequestBuilder(url: String, params: Map<String, String> = emptyMap(), cookie: String = ""): Request.Builder {
         val builder = url.toHttpUrl().newBuilder()
         params.forEach { (key, value) -> builder.addQueryParameter(key, value) }
-        val cookie = cookieOverride ?: cookieProvider()
         val request = Request.Builder()
             .url(builder.build())
             .header("Referer", BILIBILI_REFERER)
@@ -177,22 +236,59 @@ class BilibiliApi(
         return request
     }
 
+    private fun requestBuilder(
+        url: String,
+        params: Map<String, String> = emptyMap(),
+        cookieOverride: String? = null,
+        injectBuvid: Boolean = true,
+    ): Request.Builder {
+        val cookie = cookieOverride ?: cookieProvider()
+        val effective = if (injectBuvid) ensureBuvidCookie(cookie) else cookie
+        return rawRequestBuilder(url, params, effective)
+    }
+
+    private fun parseJsonResponse(response: okhttp3.Response): JSONObject {
+        if (!response.isSuccessful) throw IOException("BILIBILI_HTTP_${response.code}")
+        val body = response.body?.string().orEmpty()
+        if (body.isBlank()) throw IOException("BILIBILI_EMPTY_RESPONSE")
+        return try {
+            JSONObject(body)
+        } catch (_: Throwable) {
+            throw IOException("BILIBILI_BAD_JSON")
+        }
+    }
+
     private fun getJson(
         url: String,
         params: Map<String, String> = emptyMap(),
         cookieOverride: String? = null,
     ): JSONObject {
         val request = requestBuilder(url, params, cookieOverride).get().build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("BILIBILI_HTTP_${response.code}")
-            val body = response.body?.string().orEmpty()
-            if (body.isBlank()) throw IOException("BILIBILI_EMPTY_RESPONSE")
-            return try {
-                JSONObject(body)
-            } catch (_: Throwable) {
-                throw IOException("BILIBILI_BAD_JSON")
+        client.newCall(request).execute().use { response -> return parseJsonResponse(response) }
+    }
+
+    internal fun csrfFromCookie(cookie: String): String =
+        cookie.split(';').asSequence().map { it.trim() }
+            .firstOrNull { it.startsWith("bili_jct=") }
+            ?.substringAfter('=')
+            ?.takeIf { it.isNotBlank() }
+            ?: throw IOException("BILIBILI_CSRF_MISSING")
+
+    private fun postFormJson(
+        url: String,
+        fields: Map<String, String>,
+        cookieOverride: String? = null,
+    ): JSONObject {
+        val cookie = ensureBuvidCookie(cookieOverride ?: cookieProvider())
+        val csrf = csrfFromCookie(cookie)
+        val form = FormBody.Builder()
+            .apply {
+                fields.forEach { (key, value) -> add(key, value) }
+                add("csrf", csrf)
             }
-        }
+            .build()
+        val request = requestBuilder(url, cookieOverride = cookie).post(form).build()
+        client.newCall(request).execute().use { response -> return parseJsonResponse(response) }
     }
 
     private fun requireOk(json: JSONObject, what: String): JSONObject {
@@ -377,6 +473,7 @@ class BilibiliApi(
                 description = cleanDescription(o.optString("description")),
                 pages = emptyList(),
                 pubdate = o.optLong("pubdate", 0L),
+                tname = o.optString("typename").ifBlank { o.optString("tname") },
             )
         }
         val numPages = data.optInt("numPages", 0)
@@ -410,6 +507,7 @@ class BilibiliApi(
                 description = cleanDescription(o.optString("desc")),
                 pages = emptyList(),
                 pubdate = o.optLong("pubdate", 0L),
+                tname = o.optString("tname").ifBlank { o.optString("typename") },
             )
         }
         val noMore = data.optBoolean("no_more", false)
@@ -507,26 +605,148 @@ class BilibiliApi(
     // Favorites (requires login cookie + mid)
     // ---------------------------------------------------------------------
 
+    private fun parseFavoriteFolder(o: JSONObject, fallbackMid: Long = 0L): CloudPlaylist? {
+        val mediaId = o.optLong("id", 0L).takeIf { it > 0L } ?: o.optLong("fid", 0L)
+        if (mediaId <= 0L) return null
+        return CloudPlaylist(
+            id = mediaId,
+            name = o.optString("title").ifBlank { "收藏夹 $mediaId" },
+            count = o.optInt("media_count", 0),
+            artwork = normalizeImageUrl(o.optString("cover")),
+            creatorId = o.optLong("mid", 0L).takeIf { it > 0L } ?: fallbackMid,
+            provider = PROVIDER_BILIBILI,
+            remoteId = mediaId.toString(),
+        )
+    }
+
     fun favoriteFolders(mid: Long): List<CloudPlaylist> {
         if (mid <= 0L) throw IOException("BILIBILI_LOGIN_REQUIRED")
-        val data = requireOk(getJson("$apiBase/x/v3/fav/folder/created/list-all", mapOf("up_mid" to mid.toString())), "bili_fav_folder")
+        val json = getJson(
+            "$apiBase/x/v3/fav/folder/created/list-all",
+            mapOf(
+                "up_mid" to mid.toString(),
+                "type" to "2",
+                "web_location" to "333.1387",
+            ),
+        )
+        val code = json.optInt("code", -1)
+        if (code == -101) throw IOException("BILIBILI_LOGIN_EXPIRED")
+        if (code != 0) {
+            val message = json.optString("message").ifBlank { "BILIBILI_ERROR_$code" }
+            throw IOException("bili_fav_folder: $message ($code)")
+        }
+        // data 为 null 时：可能是登录态已失效被风控，或是用户隐私设置隐藏了收藏夹。
+        // 先向 nav 校验登录态，避免把过期会话误判成「没有收藏夹」。
+        if (json.isNull("data")) {
+            val account = runCatching { accountFromNav() }.getOrNull()
+            if (account == null) throw IOException("BILIBILI_LOGIN_EXPIRED")
+            return emptyList()
+        }
+        val data = json.optJSONObject("data") ?: return emptyList()
         val array = data.optJSONArray("list") ?: return emptyList()
         val result = ArrayList<CloudPlaylist>(array.length())
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
-            val mediaId = o.optLong("id", 0L).takeIf { it > 0L } ?: o.optLong("fid", 0L)
-            if (mediaId <= 0L) continue
-            result += CloudPlaylist(
-                id = mediaId,
-                name = o.optString("title").ifBlank { "收藏夹 $mediaId" },
-                count = o.optInt("media_count", 0),
-                artwork = normalizeImageUrl(o.optString("cover")),
-                creatorId = mid,
-                provider = PROVIDER_BILIBILI,
-                remoteId = mediaId.toString(),
-            )
+            parseFavoriteFolder(o, mid)?.let { result += it }
         }
         return result
+    }
+
+    /** 任意公开收藏夹的基本信息（用于导入前获取标题与封面）。 */
+    fun favoriteFolderInfo(mediaId: Long): CloudPlaylist? {
+        if (mediaId <= 0L) throw IOException("BILIBILI_BAD_FOLDER")
+        val data = requireOk(
+            getJson("$apiBase/x/v3/fav/folder/info", mapOf("media_id" to mediaId.toString(), "platform" to "web")),
+            "bili_fav_info",
+        )
+        return parseFavoriteFolder(data)
+    }
+
+    /** 新建一个 B 站收藏夹（需要 bili_jct CSRF），返回新建的收藏夹。 */
+    fun createFavoriteFolder(title: String, intro: String = "", privacy: Int = 0): CloudPlaylist {
+        val cleanTitle = title.trim().ifBlank { throw IOException("BILIBILI_EMPTY_TITLE") }
+        // B 站收藏夹标题上限 20 个字符，超出会被服务端拒绝。
+        val safeTitle = cleanTitle.take(20)
+        val data = requireOk(
+            postFormJson(
+                "$apiBase/x/v3/fav/folder/add",
+                mapOf(
+                    "title" to safeTitle,
+                    "intro" to intro.trim(),
+                    "privacy" to privacy.coerceIn(0, 1).toString(),
+                    "cover" to "",
+                ),
+            ),
+            "bili_fav_create",
+        )
+        val folder = parseFavoriteFolder(data)
+            ?: CloudPlaylist(
+                id = data.optLong("id", 0L),
+                name = safeTitle,
+                count = 0,
+                artwork = normalizeImageUrl(data.optString("cover")),
+                creatorId = data.optLong("mid", 0L),
+                provider = PROVIDER_BILIBILI,
+                remoteId = data.optLong("id", 0L).toString(),
+            )
+        if (folder.id <= 0L) throw IOException("BILIBILI_FAV_CREATE_EMPTY")
+        return folder
+    }
+
+    /** 批量把视频稿件（aid）加入收藏夹；B 站单次 batch-deal 上限按 20 个一组分批。 */
+    fun addVideosToFavoriteFolder(folderId: Long, aids: List<Long>) {
+        if (folderId <= 0L) throw IOException("BILIBILI_BAD_FOLDER")
+        val valid = aids.filter { it > 0L }.distinct()
+        if (valid.isEmpty()) return
+        valid.chunked(20).forEach { chunk ->
+            requireOk(
+                postFormJson(
+                    "$apiBase/x/v3/fav/resource/batch-deal",
+                    mapOf(
+                        "resources" to chunk.joinToString(",") { "$it:2" },
+                        "add_media_ids" to folderId.toString(),
+                        "del_media_ids" to "",
+                    ),
+                ),
+                "bili_fav_add",
+            )
+        }
+    }
+
+    /** 读取收藏夹内的全部视频稿件 aid（按页翻完），用于复制/导入收藏夹。 */
+    fun favoriteVideoAids(mediaId: Long, maxPages: Int = 50): List<Long> {
+        if (mediaId <= 0L) throw IOException("BILIBILI_BAD_FOLDER")
+        val result = LinkedHashSet<Long>()
+        var page = 1
+        while (page <= maxPages) {
+            val data = requireOk(
+                getJson(
+                    "$apiBase/x/v3/fav/resource/list",
+                    mapOf(
+                        "media_id" to mediaId.toString(),
+                        "pn" to page.toString(),
+                        "ps" to "20",
+                        "keyword" to "",
+                        "order" to "mtime",
+                        "type" to "0",
+                        "tid" to "0",
+                        "platform" to "web",
+                    ),
+                ),
+                "bili_fav_list",
+            )
+            val array = data.optJSONArray("medias") ?: JSONArray()
+            var added = 0
+            for (i in 0 until array.length()) {
+                val o = array.optJSONObject(i) ?: continue
+                if (o.optInt("type", 2) != 2 || o.optInt("attr", 0) and 1 != 0) continue
+                val aid = o.optLong("id", 0L)
+                if (aid > 0L && result.add(aid)) added++
+            }
+            if (!data.optBoolean("has_more", false) || added == 0) break
+            page++
+        }
+        return result.toList()
     }
 
     fun favoriteItems(mediaId: Long, page: Int = 1, pageSize: Int = 20): BilibiliFavoritePage {
@@ -855,6 +1075,7 @@ class BilibiliApi(
         const val BILIBILI_ORIGIN = "https://www.bilibili.com"
         const val BILIBILI_USER_AGENT =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private const val BUViD_TTL_MS = 6 * 60 * 60 * 1000L
         private const val PLAY_URL_TTL_MS = 10 * 60 * 1000L
         private const val DETAIL_TTL_MS = 5 * 60 * 1000L
         private const val LYRIC_TTL_MS = 6 * 60 * 60 * 1000L

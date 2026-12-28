@@ -16,6 +16,7 @@ class NowPlayingSettingsTest {
         assertEquals(50, expected.materialColorMix)
         assertTrue(expected.showVolume && expected.showAudioInfo && expected.swipeTracks && expected.artistWordmarkLogo)
         assertEquals(CoverTheme.SQUARE, expected.coverTheme)
+        assertFalse(expected.bilibiliAutoCover16x9)
         assertEquals(2.0f, expected.tiledSwitchDwellSeconds, 0.001f)
         assertEquals(1.0f, expected.coverflowParallaxSensitivity, 0.001f)
         assertEquals(1.0f, expected.tiledParallaxSensitivity, 0.001f)
@@ -58,6 +59,7 @@ class NowPlayingSettingsTest {
             val config = NowPlayingConfig(theme, -32, weather, animation,
                 immersiveCover = true,
                 coverTheme = coverTheme,
+                bilibiliAutoCover16x9 = true,
                 tiledSwitchDwellSeconds = 3.6f,
                 coverflowParallax = true,
                 coverflowParallaxSensitivity = 1.8f,

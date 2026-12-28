@@ -147,11 +147,22 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                         tr("player_cover_theme_coverflow", "Coverflow"),
                         tr("player_cover_theme_tiled", "平铺"),
                         tr("player_cover_theme_vinyl", "黑胶"),
+                        tr("player_cover_theme_bilibili", "Bilibili 16:9 视频"),
                     ),
                     state.coverTheme.ordinal,
                     backdrop = LocalToolbarBackdrop.current,
                 ) { index ->
                     store.update { it.copy(coverTheme = CoverTheme.entries[index]) }
+                }
+                SwitchPreference(
+                    title = "bilibili音源自动切换16:9封面",
+                    summary = tr(
+                        "player_bilibili_auto_cover_summary",
+                        "播放 B 站音源时自动切到 16:9 视频封面并播放视频封面；切回其他音源后自动恢复原本的封面样式",
+                    ),
+                    checked = state.bilibiliAutoCover16x9,
+                ) { value ->
+                    store.update { it.copy(bilibiliAutoCover16x9 = value) }
                 }
                 BlurAnimatedVisibility(state.coverTheme == CoverTheme.COVERFLOW, label = "player-coverflow-parallax-setting") {
                     Column {

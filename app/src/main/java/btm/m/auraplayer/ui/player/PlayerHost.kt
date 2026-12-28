@@ -645,8 +645,14 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     } else {
         null
     }
-    // 沉浸式封面：Bilibili 视频封面静音循环播放，并跟随 audio 进度/暂停同步；只在开启沉浸式/动态封面时解析视频流。
-    val wantBilibiliMotion = song.isBilibili && (appearance.immersiveCover || appearance.appleMusicAnimatedCover)
+    // Bilibili 视频封面静音循环播放，并跟随 audio 进度/暂停同步；
+    // 沉浸式/动态封面或 16:9 B 站封面样式（手动选择或自动切换开启）时解析视频流。
+    val wantBilibiliMotion = song.isBilibili && (
+        appearance.immersiveCover ||
+            appearance.appleMusicAnimatedCover ||
+            appearance.coverTheme == CoverTheme.BILIBILI ||
+            appearance.bilibiliAutoCover16x9
+        )
     var bilibiliMotionUrl by remember(song.key) { mutableStateOf<String?>(null) }
     LaunchedEffect(song.key, wantBilibiliMotion) {
         if (!wantBilibiliMotion) {
@@ -706,11 +712,16 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         )
     }
     val layout = LocalAuraLayout.current
+    val hostEffectiveCoverTheme = btm.m.auraplayer.playback.resolveConfiguredCoverTheme(
+        appearance.coverTheme,
+        song.isBilibili,
+        appearance.bilibiliAutoCover16x9,
+    )
     val hostActiveCoverTheme = if (coverflowForced) {
         CoverTheme.COVERFLOW
     } else {
         resolveActiveCoverTheme(
-            appearance.coverTheme,
+            hostEffectiveCoverTheme,
             isLandscapePlayerLayout(layout.width.dp, layout.height.dp),
             appearance.landscapeAutoCoverflow,
         )
@@ -1742,6 +1753,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             spatialCoverState = spatialCoverState,
             mixVisual = mixVisual,
             shareTransition = shareTransition,
+            isBilibiliSong = song.isBilibili,
             activeInk = activeInk,
             secondaryInk = secondaryInk,
             expressive = expressive,
@@ -1935,6 +1947,7 @@ private class FullPlayerMetrics(
     val baseControlsHeight: Dp,
     val seekCeiling: Dp,
     val coverSize: Dp,
+    val coverWidth: Dp,
     val coverX: Dp,
     val immGeom: ImmersiveCoverGeometry?,
     val normalTitleY: Dp,
@@ -1958,6 +1971,7 @@ private class FullPlayerMetrics(
     val coverflowMetrics: CoverflowMetrics?,
     val tiledWallMetrics: TiledWallMetrics?,
     val fullCoverSize: Dp,
+    val fullCoverWidth: Dp,
     val targetCoverX: Dp,
     val targetCoverY: Dp,
     val miniShift: Float,
@@ -2033,6 +2047,7 @@ private fun rememberFullPlayerMetrics(
     spatialCoverState: SpatialCoverResolveState,
     mixVisual: btm.m.auraplayer.auramix.AuraMixVisualTransition?,
     shareTransition: LyricShareTransitionState?,
+    isBilibiliSong: Boolean = false,
     activeInk: Color,
     secondaryInk: Color,
     expressive: PlayerExpressiveColors?,
@@ -2046,10 +2061,16 @@ private fun rememberFullPlayerMetrics(
     // 只有横屏才走双栏；平板竖屏（宽高都 >= 600dp）沿用手机竖屏界面，
     // 否则在竖屏里会出现左右两栏横向排布、封面被压扁的问题。
     val landscape = isLandscapePlayerLayout(w, h)
+    // B 站自动 16:9 只作用于当前 B 站曲目：不改写用户保存的 coverTheme，切回其他音源即自动恢复原样式。
+    val configuredCoverTheme = btm.m.auraplayer.playback.resolveConfiguredCoverTheme(
+        appearance.coverTheme,
+        isBilibiliSong,
+        appearance.bilibiliAutoCover16x9,
+    )
     val activeCoverTheme = if (forcedCoverflow) {
         CoverTheme.COVERFLOW
     } else {
-        resolveActiveCoverTheme(appearance.coverTheme, landscape, appearance.landscapeAutoCoverflow)
+        resolveActiveCoverTheme(configuredCoverTheme, landscape, appearance.landscapeAutoCoverflow)
     }
     val coverflowActive = activeCoverTheme == CoverTheme.COVERFLOW || activeCoverTheme == CoverTheme.TILED
     val squareCardFullscreen = fullscreen && !coverflowActive
@@ -2083,7 +2104,7 @@ private fun rememberFullPlayerMetrics(
     val normalMargin = w * (if (compactWindow) .055f else .058f * PlayerPaddingScale)
     fun controlSize(cardSize: Dp, normalSize: Dp): Dp = if (squareCardFullscreen) cardSize + (normalSize - cardSize) * p else normalSize
     val margin = controlSize(fullCard.left + 16.dp, normalMargin)
-    val coverY = if (compactWindow) {
+    val baseCoverY = if (compactWindow) {
         effectiveStatus + 34.dp
     } else {
         maxOf(h * .142f, effectiveStatus + 44.dp * PlayerPaddingScale)
@@ -2094,17 +2115,43 @@ private fun rememberFullPlayerMetrics(
     val baseTitleToSeek = if (compactWindow) 48.dp else 63.dp * PlayerPaddingScale
     val titleGap = baseTitleGap * 0.92f
     val titleToSeek = baseTitleToSeek * 0.92f
-    val coverSize = if (landscapeGeom != null) {
+    val squareCoverSize = if (landscapeGeom != null) {
         landscapeGeom.heroCoverSize
     } else {
         minOf(
             w - normalMargin * 2,
             (h - effectiveStatus - portraitNav) * (if (compactWindow) .40f else .46f),
-            (seekCeiling - coverY - titleGap - titleToSeek).coerceAtLeast(1.dp),
+            (seekCeiling - baseCoverY - titleGap - titleToSeek).coerceAtLeast(1.dp),
         ).coerceAtLeast(1.dp)
     }
-    val coverInset = playerCoverInset(w, coverSize, normalMargin)
-    val coverX = normalMargin + coverInset
+    val bilibiliCoverTheme = activeCoverTheme == CoverTheme.BILIBILI && !fullscreen
+    val biliPortraitAvailable = (seekCeiling - baseCoverY - titleGap - titleToSeek).coerceAtLeast(1.dp)
+    val biliPortraitWidth = minOf(
+        (w - normalMargin * 2).coerceAtLeast(1.dp),
+        biliPortraitAvailable * 16f / 9f,
+    ).coerceAtLeast(1.dp)
+    val biliPortraitHeight = (biliPortraitWidth * 9f / 16f).coerceAtLeast(1.dp)
+    val coverWidth: Dp
+    val coverSize: Dp
+    val coverX: Dp
+    val coverY: Dp
+    if (bilibiliCoverTheme && landscapeGeom != null) {
+        coverWidth = (landscapeGeom.leftPaneWidth * 0.94f).coerceAtLeast(1.dp)
+        coverSize = (coverWidth * 9f / 16f).coerceAtLeast(1.dp)
+        coverX = landscapeGeom.leftPaneX + (landscapeGeom.leftPaneWidth - coverWidth) / 2
+        coverY = landscapeGeom.usableTop + ((landscapeGeom.usableHeight - coverSize) / 2).coerceAtLeast(0.dp)
+    } else if (bilibiliCoverTheme) {
+        coverWidth = biliPortraitWidth
+        coverSize = biliPortraitHeight
+        coverX = (w - coverWidth) / 2
+        // 16:9 比方形矮一截，整体（封面 + 歌名 + 进度条区域）在可用高度里居中，避免歌名与进度条之间空一大段。
+        coverY = baseCoverY + ((biliPortraitAvailable - coverSize) * 0.5f).coerceAtLeast(0.dp)
+    } else {
+        coverWidth = squareCoverSize
+        coverSize = squareCoverSize
+        coverX = normalMargin + playerCoverInset(w, coverSize, normalMargin)
+        coverY = baseCoverY
+    }
     val immersiveCover = activeCoverTheme == CoverTheme.SQUARE && shouldUseImmersiveCover(
         immersiveCoverSetting = appearance.immersiveCover,
         appleMusicAnimatedCoverEnabled = appearance.appleMusicAnimatedCover,
@@ -2191,23 +2238,44 @@ private fun rememberFullPlayerMetrics(
         landscapeGeom != null -> landscapeGeom.heroCoverY
         else -> coverY
     }
-    val fullCoverSize = if (landscapeGeom != null) {
-        val lyricsSize = lerp(landscapeGeom.heroCoverSize, landscapeGeom.lyricsCompactCoverSize, controlsVisibility)
-        lerp(stageCoverHeroSize, lyricsSize, p)
+    val stageHeroWidth = if (bilibiliCoverTheme) coverWidth else stageCoverHeroSize
+    val stageHeroHeight = if (bilibiliCoverTheme) coverSize else stageCoverHeroSize
+    val stageHeroX = if (bilibiliCoverTheme) coverX else stageCoverHeroX
+    val stageHeroY = if (bilibiliCoverTheme) coverY else stageCoverHeroY
+    val fullCoverWidth: Dp
+    val fullCoverSize: Dp
+    val targetCoverX: Dp
+    val targetCoverY: Dp
+    if (bilibiliCoverTheme) {
+        // 展开到歌词页时 16:9 封面平滑收成小方形，跟其他封面主题的歌词页布局一致。
+        val collapse = if (landscapeGeom != null) controlsVisibility else p
+        val smallTarget = if (landscapeGeom != null) landscapeGeom.lyricsCompactCoverSize else small
+        val smallTargetX = if (landscapeGeom != null) landscapeGeom.lyricsCompactCoverX else smallX
+        val smallTargetY = if (landscapeGeom != null) landscapeGeom.lyricsCompactCoverY else smallY
+        fullCoverWidth = lerp(stageHeroWidth, smallTarget, collapse)
+        fullCoverSize = lerp(stageHeroHeight, smallTarget, collapse)
+        targetCoverX = lerp(stageHeroX, smallTargetX, collapse)
+        targetCoverY = lerp(stageHeroY, smallTargetY, collapse)
     } else {
-        stageCoverHeroSize + (small - stageCoverHeroSize) * p
-    }
-    val targetCoverX = if (landscapeGeom != null) {
-        val lyricsX = lerp(landscapeGeom.heroCoverX, landscapeGeom.lyricsCompactCoverX, controlsVisibility)
-        lerp(stageCoverHeroX, lyricsX, p)
-    } else {
-        stageCoverHeroX + (smallX - stageCoverHeroX) * p
-    }
-    val targetCoverY = if (landscapeGeom != null) {
-        val lyricsY = lerp(landscapeGeom.heroCoverY, landscapeGeom.lyricsCompactCoverY, controlsVisibility)
-        lerp(stageCoverHeroY, lyricsY, p)
-    } else {
-        stageCoverHeroY + (smallY - stageCoverHeroY) * p
+        fullCoverWidth = if (landscapeGeom != null) {
+            val lyricsSize = lerp(landscapeGeom.heroCoverSize, landscapeGeom.lyricsCompactCoverSize, controlsVisibility)
+            lerp(stageCoverHeroSize, lyricsSize, p)
+        } else {
+            stageCoverHeroSize + (small - stageCoverHeroSize) * p
+        }
+        fullCoverSize = fullCoverWidth
+        targetCoverX = if (landscapeGeom != null) {
+            val lyricsX = lerp(landscapeGeom.heroCoverX, landscapeGeom.lyricsCompactCoverX, controlsVisibility)
+            lerp(stageCoverHeroX, lyricsX, p)
+        } else {
+            stageCoverHeroX + (smallX - stageCoverHeroX) * p
+        }
+        targetCoverY = if (landscapeGeom != null) {
+            val lyricsY = lerp(landscapeGeom.heroCoverY, landscapeGeom.lyricsCompactCoverY, controlsVisibility)
+            lerp(stageCoverHeroY, lyricsY, p)
+        } else {
+            stageCoverHeroY + (smallY - stageCoverHeroY) * p
+        }
     }
     val miniShift = miniSwipe / density.density
     val miniAlpha = (1f - abs(miniSwipe) / fullWidthPx.coerceAtLeast(1f) * .35f).coerceIn(.55f, 1f)
@@ -2266,6 +2334,7 @@ private fun rememberFullPlayerMetrics(
         baseControlsHeight = baseControlsHeight,
         seekCeiling = seekCeiling,
         coverSize = coverSize,
+        coverWidth = coverWidth,
         coverX = coverX,
         immGeom = immGeom,
         normalTitleY = normalTitleY,
@@ -2289,6 +2358,7 @@ private fun rememberFullPlayerMetrics(
         coverflowMetrics = coverflowMetrics,
         tiledWallMetrics = tiledWallMetrics,
         fullCoverSize = fullCoverSize,
+        fullCoverWidth = fullCoverWidth,
         targetCoverX = targetCoverX,
         targetCoverY = targetCoverY,
         miniShift = miniShift,
@@ -2413,6 +2483,11 @@ private fun FullPlayerArtworkLayer(
     lowPower: Boolean = false,
 ) {
     val immGeom = m.immGeom
+    val effectiveCoverTheme = btm.m.auraplayer.playback.resolveConfiguredCoverTheme(
+        appearance.coverTheme,
+        song.isBilibili,
+        appearance.bilibiliAutoCover16x9,
+    )
     val miniScale = miniMetrics.scale
     val miniCoverSize = miniMetrics.coverSize
     val miniCoverX = miniMetrics.coverX
@@ -2499,7 +2574,7 @@ private fun FullPlayerArtworkLayer(
             onLongClick = { if (!m.shareActive) onCoverLongPress() },
             animation = appearance.coverAnimation,
             animate = active && !lowPower && m.e > .99f && m.coverflowReveal < 0.5f,
-            vinylSpin = appearance.coverTheme == CoverTheme.VINYL,
+            vinylSpin = effectiveCoverTheme == CoverTheme.VINYL,
             spinActive = model.playing && !aodStatic && !lowPower && m.coverflowReveal < 0.5f &&
                 !btm.m.auraplayer.ui.LocalSeamlessAnimationActive.current.value &&
                 ((active && m.e > .99f) || m.e < .45f),
@@ -2582,7 +2657,7 @@ private fun FullPlayerArtworkLayer(
         val sharedShapeProvider: () -> Shape = {
             val e = m.e
             val sharedSize = lerp(miniCoverSize, m.fullCoverSize, e)
-            val sharedScale = (sharedSize / m.coverSize).coerceAtLeast(0.001f)
+            val sharedScale = (sharedSize / m.coverSize.coerceAtLeast(1.dp)).coerceAtLeast(0.001f)
             val cornerProgress = if (m.landscapeGeom != null) m.showSmallLandscapeCover else m.p
             val sharedRadius = lerp(
                 13.dp * miniScale,
@@ -2604,7 +2679,7 @@ private fun FullPlayerArtworkLayer(
         val spatialActive by remember(m) {
             derivedStateOf { m.spatialCoverRendering && m.coverflowSharedVis > 0.05f }
         }
-        val hasMotionVideo = !motionVideoPath.isNullOrBlank()
+        val hasMotionVideo = !motionVideoPath.isNullOrBlank() || !motionVideoUrl.isNullOrBlank()
         val motionPlaying by remember(m, hasMotionVideo, motionVideoAllowed, mixVisual, aodStatic) {
             derivedStateOf {
                 hasMotionVideo && motionVideoAllowed && model.playing && m.motionOverlayAlpha > 0.01f &&
@@ -2631,13 +2706,14 @@ private fun FullPlayerArtworkLayer(
                     val sharedY = lerp(miniCoverY, m.targetCoverY, e)
                     IntOffset(sharedX.roundToPx(), sharedY.roundToPx())
                 }
-                .size(m.coverSize)
+                .size(m.coverWidth, m.coverSize)
                 .graphicsLayer {
                     val e = m.e
-                    val sharedScale = (lerp(miniCoverSize, m.fullCoverSize, e) / m.coverSize).coerceAtLeast(0.001f)
+                    val sharedScaleX = (lerp(miniCoverSize, m.fullCoverWidth, e) / m.coverWidth.coerceAtLeast(1.dp)).coerceAtLeast(0.001f)
+                    val sharedScaleY = (lerp(miniCoverSize, m.fullCoverSize, e) / m.coverSize.coerceAtLeast(1.dp)).coerceAtLeast(0.001f)
                     transformOrigin = TransformOrigin(0f, 0f)
-                    scaleX = sharedScale
-                    scaleY = sharedScale
+                    scaleX = sharedScaleX
+                    scaleY = sharedScaleY
                     translationX = m.miniShift
                     val portraitFullscreenHidden = m.fullscreen && !m.landscape && !m.coverflowActive
                     // 封面要在整个展开过程里都看得见：旧实现直接乘 miniAlpha，
@@ -2665,7 +2741,7 @@ private fun FullPlayerArtworkLayer(
             onLongClick = { if (!m.shareActive) onCoverLongPress() },
             animation = appearance.coverAnimation,
             animate = animateCover,
-            vinylSpin = appearance.coverTheme == CoverTheme.VINYL,
+            vinylSpin = effectiveCoverTheme == CoverTheme.VINYL,
             spinActive = spinCover,
             transitionKey = song.key,
             slideDistancePx = portraitSlideDistancePx,
@@ -2675,6 +2751,8 @@ private fun FullPlayerArtworkLayer(
             spatialActive = spatialActive,
             spatialTiltProvider = { m.spatialCoverTilt },
             motionVideoPath = motionVideoPath,
+            motionVideoUrl = if (lowPower) null else motionVideoUrl,
+            motionPositionProvider = { model.position },
             motionPlaying = motionPlaying,
             motionOverlayAlpha = motionAlpha,
         )
@@ -2781,7 +2859,7 @@ private fun FullPlayerCoverThemeStageLayer(
     when (m.activeCoverTheme) {
         CoverTheme.COVERFLOW -> PlayerCoverflowStage(params = stageParams, modifier = stageMod)
         CoverTheme.TILED -> PlayerTiledStage(params = stageParams, modifier = stageMod)
-        CoverTheme.SQUARE, CoverTheme.VINYL -> Unit
+        CoverTheme.SQUARE, CoverTheme.VINYL, CoverTheme.BILIBILI -> Unit
     }
 }
 
