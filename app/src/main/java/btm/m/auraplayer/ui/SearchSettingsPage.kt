@@ -190,11 +190,12 @@ internal fun SearchSettingsPage(model: AuraViewModel, padding: PaddingValues) {
                 }
 
                 if (!cloudDisabled) {
-                    val providerValues = listOf("netease", "qq", "kugou")
+                    val providerValues = listOf("netease", "qq", "kugou", "bilibili")
                     val providerLabels = listOf(
                         tr("netease", "网易云音乐"),
                         tr("qq_music", "QQ音乐"),
                         tr("kugou_music", "酷狗概念版"),
+                        tr("bilibili", "哔哩哔哩"),
                     )
                     val currentProvider = settings.cloudSearchSource
                         .takeIf { it in providerValues } ?: "netease"

@@ -22,10 +22,11 @@ enum class ListeningSource(val key: String) {
     LOCAL("local"),
     KUGOU("kugou"),
     NETEASE("netease"),
-    QQ(PROVIDER_QQ);
+    QQ(PROVIDER_QQ),
+    BILIBILI(PROVIDER_BILIBILI);
 
     companion object {
-        val ALL_SET: Set<ListeningSource> = linkedSetOf(LOCAL, NETEASE, QQ, KUGOU)
+        val ALL_SET: Set<ListeningSource> = linkedSetOf(LOCAL, NETEASE, QQ, KUGOU, BILIBILI)
 
         fun fromKey(raw: String?): ListeningSource? = entries.firstOrNull { it.key == raw }
     }
@@ -77,6 +78,7 @@ data class ListeningProfileRecord(
         provider = when (source) {
             ListeningSource.KUGOU -> PROVIDER_KUGOU
             ListeningSource.QQ -> PROVIDER_QQ
+            ListeningSource.BILIBILI -> PROVIDER_BILIBILI
             else -> ""
         },
         albumRemoteId = albumRemoteId,

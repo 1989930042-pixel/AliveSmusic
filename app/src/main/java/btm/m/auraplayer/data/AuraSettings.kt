@@ -7,12 +7,13 @@ import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal val homeContentSources = listOf("local", "netease", PROVIDER_QQ, PROVIDER_KUGOU)
+internal val homeContentSources = listOf("local", "netease", PROVIDER_QQ, PROVIDER_KUGOU, PROVIDER_BILIBILI)
 
 internal fun normalizeHomeContent(value: String?) = when (value) {
     "cloud", "netease" -> "netease"
     PROVIDER_QQ -> PROVIDER_QQ
     PROVIDER_KUGOU -> PROVIDER_KUGOU
+    PROVIDER_BILIBILI -> PROVIDER_BILIBILI
     else -> "local"
 }
 
@@ -104,11 +105,13 @@ data class SearchSettingsConfig(
     internal val fullScreenBlurScale: Float get() = 1f + fullScreenBlurPercent / 100f
 
     internal fun categories(scope: SearchContentScope, cloudSource: String): List<SearchCategory> {
-        val netease = scope == SearchContentScope.CLOUD && cloudSource != PROVIDER_QQ && cloudSource != PROVIDER_KUGOU
+        val bilibili = cloudSource == PROVIDER_BILIBILI
+        val netease = scope == SearchContentScope.CLOUD && cloudSource != PROVIDER_QQ && cloudSource != PROVIDER_KUGOU && !bilibili
         return SearchCategory.entries.filter { category ->
             when (category) {
-                SearchCategory.LYRICS -> searchLyrics
+                SearchCategory.LYRICS -> searchLyrics && !bilibili
                 SearchCategory.VOICE, SearchCategory.BLOG -> netease
+                SearchCategory.ALBUM, SearchCategory.ARTIST -> !bilibili
                 else -> true
             }
         }
@@ -731,7 +734,7 @@ class AuraSettings(context: Context) {
             ),
             disableAdvancedMaterial = prefs.getBoolean("disableAdvancedMaterial", false),
             adaptIrregularCovers = prefs.getBoolean("adaptIrregularCovers", false),
-            cloudSource = prefs.getString("cloudSource", "kugou")!!.takeIf { it in setOf("netease", "qq", "kugou", "all") } ?: "kugou",
+            cloudSource = prefs.getString("cloudSource", "kugou")!!.takeIf { it in setOf("netease", "qq", "kugou", "bilibili", "all") } ?: "kugou",
             cloudSearchSource = normalizeCloudSearchSource(prefs.getString("cloudSearchSource", null), prefs.getString("cloudSource", "kugou")),
             cloudDisabled = prefs.getBoolean("cloudDisabled", false),
             heartbeatEnabled = prefs.getBoolean("heartbeatEnabled", true),
@@ -778,7 +781,7 @@ class AuraSettings(context: Context) {
                 prefs.getString("notificationRightButton", null),
             ),
         ).let { loaded ->
-            val source = loaded.cloudSource.takeIf { it in setOf("netease", "qq", "kugou", "all") } ?: "kugou"
+            val source = loaded.cloudSource.takeIf { it in setOf("netease", "qq", "kugou", "bilibili", "all") } ?: "kugou"
             loaded.copy(
                 kugouOnly = source == "kugou",
                 homeContent = if (loaded.cloudDisabled) "local"
@@ -818,7 +821,7 @@ class AuraSettings(context: Context) {
 
     fun update(transform: (Appearance) -> Appearance) {
         val v = transform(value).let {
-            val source = it.cloudSource.takeIf { s -> s in setOf("netease", "qq", "kugou", "all") } ?: "kugou"
+            val source = it.cloudSource.takeIf { s -> s in setOf("netease", "qq", "kugou", "bilibili", "all") } ?: "kugou"
             it.copy(
                 kugouOnly = source == "kugou",
                 cloudSource = source,
@@ -1182,9 +1185,11 @@ class AuraSettings(context: Context) {
             "qq" -> "qq"
             "kugou" -> "kugou"
             "netease" -> "netease"
+            "bilibili" -> "bilibili"
             null -> when (previousDisplaySource) {
                 "qq" -> "qq"
                 "kugou" -> "kugou"
+                "bilibili" -> "bilibili"
                 else -> "netease"
             }
             else -> "netease"

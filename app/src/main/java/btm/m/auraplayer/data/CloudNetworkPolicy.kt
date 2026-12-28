@@ -63,7 +63,20 @@ object CloudHttpClient {
                 val qqFamily = host.contains("qq.com") || host.contains("qqmusic")
                 val neteaseFamily = host.contains("126.net") || host.contains("163.com") ||
                     host.contains("music.163.com") || host.contains("nosdn.127.net")
+                val bilibiliFamily = host.contains("bilibili.com") || host.contains("bilibili.net") ||
+                    host.contains("bilivideo.com") || host.contains("bilivideo.cn") ||
+                    host.contains("hdslb.com") || host.contains("biliapi.net") ||
+                    host.contains("mountaintoys.cn") || host.contains("biliapi.com")
                 when {
+                    bilibiliFamily -> {
+                        chain.proceed(
+                            request.newBuilder()
+                                .header("Referer", "https://www.bilibili.com/")
+                                .header("Origin", "https://www.bilibili.com")
+                                .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                                .build(),
+                        )
+                    }
                     kugouFamily -> {
                         chain.proceed(
                             request.newBuilder()

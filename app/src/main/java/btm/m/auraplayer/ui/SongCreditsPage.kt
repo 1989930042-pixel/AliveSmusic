@@ -76,6 +76,7 @@ fun SongCreditsPage(
             val provider = when {
                 songKey.startsWith("cloud:qq:") -> btm.m.auraplayer.data.PROVIDER_QQ
                 songKey.startsWith("cloud:kugou:") -> btm.m.auraplayer.data.PROVIDER_KUGOU
+                songKey.startsWith("cloud:bilibili:") -> btm.m.auraplayer.data.PROVIDER_BILIBILI
                 else -> ""
             }
             val leaf = songKey.substringAfterLast(':')

@@ -65,6 +65,8 @@ import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.R
 import btm.m.auraplayer.audio.usb.UsbExclusiveStatus
 import btm.m.auraplayer.data.AppleMusicMotionCoverManager
+import btm.m.auraplayer.data.Song
+import btm.m.auraplayer.data.isBilibili
 import btm.m.auraplayer.data.isKugou
 import btm.m.auraplayer.data.isQq
 import btm.m.auraplayer.data.kugouArtworkAt
@@ -434,6 +436,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     var settlingSwipe by remember { mutableStateOf(false) }
     var lyricMenuOpen by remember { mutableStateOf(false) }
     var actionsOpen by remember { mutableStateOf(false) }
+    var biliPagesDialog by remember { mutableStateOf<List<Song>?>(null) }
     var playlistPickerOpen by remember { mutableStateOf(false) }
     var audioOutputOpen by remember { mutableStateOf(false) }
     var actionsBusy by remember { mutableStateOf(false) }
@@ -641,6 +644,17 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         amMotionFile?.takeIf { it.isFile && it.length() > 0L }?.absolutePath
     } else {
         null
+    }
+    // 沉浸式封面：Bilibili 视频封面静音循环播放，并跟随 audio 进度/暂停同步；只在开启沉浸式/动态封面时解析视频流。
+    val wantBilibiliMotion = song.isBilibili && (appearance.immersiveCover || appearance.appleMusicAnimatedCover)
+    var bilibiliMotionUrl by remember(song.key) { mutableStateOf<String?>(null) }
+    LaunchedEffect(song.key, wantBilibiliMotion) {
+        if (!wantBilibiliMotion) {
+            bilibiliMotionUrl = null
+            return@LaunchedEffect
+        }
+        bilibiliMotionUrl = null
+        bilibiliMotionUrl = model.bilibiliCoverVideoUrl(song)
     }
     val spatialCoverEligible = shouldShowSpatialCoverButton(
         spatialCoverEnabled = appearance.spatialCover,
@@ -1166,6 +1180,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                         spatialCoverState = spatialCoverState,
                         onToggleSpatialCover = { spatialCoverRequested = !spatialCoverRequested },
                         motionVideoPath = amMotionPath,
+                        bilibiliCoverVideoUrl = bilibiliMotionUrl,
                         motionVideoAllowed = foreground && !shareActive,
                         prepareStage = prepareBackground && foreground && miniVisible,
                         hideWhenCollapsed = hideWhenCollapsed,
@@ -1329,12 +1344,29 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                 vocalSepInMoreSheet = appearance.vocalSepInMoreSheet,
                 onAddToPlaylist = { actionsOpen = false; playlistPickerOpen = true },
                 onAudioOutput = { actionsOpen = false; audioOutputOpen = true },
+                onPickPart = {
+                    scope.launch {
+                        val cur = model.current
+                        val pages = cur?.let { model.bilibiliPagesFor(it) }.orEmpty()
+                        if (pages.size > 1) biliPagesDialog = pages else if (pages.size == 1) model.play(pages, 0)
+                    }
+                },
                 dismiss = { actionsOpen = false }, openPage = openPage, closePlayer = { onOpenChange(false) },
                 onBusy = { actionsBusy = it }, expressive = activeExpressive,
                 statusHintVisible = playerHintVisible && actionsOpen, statusHintText = playerHintText, onStatusHint = showPlayerHint)
             if (playlistPickerOpen) model.current?.let { song ->
                 SongPlaylistPicker(model, song, show = true, backdrop = playerBackdrop,
                     dismiss = { playlistPickerOpen = false }, onDismissFinished = { playlistPickerOpen = false })
+            }
+            biliPagesDialog?.let { pages ->
+                BilibiliPagesDialog(
+                    pages = pages,
+                    onDismiss = { biliPagesDialog = null },
+                    onPick = { index ->
+                        biliPagesDialog = null
+                        model.play(pages, index)
+                    },
+                )
             }
             if (audioOutputOpen) AudioOutputSheet(show = true, backdrop = playerBackdrop, dismiss = { audioOutputOpen = false })
         }
@@ -1345,12 +1377,29 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                 vocalSepInMoreSheet = appearance.vocalSepInMoreSheet,
                 onAddToPlaylist = { actionsOpen = false; playlistPickerOpen = true },
                 onAudioOutput = { actionsOpen = false; audioOutputOpen = true },
+                onPickPart = {
+                    scope.launch {
+                        val cur = model.current
+                        val pages = cur?.let { model.bilibiliPagesFor(it) }.orEmpty()
+                        if (pages.size > 1) biliPagesDialog = pages else if (pages.size == 1) model.play(pages, 0)
+                    }
+                },
                 dismiss = { actionsOpen = false }, openPage = openPage, closePlayer = { onOpenChange(false) },
                 onBusy = { actionsBusy = it }, expressive = activeExpressive,
                 statusHintVisible = playerHintVisible && actionsOpen, statusHintText = playerHintText, onStatusHint = showPlayerHint)
             if (playlistPickerOpen) model.current?.let { song ->
                 SongPlaylistPicker(model, song, show = true, backdrop = playerBackdrop,
                     dismiss = { playlistPickerOpen = false }, onDismissFinished = { playlistPickerOpen = false })
+            }
+            biliPagesDialog?.let { pages ->
+                BilibiliPagesDialog(
+                    pages = pages,
+                    onDismiss = { biliPagesDialog = null },
+                    onPick = { index ->
+                        biliPagesDialog = null
+                        model.play(pages, index)
+                    },
+                )
             }
             if (audioOutputOpen) AudioOutputSheet(show = true, backdrop = playerBackdrop, dismiss = { audioOutputOpen = false })
         }
@@ -1389,6 +1438,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                        spatialCoverState: SpatialCoverResolveState,
                        onToggleSpatialCover: () -> Unit,
                        motionVideoPath: String? = null,
+                       bilibiliCoverVideoUrl: String? = null,
                        motionVideoAllowed: Boolean = false,
                        prepareStage: Boolean = false,
                        onQueue: () -> Unit, openSharePage: (Int, Rect?, Rect?) -> Unit,
@@ -1686,6 +1736,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             queueCount = model.queue.size,
             queueBlend = queueBlend,
             motionVideoPath = motionVideoPath,
+            bilibiliVideoAvailable = !bilibiliCoverVideoUrl.isNullOrBlank(),
             spatialTilt = { spatialTilt.value },
             spatialCoverRequested = spatialCoverRequested && !(simulatedAod && coverMode),
             spatialCoverState = spatialCoverState,
@@ -1754,6 +1805,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                 mixVisual = mixVisual,
                 spatialCoverState = spatialCoverState,
                 motionVideoPath = motionVideoPath,
+                motionVideoUrl = bilibiliCoverVideoUrl,
                 motionVideoAllowed = motionVideoAllowed && !lowPowerLyrics,
                 model = model,
                 lowPower = lowPowerLyrics,
@@ -1975,6 +2027,7 @@ private fun rememberFullPlayerMetrics(
     queueCount: Int,
     queueBlend: Float,
     motionVideoPath: String?,
+    bilibiliVideoAvailable: Boolean = false,
     spatialTilt: () -> Offset,
     spatialCoverRequested: Boolean,
     spatialCoverState: SpatialCoverResolveState,
@@ -2055,7 +2108,7 @@ private fun rememberFullPlayerMetrics(
     val immersiveCover = activeCoverTheme == CoverTheme.SQUARE && shouldUseImmersiveCover(
         immersiveCoverSetting = appearance.immersiveCover,
         appleMusicAnimatedCoverEnabled = appearance.appleMusicAnimatedCover,
-        appleMusicAnimatedCoverAvailable = !motionVideoPath.isNullOrBlank(),
+        appleMusicAnimatedCoverAvailable = !motionVideoPath.isNullOrBlank() || bilibiliVideoAvailable,
         fullscreen = fullscreen,
         hasLandscapeGeometry = landscapeGeom != null,
     )
@@ -2166,7 +2219,7 @@ private fun rememberFullPlayerMetrics(
     val spatialCoverAllowed = shouldShowSpatialCoverButton(
         spatialCoverEnabled = appearance.spatialCover,
         appleMusicAnimatedCoverEnabled = appearance.appleMusicAnimatedCover,
-        motionVideoPath = motionVideoPath,
+        motionVideoPath = motionVideoPath ?: if (bilibiliVideoAvailable) "bilibili-video" else null,
     )
     val buttonSize = CoverThemeHeaderTouchHeight
     val cubeGap = CoverThemeSpatialCubeGap
@@ -2354,6 +2407,7 @@ private fun FullPlayerArtworkLayer(
     mixVisual: btm.m.auraplayer.auramix.AuraMixVisualTransition?,
     spatialCoverState: SpatialCoverResolveState,
     motionVideoPath: String?,
+    motionVideoUrl: String? = null,
     motionVideoAllowed: Boolean,
     model: AuraViewModel,
     lowPower: Boolean = false,
@@ -2458,6 +2512,8 @@ private fun FullPlayerArtworkLayer(
             immersiveFeather = immFeather,
             immersiveHorizontal = landscapeGeom != null,
             motionVideoPath = motionVideoPath,
+            motionVideoUrl = if (lowPower) null else motionVideoUrl,
+            motionPositionProvider = { model.position },
             motionPlaying = motionVideoAllowed && model.playing && m.motionOverlayAlpha > 0.01f && m.coverflowReveal < 0.5f && mixVisual == null,
             motionOverlayAlpha = m.motionOverlayAlpha * (1f - m.coverflowReveal),
         )
@@ -4682,6 +4738,8 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                   immersiveFeather: Float = 0f,
                   immersiveHorizontal: Boolean = false,
                   motionVideoPath: String? = null,
+                  motionVideoUrl: String? = null,
+                  motionPositionProvider: (() -> Long)? = null,
                   motionPlaying: Boolean = animate,
                   motionOverlayAlpha: Float = 1f,
                   decodeSize: Int = 1600) {
@@ -5024,9 +5082,11 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                                     Image(painterResource(R.drawable.ic_player_queue), null, Modifier.fillMaxSize(.3f * PlayerIconScale), colorFilter = ColorFilter.tint(placeholderTint))
                                 }
                             }
-                            if (!motionVideoPath.isNullOrBlank()) {
+                            if (!motionVideoPath.isNullOrBlank() || !motionVideoUrl.isNullOrBlank()) {
                                 AnimatedMotionCoverVideo(
-                                    videoPath = motionVideoPath,
+                                    videoPath = motionVideoPath.orEmpty(),
+                                    remoteUrl = motionVideoUrl,
+                                    positionProvider = if (!motionVideoUrl.isNullOrBlank()) motionPositionProvider else null,
                                     playing = motionPlaying && !(spatialActive && spatialAssets != null),
                                     visibleAlpha = motionOverlayAlpha,
                                     modifier = Modifier.fillMaxSize().playerDynamicClip(resolvedArtShape),

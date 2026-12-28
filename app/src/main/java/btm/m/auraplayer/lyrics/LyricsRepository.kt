@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 import btm.m.auraplayer.data.Song
+import btm.m.auraplayer.data.isBilibili
 import btm.m.auraplayer.data.isKugou
 import btm.m.auraplayer.data.isQq
 import btm.m.auraplayer.data.kugouHash
@@ -44,6 +45,7 @@ class LyricsRepository(
     private val preferEmbeddedLyricsProvider: () -> Boolean = { true },
     private val lyricLibraryProvider: () -> LyricLibraryStore? = { null },
     private val preferLyricLibraryProvider: () -> Boolean = { true },
+    private val bilibiliLyricsProvider: (Song) -> List<LyricLine> = { emptyList() },
 ) {
     private val cache = object : LinkedHashMap<String, ResolvedLyrics>(24, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ResolvedLyrics>) = size > 24
@@ -152,6 +154,24 @@ class LyricsRepository(
 
     fun resolveLyrics(song: Song): Flow<ResolvedLyrics> = flow {
         synchronized(cache) { cache[song.key] }?.let { emit(it); return@flow }
+        // Bilibili 音源只使用视频自带字幕（原字幕优先、AI 字幕兜底），无字幕留空，不匹配第三方歌词。
+        if (song.isBilibili) {
+            val cached = withContext(Dispatchers.IO) { readDiskLyrics(song) }
+            val lines = cached.ifEmpty {
+                val fetched = withContext(Dispatchers.IO) { bilibiliLyricsProvider(song) }
+                    .filter { it.text.isNotBlank() }
+                if (fetched.isNotEmpty()) {
+                    withContext(Dispatchers.IO) { writeDiskLyrics(song, fetched) }
+                    fetched
+                } else {
+                    emptyList()
+                }
+            }
+            val resolved = ResolvedLyrics(primaryLines = lines)
+            if (lines.isNotEmpty()) updateResolvedLyrics(song.key, resolved)
+            emit(resolved)
+            return@flow
+        }
         val preferLibrary = preferLyricLibraryProvider()
         val libraryLines = if (preferLibrary) {
             withContext(Dispatchers.IO) {

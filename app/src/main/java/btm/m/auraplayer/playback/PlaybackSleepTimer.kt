@@ -117,6 +117,7 @@ internal class PlaybackSleepTimer(
         val source = when {
             mediaId.startsWith("cloud:qq:") -> "qq"
             mediaId.startsWith("cloud:kugou:") -> "kugou"
+            mediaId.startsWith("cloud:bilibili:") -> "bilibili"
             mediaId.startsWith("cloud:") -> "netease"
             else -> "local"
         }

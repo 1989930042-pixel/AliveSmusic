@@ -43,8 +43,8 @@ android {
     defaultConfig {
         minSdk = 33
         targetSdk = 37
-        versionCode = 3000282
-        versionName = "V3.9.81"
+        versionCode = 3000283
+        versionName = "V3.9.82"
         buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
         buildConfigField("boolean", "DEFAULT_COLOR_OS_LYRICS", "false")
         ndk {

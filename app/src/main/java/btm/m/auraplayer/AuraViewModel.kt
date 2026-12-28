@@ -2497,12 +2497,13 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun selectMusicSource(source: String) {
         val normalized = when (source) {
-            "netease", "qq", "kugou" -> source
+            "netease", "qq", "kugou", "bilibili" -> source
             else -> return
         }
         val listeningSource = when (normalized) {
             "netease" -> ListeningSource.NETEASE
             "qq" -> ListeningSource.QQ
+            "bilibili" -> ListeningSource.BILIBILI
             else -> ListeningSource.KUGOU
         }
         updateSettings { current ->
@@ -2525,6 +2526,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 refreshKugou()
                 refreshKugouLiked()
             }
+            "bilibili" -> refreshBilibili()
         }
     }
 
@@ -2811,15 +2813,19 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
         val uri = if (song.cloud) {
             val base = android.net.Uri.parse(song.uri)
-            base.buildUpon().clearQuery().apply {
-                for (name in base.queryParameterNames) {
-                    if (name != "quality" && name != "manual") {
-                        base.getQueryParameters(name).forEach { value -> appendQueryParameter(name, value) }
+            if (song.isBilibili) {
+                base.buildUpon().clearQuery().build().toString()
+            } else {
+                base.buildUpon().clearQuery().apply {
+                    for (name in base.queryParameterNames) {
+                        if (name != "quality" && name != "manual") {
+                            base.getQueryParameters(name).forEach { value -> appendQueryParameter(name, value) }
+                        }
                     }
-                }
-                appendQueryParameter("quality", targetQuality.level)
-                if (manualQuality) appendQueryParameter("manual", "1")
-            }.build().toString()
+                    appendQueryParameter("quality", targetQuality.level)
+                    if (manualQuality) appendQueryParameter("manual", "1")
+                }.build().toString()
+            }
         } else song.uri
         val vivoIsland = VivoIslandProtocol.isVivoDevice()
         val metadataBuilder = MediaMetadata.Builder()
@@ -2884,6 +2890,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val cloud = item.mediaId.startsWith("cloud:")
         val isQq = item.mediaId.startsWith("cloud:qq:")
         val isKugou = item.mediaId.startsWith("cloud:kugou:")
+        val isBilibili = item.mediaId.startsWith("cloud:bilibili:")
         val itemUri = item.localConfiguration?.uri
         val cleanUri = when {
             !cloud -> item.mediaId.removePrefix("local:")
@@ -2893,6 +2900,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                         ?.let { appendQueryParameter("albumAudioId", it) }
                 }.build().toString()
             itemUri != null && itemUri.scheme == "aura" -> itemUri.buildUpon().clearQuery().build().toString()
+            isBilibili -> "aura://bilibili/${md.extras?.getString("albumRemoteId").orEmpty()}/${item.mediaId.removePrefix("cloud:bilibili:").substringAfterLast('/')}"
             isQq -> "aura://qqmusic/${item.mediaId.removePrefix("cloud:qq:")}"
             isKugou -> buildString {
                 append("aura://kugou/").append(item.mediaId.removePrefix("cloud:kugou:"))
@@ -2902,8 +2910,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             }
             else -> "aura://netease/${item.mediaId.removePrefix("cloud:")}"
         }
-        val numericId = item.mediaId.removePrefix("cloud:qq:").removePrefix("cloud:kugou:").removePrefix("cloud:").toLongOrNull()
-            ?: item.mediaId.hashCode().toLong()
+        val numericId = when {
+            isBilibili -> md.extras?.getLong("albumId")?.takeIf { it > 0L } ?: item.mediaId.hashCode().toLong()
+            else -> item.mediaId.removePrefix("cloud:qq:").removePrefix("cloud:kugou:").removePrefix("cloud:").toLongOrNull()
+                ?: item.mediaId.hashCode().toLong()
+        }
         Song(numericId,
             md.title?.toString().orEmpty(), md.artist?.toString().orEmpty(), md.albumTitle?.toString().orEmpty(),
             albumId = md.extras?.getLong("albumId") ?: 0L, artistId = md.extras?.getLong("artistId") ?: 0L,
@@ -2911,7 +2922,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             uri = cleanUri,
             artwork = md.artworkUri?.toString().orEmpty(), cloud = cloud,
             artists = decodeSongArtists(md.extras?.getString("artists")),
-            provider = when { isQq -> PROVIDER_QQ; isKugou -> PROVIDER_KUGOU; else -> "" }, albumRemoteId = md.extras?.getString("albumRemoteId").orEmpty())
+            provider = when { isQq -> PROVIDER_QQ; isKugou -> PROVIDER_KUGOU; isBilibili -> PROVIDER_BILIBILI; else -> "" }, albumRemoteId = md.extras?.getString("albumRemoteId").orEmpty())
     }
     private fun loadLyrics(song: Song?) {
         if (lyricKey == song?.key) return
@@ -3138,6 +3149,16 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshQualities() {
         val song = current?.takeIf { it.cloud } ?: return
+        if (song.isBilibili) {
+            // Bilibili 自动选择账号可用最高档，不查询网易云音质目录，避免用 aid 误查第三方接口。
+            qualityJob?.cancel()
+            qualityLoading = false
+            qualityError = false
+            qualitySongKey = null
+            availableQualities = emptyList()
+            qualityDetails = emptyList()
+            return
+        }
         qualityJob?.cancel()
         val sameSong = qualitySongKey == song.key
         qualityJob = viewModelScope.launch {
@@ -3489,6 +3510,256 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         clearKugouState()
     }
 
+    // ---------------------------------------------------------------
+    // Bilibili 账号、首页热门与收藏夹
+    // ---------------------------------------------------------------
+
+    var bilibiliLoggedIn by mutableStateOf(app.bilibiliCookie.isNotBlank()); private set
+    var bilibiliAccount by mutableStateOf<CloudAccount?>(
+        app.bilibiliMid.takeIf { it > 0L }?.let { mid ->
+            CloudAccount(mid, app.bilibiliNickname.ifBlank { "Bilibili $mid" }, app.bilibiliAvatar)
+        }
+    ); private set
+    var bilibiliQrUrl by mutableStateOf(""); private set
+    var bilibiliQrLoading by mutableStateOf(false); private set
+    var bilibiliLoginMessage by mutableStateOf(""); private set
+    var bilibiliHomeSongs by mutableStateOf<List<Song>>(emptyList()); private set
+    var bilibiliHomeLoading by mutableStateOf(false); private set
+    var bilibiliHomeLoadingMore by mutableStateOf(false); private set
+    var bilibiliHomeFailed by mutableStateOf(false); private set
+    var bilibiliHomeHasMore by mutableStateOf(false); private set
+    var bilibiliPlaylists by mutableStateOf<List<CloudPlaylist>>(emptyList()); private set
+    var bilibiliPlaylistsLoading by mutableStateOf(false); private set
+    var bilibiliPlaylistsFailed by mutableStateOf(false); private set
+    private var bilibiliHomePage = 0
+    private var bilibiliHomeJob: Job? = null
+    private var bilibiliPlaylistsJob: Job? = null
+    private var bilibiliLoginJob: Job? = null
+
+    fun refreshBilibili(force: Boolean = false) {
+        refreshBilibiliHome(force = force)
+        refreshBilibiliFavorites(force = force)
+    }
+
+    fun refreshBilibiliHome(force: Boolean = false) {
+        if (!cloudEnabled) return
+        if (bilibiliHomeLoading || bilibiliHomeLoadingMore) return
+        if (!force && bilibiliHomeSongs.isNotEmpty()) return
+        bilibiliHomeJob?.cancel()
+        bilibiliHomeLoading = true
+        bilibiliHomeFailed = false
+        bilibiliHomeJob = viewModelScope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) { app.bilibili.popular(1, 20) }
+                val songs = withContext(Dispatchers.Default) { page.items.flatMap { app.bilibili.toSongs(it) } }
+                ensureActive()
+                bilibiliHomeSongs = songs.distinctBy { it.key }
+                bilibiliHomePage = 1
+                bilibiliHomeHasMore = page.hasMore
+                registerSongs(songs)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                bilibiliHomeFailed = true
+                if (bilibiliHomeSongs.isNotEmpty()) error = tr("bilibili_request_failed", "B站请求失败，请检查网络或重新登录")
+            } finally {
+                bilibiliHomeLoading = false
+            }
+        }
+    }
+
+    fun loadMoreBilibiliHome() {
+        if (!cloudEnabled || bilibiliHomeLoading || bilibiliHomeLoadingMore || !bilibiliHomeHasMore) return
+        val nextPage = bilibiliHomePage + 1
+        bilibiliHomeLoadingMore = true
+        bilibiliHomeJob = viewModelScope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) { app.bilibili.popular(nextPage, 20) }
+                val songs = withContext(Dispatchers.Default) { page.items.flatMap { app.bilibili.toSongs(it) } }
+                ensureActive()
+                bilibiliHomeSongs = (bilibiliHomeSongs + songs).distinctBy { it.key }
+                bilibiliHomePage = nextPage
+                bilibiliHomeHasMore = page.hasMore
+                registerSongs(songs)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                if (bilibiliHomeSongs.isNotEmpty()) error = tr("bilibili_request_failed", "B站请求失败，请检查网络或重新登录")
+            } finally {
+                bilibiliHomeLoadingMore = false
+            }
+        }
+    }
+
+    fun refreshBilibiliFavorites(force: Boolean = false) {
+        if (!cloudEnabled) return
+        if (app.bilibiliCookie.isBlank()) {
+            bilibiliPlaylistsJob?.cancel()
+            bilibiliPlaylists = emptyList()
+            bilibiliPlaylistsLoading = false
+            bilibiliPlaylistsFailed = false
+            return
+        }
+        if (bilibiliPlaylistsLoading) return
+        if (!force && bilibiliPlaylists.isNotEmpty()) return
+        val mid = bilibiliAccount?.userId?.takeIf { it > 0L } ?: app.bilibiliMid
+        if (mid <= 0L) {
+            bilibiliPlaylistsFailed = true
+            return
+        }
+        bilibiliPlaylistsJob?.cancel()
+        bilibiliPlaylistsLoading = true
+        bilibiliPlaylistsFailed = false
+        bilibiliPlaylistsJob = viewModelScope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) { app.bilibili.favoriteFolders(mid) }
+                ensureActive()
+                bilibiliPlaylists = list
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                bilibiliPlaylistsFailed = true
+            } finally {
+                bilibiliPlaylistsLoading = false
+            }
+        }
+    }
+
+    fun startBilibiliLogin() {
+        if (bilibiliLoginJob?.isActive == true) return
+        bilibiliQrUrl = ""
+        bilibiliLoginMessage = tr("bilibili_qr_loading", "正在获取二维码…")
+        bilibiliQrLoading = true
+        bilibiliLoginJob = viewModelScope.launch {
+            try {
+                val qr = withContext(Dispatchers.IO) { app.bilibili.generateLoginQr() }
+                ensureActive()
+                bilibiliQrUrl = qr.url
+                bilibiliQrLoading = false
+                bilibiliLoginMessage = tr("bilibili_qr_scan", "请使用哔哩哔哩 App 扫码登录")
+                var failures = 0
+                repeat(120) { attempt ->
+                    delay(if (attempt == 0) 600L else 1500L)
+                    val state = withContext(Dispatchers.IO) { runCatching { app.bilibili.pollLoginQr(qr.key) }.getOrNull() }
+                    when (state) {
+                        is btm.m.auraplayer.data.BilibiliQrState.Waiting -> {
+                            failures = 0
+                            if (bilibiliLoginMessage.isBlank() || bilibiliLoginMessage == tr("bilibili_qr_scanned", "已扫码，请在手机上确认登录")) {
+                                bilibiliLoginMessage = tr("bilibili_qr_scan", "请使用哔哩哔哩 App 扫码登录")
+                            }
+                        }
+                        is btm.m.auraplayer.data.BilibiliQrState.Scanned -> {
+                            failures = 0
+                            bilibiliLoginMessage = tr("bilibili_qr_scanned", "已扫码，请在手机上确认登录")
+                        }
+                        is btm.m.auraplayer.data.BilibiliQrState.Confirmed -> {
+                            finishBilibiliLogin(state)
+                            return@launch
+                        }
+                        is btm.m.auraplayer.data.BilibiliQrState.Expired -> {
+                            bilibiliQrUrl = ""
+                            bilibiliLoginMessage = tr("bilibili_qr_expired", "二维码已过期，请重新获取")
+                            bilibiliQrLoading = false
+                            return@launch
+                        }
+                        null, is btm.m.auraplayer.data.BilibiliQrState.Failed -> {
+                            failures++
+                            if (failures >= 3) {
+                                bilibiliLoginMessage = (state as? btm.m.auraplayer.data.BilibiliQrState.Failed)?.message
+                                    ?.takeIf { it.isNotBlank() } ?: tr("bilibili_qr_failed", "二维码状态获取失败，请重试")
+                                bilibiliQrLoading = false
+                                return@launch
+                            }
+                        }
+                    }
+                }
+                bilibiliQrUrl = ""
+                bilibiliQrLoading = false
+                bilibiliLoginMessage = tr("bilibili_qr_expired", "二维码已过期，请重新获取")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                bilibiliQrLoading = false
+                bilibiliQrUrl = ""
+                bilibiliLoginMessage = tr("bilibili_qr_failed", "二维码获取失败，请检查网络后重试")
+            }
+        }
+    }
+
+    private fun finishBilibiliLogin(result: btm.m.auraplayer.data.BilibiliQrState.Confirmed) {
+        val cookie = result.cookie
+        app.saveBilibiliSession(cookie)
+        val account = result.account ?: runCatching { app.bilibili.accountFromNav(cookie) }.getOrNull()
+        val fallbackMid = bilibiliMidFromCookie(cookie)
+        val mid = account?.mid?.takeIf { it > 0L } ?: fallbackMid
+        val nickname = account?.nickname?.takeIf { it.isNotBlank() } ?: "Bilibili ${mid.takeIf { it > 0L } ?: "用户"}"
+        val avatar = account?.avatar.orEmpty()
+        app.saveBilibiliProfile(mid, nickname, avatar)
+        bilibiliLoggedIn = true
+        bilibiliAccount = if (mid > 0L) CloudAccount(mid, nickname, avatar) else null
+        bilibiliQrUrl = ""
+        bilibiliQrLoading = false
+        bilibiliLoginMessage = ""
+        bilibiliPlaylists = emptyList()
+        if (settings.value.cloudDisabled) {
+            updateSettings { it.copy(cloudDisabled = false, cloudSource = "bilibili", cloudSearchSource = "bilibili", homeContent = "bilibili", homeSidebar = it.homeSidebar.copy(sources = setOf(ListeningSource.BILIBILI))) }
+        } else if (settings.value.homeContent == "local" && settings.value.cloudSource == "bilibili") {
+            updateSettings { it.copy(homeContent = "bilibili") }
+        }
+        refreshBilibiliFavorites(force = true)
+        refreshBilibiliHome(force = bilibiliHomeSongs.isEmpty())
+        if (mid <= 0L) bilibiliLoginMessage = tr("bilibili_profile_missing", "已登录，但未获取到用户 ID，收藏夹暂不可用")
+    }
+
+    private fun bilibiliMidFromCookie(cookie: String): Long =
+        cookie.split(';').map { it.trim() }
+            .firstOrNull { it.startsWith("DedeUserID=") }
+            ?.substringAfter('=')
+            ?.toLongOrNull() ?: 0L
+
+    fun cancelBilibiliLogin() {
+        bilibiliLoginJob?.cancel()
+        bilibiliLoginJob = null
+        bilibiliQrUrl = ""
+        bilibiliQrLoading = false
+        bilibiliLoginMessage = ""
+    }
+
+    fun logoutBilibili() {
+        bilibiliLoginJob?.cancel()
+        bilibiliLoginJob = null
+        bilibiliPlaylistsJob?.cancel()
+        bilibiliPlaylistsJob = null
+        app.clearBilibiliSession()
+        bilibiliLoggedIn = false
+        bilibiliAccount = null
+        bilibiliQrUrl = ""
+        bilibiliQrLoading = false
+        bilibiliLoginMessage = ""
+        bilibiliPlaylists = emptyList()
+        bilibiliPlaylistsLoading = false
+        bilibiliPlaylistsFailed = false
+    }
+
+    /** 读取当前 B 站视频的全部分 P；用于首页/播放页选集。 */
+    suspend fun bilibiliPagesFor(song: Song): List<Song> {
+        if (!song.isBilibili || song.bilibiliBvid.isBlank()) return emptyList()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val detail = app.bilibili.videoDetail(song.bilibiliBvid)
+                app.bilibili.toSongs(detail)
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    /** 沉浸式封面静音视频流，解析失败时返回 null 由静态封面兜底。 */
+    suspend fun bilibiliCoverVideoUrl(song: Song): String? {
+        if (!song.isBilibili || song.bilibiliBvid.isBlank()) return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                btm.m.auraplayer.playback.CloudResolve.await(9_000L, "bilibili-cover#${song.bilibiliBvid}/${song.bilibiliCid}") {
+                    app.bilibili.resolveVideoBlocking(song.bilibiliBvid, song.bilibiliCid)
+                }
+            }.getOrNull()
+        }
+    }
+
     fun changeQqQuality(value: btm.m.auraplayer.playback.StreamQuality) {
         if (qqQuality == value) return
         qqQuality = value
@@ -3781,6 +4052,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun openCloudArtist(song: Song, credit: SongArtist?) {
+        if (song.isBilibili) {
+            error = tr("bilibili_artist_unsupported", "B站视频暂不支持歌手主页，可查看视频的 UP 主信息")
+            return
+        }
         val provider = song.provider
         val chosen = credit ?: song.artists.firstOrNull { it.id == song.artistId } ?: song.artists.firstOrNull()
         if (chosen != null && chosen.fitsCloudProvider(provider)) {
@@ -3816,6 +4091,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun resolveCloudArtists(song: Song, preferredName: String = ""): List<SongArtist> {
         val target = preferredName.trim()
         return when {
+            song.isBilibili -> emptyList()
             song.isKugou -> withContext(Dispatchers.IO) {
                 val hash = song.uri.substringAfterLast('/').substringBefore('?')
                 val detailArtists = if (hash.isBlank()) emptyList() else runCatching {
@@ -3850,11 +4126,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val valid = artists.filter { it.id > 0L }
         if (valid.isEmpty()) return
         knownSongs[song.key] = song.copy(artistId = valid.first().id, artists = valid)
-        if (song.cloud && !song.isQq && !song.isKugou) songArtistCache[song.key] = valid
+        if (song.cloud && !song.isQq && !song.isKugou && !song.isBilibili) songArtistCache[song.key] = valid
     }
 
     private suspend fun repairSongAlbum(song: Song): Song? = withContext(Dispatchers.IO) {
         val fresh = when {
+            song.isBilibili -> null
             song.isKugou -> {
                 val hash = song.uri.substringAfterLast('/').substringBefore('?')
                 if (hash.isBlank()) null else runCatching { app.kugou.songsDetails(listOf(hash))[hash]?.toSong() }.getOrNull()
@@ -3922,13 +4199,18 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 catch (_: Exception) { "" }
                 parseLyricCredits(seed, lyric)
             }
-            seed?.cloud == true -> app.api.songCredits(seed.id, seed)
-            songKey.startsWith("cloud:kugou:") || songKey.startsWith("cloud:qq:") -> {
+            seed?.isBilibili == true -> parseLyricCredits(seed, "")
+            seed?.cloud == true && !seed.isBilibili && !seed.isQq && !seed.isKugou -> app.api.songCredits(seed.id, seed)
+            songKey.startsWith("cloud:kugou:") || songKey.startsWith("cloud:qq:") || songKey.startsWith("cloud:bilibili:") -> {
                 // 种子已不在内存（例如恢复页面）时也不要回落到网易云接口，直接展示空词曲信息。
-                val kugou = songKey.startsWith("cloud:kugou:")
+                val provider = when {
+                    songKey.startsWith("cloud:kugou:") -> PROVIDER_KUGOU
+                    songKey.startsWith("cloud:qq:") -> PROVIDER_QQ
+                    else -> PROVIDER_BILIBILI
+                }
                 val fallback = Song(
                     id = 0L, title = "", artist = "", album = "", uri = "",
-                    cloud = true, provider = if (kugou) PROVIDER_KUGOU else PROVIDER_QQ,
+                    cloud = true, provider = provider,
                 )
                 parseLyricCredits(fallback, "")
             }
@@ -3942,6 +4224,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         return SongCreditsParser.parse(song.id, lyricJson, null, song)
     }
     suspend fun resolveSongArtists(song: Song): List<SongArtist> = coroutineScope {
+        if (song.isBilibili) return@coroutineScope song.creditedArtists()
         // QQ / 酷狗没有可直接用的歌手详情接口，但歌曲自带歌手信息必须带本音源的歌手 id（remoteId）；
         // 缺失或明显是别的音源遗留的（换源前的旧数据）时，回当前音源解析真实歌手信息再展示。
         if (song.isQq || song.isKugou) {
@@ -4047,13 +4330,15 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun closeDirectory() { directory = null }
     private fun contentKey(playlist: CloudPlaylist) = when (playlist.provider) {
         PROVIDER_QQ -> -playlist.id
-        // 酷狗 ID 可能是字符串，单独占一段正数空间，避免与网易云/QQ 的 key 冲突
+        // 酷狗/ B 站单独占一段正数空间，避免与网易云/QQ 的 key 冲突
         PROVIDER_KUGOU -> 4_000_000_000_000_000L + ("kugou:" + playlist.remoteId.ifBlank { playlist.id.toString() }).hashCode().toLong().and(0xFFFFFFFFL)
+        PROVIDER_BILIBILI -> 5_000_000_000_000_000L + ("bilibili:" + playlist.remoteId.ifBlank { playlist.id.toString() }).hashCode().toLong().and(0xFFFFFFFFL)
         else -> playlist.id
     }
     fun collectionKeyOf(playlist: CloudPlaylist) = when (playlist.provider) {
         PROVIDER_QQ -> "cloud:qq:${playlist.id}"
         PROVIDER_KUGOU -> "cloud:kugou:${playlist.remoteId.ifBlank { playlist.id }}"
+        PROVIDER_BILIBILI -> "cloud:bilibili:playlist:${playlist.remoteId.ifBlank { playlist.id }}"
         else -> "cloud:${playlist.id}"
     }
     /**
@@ -4152,12 +4437,28 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun fetchCloudPlaylistSongsPage(content: CloudPlaylistContent, refresh: Boolean): CloudPage<Song> {
         val isQq = content.playlist.provider == PROVIDER_QQ
         val isKugou = content.playlist.provider == PROVIDER_KUGOU
+        val isBilibili = content.playlist.provider == PROVIDER_BILIBILI
         val remoteId = content.remoteId.ifBlank { content.playlist.remoteId }.ifBlank { content.playlist.id.toString() }
         return when {
             isQq -> app.qq.playlistSongs(content.playlist.id, content.offset, refresh = refresh)
             isKugou -> kugouPlaylistPage(content, remoteId, refresh)
+            isBilibili -> bilibiliPlaylistPage(content)
             else -> app.api.playlistSongs(content.playlist.id, content.offset, limit = 100, refresh = refresh)
         }
+    }
+
+    /** Bilibili 收藏夹分页：每页 20 条，按已加载条数换算页码。 */
+    private suspend fun bilibiliPlaylistPage(content: CloudPlaylistContent): CloudPage<Song> {
+        val mediaId = content.remoteId.ifBlank { content.playlist.remoteId }.toLongOrNull() ?: content.playlist.id
+        val pageSize = 20
+        val page = (content.offset.coerceAtLeast(0) / pageSize) + 1
+        val result = app.bilibili.favoriteItems(mediaId, page, pageSize)
+        return CloudPage(
+            items = result.items,
+            nextOffset = page * pageSize,
+            hasMore = result.hasMore,
+            total = result.total.takeIf { it > 0 } ?: content.playlist.count,
+        )
     }
 
     fun openCloudHomeItem(item: CloudHomeItem) {
@@ -4400,6 +4701,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val generation = cloudGeneration
         val isQq = content.playlist.provider == PROVIDER_QQ
         val isKugou = content.playlist.provider == PROVIDER_KUGOU
+        val isBilibili = content.playlist.provider == PROVIDER_BILIBILI
         val qqSessionGeneration = qqGeneration
         val remoteId = content.remoteId.ifBlank { content.playlist.remoteId }.ifBlank { content.playlist.id.toString() }
         val rankType = if (listeningRankWeek) 1 else 0
@@ -4520,6 +4822,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     when {
                         isQq -> error = tr("qq_request_failed", "QQ音乐请求失败，请检查网络或服务地址")
                         isKugou -> error = tr("kugou_request_failed", "酷狗请求失败，请检查网络后重试")
+                        isBilibili -> error = tr("bilibili_request_failed", "B站请求失败，请检查网络或重新登录")
                         else -> cloudFailure(e)
                     }
                 }
@@ -4604,8 +4907,31 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         return when (source) {
             PROVIDER_QQ -> qqApiSnapshot().searchCategory(query, category, offset, searchLyrics)
             PROVIDER_KUGOU -> kugouSearch(query, category, offset)
+            PROVIDER_BILIBILI -> bilibiliSearch(query, category, offset)
             else -> app.api.searchCategory(query, category, offset, searchLyrics)
         }
+    }
+
+    /** Bilibili 视频搜索：首版只保留综合/视频两类，结果按视频维度建立单曲。 */
+    private suspend fun bilibiliSearch(query: String, category: SearchCategory, offset: Int): CloudPage<MusicSearchHit> {
+        if (category != SearchCategory.ALL && category != SearchCategory.SONG) return CloudPage(emptyList(), offset, false)
+        val pageSize = 20
+        val page = offset.coerceAtLeast(0) / pageSize + 1
+        val result = withContext(Dispatchers.IO) { app.bilibili.searchVideos(query, page, pageSize) }
+        val hits = result.items.map { video ->
+            val song = app.bilibili.toSong(video, null)
+            MusicSearchHit(
+                id = video.aid,
+                kind = SearchCategory.SONG,
+                title = video.title,
+                subtitle = video.up,
+                artwork = song.artwork,
+                song = song,
+                artistId = video.upMid,
+                cloud = true,
+            )
+        }
+        return CloudPage(hits, offset + hits.size, result.hasMore && hits.isNotEmpty(), result.total.takeIf { it > 0 })
     }
 
     /** 酷狗概念版搜索：单曲 / 专辑 / 歌手 / 歌词，全部分类都走酷狗自己的接口。 */
@@ -5546,6 +5872,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val generation = cloudGeneration
         val isQq = playlist.provider == PROVIDER_QQ
         val isKugou = playlist.provider == PROVIDER_KUGOU
+        val isBilibili = playlist.provider == PROVIDER_BILIBILI
         val qqGen = qqGeneration
         cloudHomePlayJob?.cancel()
         cloudHomePlayJob = viewModelScope.launch {
@@ -5553,6 +5880,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 val page = when {
                     isQq -> app.qq.playlistSongs(playlist.id)
                     isKugou -> kugouPlaylistPage(content, playlist.remoteId.ifBlank { playlist.id.toString() })
+                    isBilibili -> bilibiliPlaylistPage(content)
                     else -> app.api.playlistSongs(playlist.id)
                 }
                 ensureActive()

@@ -97,6 +97,10 @@ internal fun CloudHubPage(
 ) {
     val user = model.account
     val settings = model.settings.value
+    if (settings.cloudSource == "bilibili") {
+        BilibiliHubPage(model, padding, openPage)
+        return
+    }
     val source = when {
         settings.kugouOnly -> "kugou"
         settings.cloudSource == "netease" || settings.cloudSource == "qq" || settings.cloudSource == "kugou" ->

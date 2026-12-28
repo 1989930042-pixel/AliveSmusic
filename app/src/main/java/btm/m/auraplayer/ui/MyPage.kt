@@ -62,6 +62,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private const val PROVIDER_NETEASE = "netease"
 private const val PROVIDER_QQ = "qq"
 private const val PROVIDER_KUGOU = "kugou"
+private const val PROVIDER_BILIBILI = "bilibili"
 
 private data class MyAction(
     val label: String,
@@ -146,19 +147,30 @@ internal fun MyPage(
             PROVIDER_KUGOU, tr("kugou_music", "酷狗概念版"), model.kugouAccount, model.kugouVipInfo,
             "kugou_login", qualityText(model.kugouQuality.level),
         ),
+        MyProviderState(
+            PROVIDER_BILIBILI, tr("bilibili_short", "哔哩哔哩"), model.bilibiliAccount, CloudVipInfo(),
+            "bilibili_login", tr("auto", "自动"),
+        ),
     )
     val fallbackProvider = when {
         model.account != null -> PROVIDER_NETEASE
         model.qqAccount != null -> PROVIDER_QQ
+        model.kugouAccount != null -> PROVIDER_KUGOU
+        model.bilibiliLoggedIn -> PROVIDER_BILIBILI
         else -> PROVIDER_KUGOU
     }
     val activeProvider = settings.cloudSource.takeIf {
-        it == PROVIDER_NETEASE || it == PROVIDER_QQ || it == PROVIDER_KUGOU
+        it == PROVIDER_NETEASE || it == PROVIDER_QQ || it == PROVIDER_KUGOU || it == PROVIDER_BILIBILI
     } ?: fallbackProvider
     val current = providers.firstOrNull { it.key == activeProvider } ?: providers.last()
     val isKugou = current.key == PROVIDER_KUGOU
+    val isBilibili = current.key == PROVIDER_BILIBILI
 
-    val actions = if (isKugou) listOf(
+    val actions = if (isBilibili) listOf(
+        MyAction(tr("bilibili_account", "B站账号"), MiuixIcons.Symbol.ContactsCircle.toImageVector()) { open("bilibili_login") },
+        MyAction(tr("history", "历史播放"), MiuixIcons.Symbol.Recent.toImageVector()) { model.openRecentPlayed() },
+        MyAction(tr("settings", "设置"), MiuixIcons.Symbol.Settings.toImageVector()) { open("settings") },
+    ) else if (isKugou) listOf(
         MyAction(tr("daily_recommend", "每日推荐"), MiuixIcons.Symbol.Music1.toImageVector()) { model.openKugouDaily() },
         MyAction(tr("new_songs", "新歌速递"), MiuixIcons.Symbol.Recent.toImageVector()) { model.openKugouNew() },
         MyAction(tr("settings", "设置"), MiuixIcons.Symbol.Settings.toImageVector()) { open("settings") },
@@ -194,12 +206,16 @@ internal fun MyPage(
                     model.refreshKugou(force = true)
                     model.refreshKugouLiked(force = true)
                 }
+                PROVIDER_BILIBILI -> model.refreshBilibili(force = true)
                 else -> {
                     model.refreshCloud()
                     model.refreshCloudHubExtras(force = true)
                 }
             }
-            snapshotFlow { model.cloudPlaylistsLoading || model.qqLoading || model.kugouLoading }.first { !it }
+            snapshotFlow {
+                model.cloudPlaylistsLoading || model.qqLoading || model.kugouLoading ||
+                    model.bilibiliHomeLoading || model.bilibiliPlaylistsLoading
+            }.first { !it }
             val elapsed = System.currentTimeMillis() - start
             if (elapsed < 350L) delay(350L - elapsed)
         } finally {

@@ -678,6 +678,7 @@ internal fun AuraHomeColdStartGateBinder(
             model.qqChartsLoading || model.qqDiscoverAlbumsLoading
         "kugou" -> model.kugouLoading || model.kugouHomeLoading ||
             model.kugouChartsLoading || model.kugouGuessLoading
+        "bilibili" -> model.bilibiliHomeLoading
         "local" -> !model.libraryReady
         else -> model.cloudHomeLoading
     }
@@ -693,6 +694,7 @@ internal fun AuraHomeColdStartGateBinder(
         "qq" -> model.qqRecommended.isNotEmpty() || model.qqPlaylists.isNotEmpty() || model.qqFailed
         "kugou" -> model.kugouRecommended.isNotEmpty() || model.kugouPlaylists.isNotEmpty() ||
             model.kugouDailySongs.isNotEmpty() || model.kugouNewSongs.isNotEmpty() || model.kugouFailed
+        "bilibili" -> model.bilibiliHomeSongs.isNotEmpty() || model.bilibiliHomeFailed
         "local" -> model.libraryReady
         else -> neteaseFirstScreenReady && (personalFmSettled || model.cloudHomeFailed)
     }

@@ -33,6 +33,7 @@ import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.AuraApplication
 import btm.m.auraplayer.R
 import btm.m.auraplayer.data.creditedArtists
+import btm.m.auraplayer.data.isBilibili
 import btm.m.auraplayer.data.isKugou
 import btm.m.auraplayer.data.isQq
 import btm.m.auraplayer.data.netease
@@ -81,6 +82,7 @@ internal fun PlayerActionsSheet(
     vocalSepInMoreSheet: Boolean,
     onAddToPlaylist: () -> Unit = {},
     onAudioOutput: () -> Unit = {},
+    onPickPart: (() -> Unit)? = null,
     dismiss: () -> Unit,
     openPage: (String) -> Unit,
     closePlayer: () -> Unit,
@@ -179,7 +181,7 @@ internal fun PlayerActionsSheet(
             divider()
             val group1Modifier = if (effectiveExpressive != null) Modifier.fillMaxWidth().padding(horizontal = 16.dp) else Modifier.fillMaxWidth()
             Column(group1Modifier, verticalArrangement = Arrangement.spacedBy(if (effectiveExpressive != null) 2.dp else 0.dp)) {
-                if (song.cloud) {
+                if (song.cloud && !song.isBilibili) {
                     if (song.netease) {
                         SongDownloadPreference(model, song, show, menuBackdrop, expressive = effectiveExpressive, position = SheetItemPosition.TOP)
                     }
@@ -195,8 +197,14 @@ internal fun PlayerActionsSheet(
                             if (isEmpty()) add(DropdownItem(if (model.qualityLoading) tr("loading", "加载中…") else tr("quality_unavailable", "此歌曲暂无可用音质"), enabled = false))
                         }), expressive = effectiveExpressive, position = if (song.netease) SheetItemPosition.MIDDLE else SheetItemPosition.TOP)
                 }
+                if (song.isBilibili && onPickPart != null) {
+                    action(MiuixIcons.Symbol.Playlist.toImageVector(), tr("bilibili_select_part", "选择分P"), position = SheetItemPosition.MIDDLE) {
+                        dismiss()
+                        onPickPart()
+                    }
+                }
                 action(MiuixIcons.Symbol.VolumeUp.toImageVector(), tr("audio_effects", "音效"), presetName(effectsState.current),
-                    position = if (song.cloud) SheetItemPosition.BOTTOM else SheetItemPosition.SINGLE) { dismiss(); closePlayer(); openPage("audio_effects") }
+                    position = if (song.cloud && !song.isBilibili) SheetItemPosition.BOTTOM else SheetItemPosition.SINGLE) { dismiss(); closePlayer(); openPage("audio_effects") }
             }
             divider()
             Column(group1Modifier, verticalArrangement = Arrangement.spacedBy(if (effectiveExpressive != null) 2.dp else 0.dp)) {

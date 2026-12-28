@@ -146,6 +146,8 @@ internal class ListeningProfileTracker(
             uri?.scheme == "aura" && uri.host == "netease" -> ListeningSource.NETEASE
             uri?.scheme == "aura" && uri.host == "qqmusic" -> ListeningSource.QQ
             songKey.startsWith("cloud:qq:") -> ListeningSource.QQ
+            uri?.scheme == "aura" && uri.host == "bilibili" -> ListeningSource.BILIBILI
+            songKey.startsWith("cloud:bilibili:") -> ListeningSource.BILIBILI
             songKey.startsWith("cloud:") -> ListeningSource.NETEASE
             else -> ListeningSource.LOCAL
         }
@@ -157,6 +159,7 @@ internal class ListeningProfileTracker(
                 ?: 0L
             ListeningSource.QQ -> songKey.removePrefix("cloud:qq:").toLongOrNull() ?: 0L
             ListeningSource.KUGOU -> 0L
+            ListeningSource.BILIBILI -> extras?.getLong("albumId") ?: 0L
             ListeningSource.LOCAL -> extras?.getLong("songId")
                 ?: uri?.lastPathSegment?.toLongOrNull()
                 ?: 0L

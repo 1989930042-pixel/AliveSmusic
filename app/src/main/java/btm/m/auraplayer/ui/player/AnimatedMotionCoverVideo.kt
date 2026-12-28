@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -28,8 +29,15 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import btm.m.auraplayer.data.CloudHttpClient
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.max
 
 private const val VISIBLE_PLAYBACK_ALPHA_THRESHOLD = 0.02f
@@ -45,15 +53,23 @@ internal fun AnimatedMotionCoverVideo(
     playing: Boolean,
     visibleAlpha: Float = 1f,
     modifier: Modifier = Modifier,
+    /** 非空时优先使用远程/普通 URI（如 Bilibili 视频流），忽略本地 videoPath。 */
+    remoteUrl: String? = null,
+    /** 提供音频当前进度（毫秒）时，让视频画面跟随播放/暂停/拖动同步。 */
+    positionProvider: (() -> Long)? = null,
 ) {
     val context = LocalContext.current
-    var firstFrameRendered by remember(videoPath) { mutableStateOf(false) }
+    val videoIdentity = remoteUrl?.takeIf { it.isNotBlank() } ?: videoPath
+    var firstFrameRendered by remember(videoIdentity) { mutableStateOf(false) }
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
 
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
+        val http = OkHttpDataSource.Factory(CloudHttpClient.media)
+        val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext, http)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        ExoPlayer.Builder(context.applicationContext, mediaSourceFactory).build().apply {
             repeatMode = Player.REPEAT_MODE_ONE
             volume = 0f
             trackSelectionParameters = trackSelectionParameters.buildUpon()
@@ -107,16 +123,50 @@ internal fun AnimatedMotionCoverVideo(
     val seamlessBusy = btm.m.auraplayer.ui.LocalSeamlessAnimationActive.current.value
     val playbackActive = playing && !seamlessBusy && effectiveAlpha > VISIBLE_PLAYBACK_ALPHA_THRESHOLD
 
-    LaunchedEffect(videoPath) {
+    LaunchedEffect(videoIdentity) {
         firstFrameRendered = false
-        val uri = Uri.fromFile(File(videoPath))
+        if (videoIdentity.isBlank()) return@LaunchedEffect
+        val uri = if (videoIdentity.startsWith("http://", ignoreCase = true) ||
+            videoIdentity.startsWith("https://", ignoreCase = true)
+        ) {
+            Uri.parse(videoIdentity)
+        } else {
+            Uri.fromFile(File(videoIdentity))
+        }
         exoPlayer.setMediaItem(MediaItem.fromUri(uri))
         exoPlayer.prepare()
         exoPlayer.playWhenReady = playbackActive
     }
 
-    LaunchedEffect(playbackActive) {
+    val latestPlaybackActive by rememberUpdatedState(playbackActive)
+    val latestPositionProvider by rememberUpdatedState(positionProvider)
+
+    LaunchedEffect(playbackActive, videoIdentity) {
         exoPlayer.playWhenReady = playbackActive
+        val provider = positionProvider
+        if (provider != null && videoIdentity.isNotBlank()) {
+            val target = provider()
+            if (target >= 0L && abs(exoPlayer.currentPosition - target) > 600L) {
+                exoPlayer.seekTo(target)
+            }
+        }
+    }
+
+    // 跟随音频进度：播放中容忍 1.5s 偏差，暂停/拖动时收紧到 350ms，保证画面与声音对齐。
+    LaunchedEffect(videoIdentity, positionProvider != null) {
+        val provider = latestPositionProvider ?: return@LaunchedEffect
+        while (isActive) {
+            if (exoPlayer.playbackState != Player.STATE_IDLE) {
+                val target = provider()
+                if (target >= 0L) {
+                    val tolerance = if (latestPlaybackActive) 1500L else 350L
+                    if (abs(exoPlayer.currentPosition - target) > tolerance) {
+                        exoPlayer.seekTo(target)
+                    }
+                }
+            }
+            delay(if (latestPlaybackActive) 450L else 220L)
+        }
     }
 
     Box(modifier.graphicsLayer { alpha = effectiveAlpha }) {

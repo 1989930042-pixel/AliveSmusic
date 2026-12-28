@@ -9,7 +9,11 @@ internal const val NETEASE_CLOUD_DRIVE_SOURCE = "netease_cloud_drive"
 
 /** 云歌单分页方向与页大小：默认倒序时从歌单末尾按页向前取，再按展示顺序追加到末尾。 */
 internal object CloudPlaylistPaging {
-    fun pageSize(provider: String): Int = if (provider == PROVIDER_KUGOU) 50 else 100
+    fun pageSize(provider: String): Int = when (provider) {
+        PROVIDER_KUGOU -> 50
+        PROVIDER_BILIBILI -> 20
+        else -> 100
+    }
 
     /** 倒序分页首屏起点取最后一个整页边界；QQ 自定义单页接口固定从 0 取整表。 */
     fun initialOffset(total: Int, provider: String, reversed: Boolean, singlePage: Boolean = false): Int {

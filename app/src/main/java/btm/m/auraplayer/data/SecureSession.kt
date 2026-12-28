@@ -25,6 +25,10 @@ class SecureSession(context: Context) {
     fun read(): String = readKey("cookie")
     fun readQq(): String = readKey("qqCookie")
     fun saveQq(cookie: String) = saveKey("qqCookie", cookie)
+    fun readBilibili(): String = readKey("bilibiliCookie")
+    fun saveBilibili(cookie: String) {
+        if (cookie.isBlank()) prefs.edit().remove("bilibiliCookie").apply() else saveKey("bilibiliCookie", cookie)
+    }
     private fun readKey(name: String): String = runCatching {
         val payload = prefs.getString(name, null) ?: return ""
         val parts = payload.split(':')

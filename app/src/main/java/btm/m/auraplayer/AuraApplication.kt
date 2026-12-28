@@ -76,6 +76,11 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
     lateinit var api: NeteaseApi; private set
     lateinit var qq: QqMusicApi; private set
     lateinit var kugou: KugouApi; private set
+    lateinit var bilibili: BilibiliApi; private set
+    @Volatile var bilibiliCookie: String = ""; private set
+    @Volatile var bilibiliMid: Long = 0L; private set
+    @Volatile var bilibiliNickname: String = ""; private set
+    @Volatile var bilibiliAvatar: String = ""; private set
     @Volatile var kugouCookie: String = ""; private set
     @Volatile var kugouNickname: String = ""; private set
     @Volatile var kugouAvatar: String = ""; private set
@@ -145,6 +150,13 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             kugouAvatar = prefs.getString("kugouAvatar", "").orEmpty()
         }
         kugou = KugouApi(this) { kugouCookie }
+        bilibiliCookie = session.readBilibili()
+        getSharedPreferences("aura.cloud", MODE_PRIVATE).let { prefs ->
+            bilibiliMid = prefs.getLong("bilibiliMid", 0L)
+            bilibiliNickname = prefs.getString("bilibiliNickname", "").orEmpty()
+            bilibiliAvatar = prefs.getString("bilibiliAvatar", "").orEmpty()
+        }
+        bilibili = BilibiliApi({ bilibiliCookie })
         I18n.initialize(this, settings.value.language)
         cutoutRing = CutoutRingSettings(this)
         desktopWidget = DesktopWidgetSettings(this)
@@ -157,6 +169,7 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             preferEmbeddedLyricsProvider = { nowPlaying.state.value.preferEmbeddedLyrics },
             lyricLibraryProvider = { lyricLibrary },
             preferLyricLibraryProvider = { nowPlaying.state.value.preferLyricLibrary },
+            bilibiliLyricsProvider = { song -> bilibili.fetchLyrics(song) },
         )
         floatingLyrics = FloatingLyricsSettings(this)
         floatingLyricsController = btm.m.auraplayer.ui.FloatingLyricsOverlayController(this, floatingLyrics)
@@ -307,6 +320,38 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             .remove("kugouNickname").remove("kugouAvatar").apply()
     }
 
+    /** Bilibili 登录 Cookie 使用 Android Keystore 加密保存；资料字段只存昵称/头像/mid。 */
+    fun saveBilibiliSession(cookieValue: String) {
+        val next = cookieValue.trim()
+        bilibiliCookie = next
+        session.saveBilibili(next)
+        bilibili.clearCaches()
+    }
+    fun saveBilibiliProfile(mid: Long, nickname: String, avatar: String) {
+        bilibiliMid = mid.coerceAtLeast(0L)
+        bilibiliNickname = nickname
+        bilibiliAvatar = avatar
+        getSharedPreferences("aura.cloud", MODE_PRIVATE).edit()
+            .putLong("bilibiliMid", bilibiliMid)
+            .putString("bilibiliNickname", nickname)
+            .putString("bilibiliAvatar", avatar)
+            .apply()
+    }
+    fun clearBilibiliSession() {
+        bilibiliCookie = ""
+        session.saveBilibili("")
+        bilibiliMid = 0L
+        bilibiliNickname = ""
+        bilibiliAvatar = ""
+        getSharedPreferences("aura.cloud", MODE_PRIVATE).edit()
+            .remove("bilibiliMid").remove("bilibiliNickname").remove("bilibiliAvatar").apply()
+        bilibili.clearCaches()
+    }
+    fun bilibiliAudioCacheScope(): String {
+        if (bilibiliMid > 0L) return "b$bilibiliMid"
+        val active = bilibiliCookie.trim()
+        return if (active.isNotEmpty()) "c${CloudMetadataCache.digest(active).take(12)}" else "guest"
+    }
     fun saveKugouProfile(nickname: String, avatar: String) {
         kugouNickname = nickname
         kugouAvatar = avatar

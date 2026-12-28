@@ -908,11 +908,12 @@ private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
     item(key = "cloud_general_display") {
         val value = model.settings.value
         Group(tr("cloud_general_display", "内容与显示")) {
-            val providerValues = listOf("netease", "qq", "kugou", "all")
+            val providerValues = listOf("netease", "qq", "kugou", "bilibili", "all")
             val providerLabels = listOf(
                 tr("netease", "网易云音乐"),
                 tr("qq_music", "QQ音乐"),
                 tr("kugou_music", "酷狗概念版"),
+                tr("bilibili", "哔哩哔哩"),
                 tr("all_cloud_sources", "全部（聚合）"),
             )
             val currentSource = value.cloudSource.takeIf { it in providerValues } ?: "kugou"

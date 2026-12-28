@@ -19,7 +19,7 @@ fun Song.creditedArtists(): List<SongArtist> = artists.ifEmpty {
  * 所以用之前必须按当前音源校验，不能盲信 extras。
  */
 fun SongArtist.fitsCloudProvider(provider: String): Boolean = when (provider) {
-    PROVIDER_KUGOU, PROVIDER_QQ -> id > 0L && remoteId.isNotBlank()
+    PROVIDER_KUGOU, PROVIDER_QQ, PROVIDER_BILIBILI -> id > 0L && remoteId.isNotBlank()
     else -> id > 0L && remoteId.isBlank()
 }
 
