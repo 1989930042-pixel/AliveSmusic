@@ -1205,8 +1205,16 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                             }
                             val contentPadding = auraContentPadding(padding, chromeSpace + settings.navigationOffsetDp.coerceAtLeast(0))
                             // 首页各横幅样式统一使用全宽列表容器，由各分区自己的 itemHorizontalPadding / rowContentPadding
-                            // 控制左右内距，避免沉浸玻璃与玻璃海报及其他样式里外双重边距不一致。
-                            val homeContentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding())
+                            // 控制左右内距，避免沉浸玻璃与玻璃海报及其他样式里外双重边距不一致；
+                            // 非沉浸样式仍沿用原来的顶部内距，不能因为统一左右边界把首页整体上移。
+                            val homeContentPadding = if (immersiveHomeBanner) {
+                                PaddingValues(bottom = contentPadding.calculateBottomPadding())
+                            } else {
+                                PaddingValues(
+                                    top = contentPadding.calculateTopPadding(),
+                                    bottom = contentPadding.calculateBottomPadding(),
+                                )
+                            }
                             // 首页内容整体上提一点，搜索框与卡片不要压着状态栏。
                             val immersiveTop = if (immersiveHomeBanner) {
                                 (padding.calculateTopPadding() - 20.dp).coerceAtLeast(0.dp)

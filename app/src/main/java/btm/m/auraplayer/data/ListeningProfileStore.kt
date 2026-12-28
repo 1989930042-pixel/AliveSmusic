@@ -305,8 +305,16 @@ data class ListeningArchiveSnapshot(
     val topAlbums: List<ArchiveAlbumStat>,
     val topArtists: List<ArchiveArtistStat> = emptyList(),
     val topPlaylists: List<ArchivePlaylistStat> = emptyList(),
+    /** 当前周期内听歌时长最高的星期，1=周一 … 7=周日；无记录时为 null。 */
+    val peakWeekday: Int? = null,
 ) {
     val isEmpty: Boolean get() = totalPlayCount <= 0 && totalDurationSec <= 0L && topSongs.isEmpty()
+}
+
+/** 返回听歌时长最高的星期（1=周一 … 7=周日）；全部为 0 时返回 null。 */
+internal fun peakWeekdayOf(weekdayDurations: LongArray): Int? {
+    if (weekdayDurations.size < 7 || weekdayDurations.all { it <= 0L }) return null
+    return weekdayDurations.indices.maxBy { weekdayDurations[it] } + 1
 }
 
 internal object ListeningProfileAggregator {
@@ -505,6 +513,7 @@ internal object ListeningProfileAggregator {
         val artistMap = LinkedHashMap<String, ArtistAcc>()
         val playlistMap = LinkedHashMap<String, PlaylistAcc>()
         val slotDurations = LongArray(4) // 0=morning, 1=afternoon, 2=evening, 3=late_night
+        val weekdayDurations = LongArray(7) // 0=Monday … 6=Sunday
         var totalDurationSec = 0L
         var totalPlayCount = 0
 
@@ -519,7 +528,8 @@ internal object ListeningProfileAggregator {
             totalPlayCount += extraCount
 
             if (record.timestampMs > 0L) {
-                val hour = Instant.ofEpochMilli(record.timestampMs).atZone(zone).hour
+                val zoned = Instant.ofEpochMilli(record.timestampMs).atZone(zone)
+                val hour = zoned.hour
                 val slotIndex = when (hour) {
                     in 5..11 -> 0
                     in 12..17 -> 1
@@ -527,6 +537,7 @@ internal object ListeningProfileAggregator {
                     else -> 3
                 }
                 slotDurations[slotIndex] += addedDuration
+                weekdayDurations[zoned.dayOfWeek.value - 1] += addedDuration
             }
 
             val resolvedSong = if (record.source == ListeningSource.LOCAL) {
@@ -634,6 +645,8 @@ internal object ListeningProfileAggregator {
             }
         }
 
+        val peakWeekday = peakWeekdayOf(weekdayDurations)
+
         val topSongs = songMap.values
             .sortedWith(compareByDescending<SongAcc> { it.playCount }.thenByDescending { it.durationSec })
             .take(topSongsLimit.coerceIn(1, 20))
@@ -705,6 +718,7 @@ internal object ListeningProfileAggregator {
             topAlbums = topAlbums,
             topArtists = topArtists,
             topPlaylists = topPlaylists,
+            peakWeekday = peakWeekday,
         )
     }
 }

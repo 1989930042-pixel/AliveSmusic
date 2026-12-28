@@ -185,7 +185,7 @@ internal fun AppPage(
                 if (uiStyle == AppUiStyle.MATERIAL) {
                     Box(Modifier.fillMaxWidth()) {
                         AuraTopBlurBand(
-                            backdrop = if (liteChrome) null else topBandBackdrop,
+                            backdrop = topBandBackdrop,
                             strength = bandStrength,
                             modifier = Modifier.align(Alignment.TopCenter),
                         )
@@ -193,7 +193,7 @@ internal fun AppPage(
                     }
                 } else {
                     ProgressiveTopBarMaterial(
-                        topBandBackdrop = if (liteChrome) null else topBandBackdrop,
+                        topBandBackdrop = topBandBackdrop,
                         bandStrength = bandStrength,
                     ) { hiddenTopBarContent() }
                 }
@@ -204,7 +204,7 @@ internal fun AppPage(
                     val hasNav = navigationIcon != null || onBack != null
                     Box(Modifier.fillMaxWidth().padding(start = railInset)) {
                         AuraTopBlurBand(
-                            backdrop = if (liteChrome) null else topBandBackdrop,
+                            backdrop = topBandBackdrop,
                             strength = { glassVisibility.value },
                             modifier = Modifier.align(Alignment.TopCenter),
                         )
@@ -291,7 +291,7 @@ internal fun AppPage(
                     }
                 } else {
                     ProgressiveTopBarMaterial(
-                        topBandBackdrop = if (liteChrome) null else topBandBackdrop,
+                        topBandBackdrop = topBandBackdrop,
                         bandStrength = { glassVisibility.value },
                     ) {
                         Column(Modifier.fillMaxWidth().padding(start = railInset)) {
@@ -369,7 +369,9 @@ internal fun AppPage(
     ) { padding ->
         // Legacy pages already record their background above. A LayerBackdrop must
         // have a single writer; recording content into it too includes its readers.
-        val baseContentModifier = if (liteChrome) Modifier.fillMaxSize() else Modifier.fillMaxSize().then(
+        // 轻量顶栏期间仍要保持 page backdrop 录制：顶部模糊带继续从它实时采样，
+        // 不能因为一镜展开的 liteChrome 让顶部模糊带没有内容可采样而消失。
+        val baseContentModifier = Modifier.fillMaxSize().then(
             if (useLegacyTopBarBackdrop && pageBackground != null) Modifier else Modifier.layerBackdrop(backdrop)
         )
         val contentModifier = if (!liteChrome && couiBackdrop != null) baseContentModifier.couiBackdrop(couiBackdrop) else baseContentModifier

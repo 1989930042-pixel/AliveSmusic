@@ -2,14 +2,12 @@
 package btm.m.auraplayer.ui
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,10 +16,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,11 +34,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -103,6 +105,53 @@ internal fun durationFigure(totalSeconds: Long): Pair<String, String> {
     }
 }
 
+/** 周期主题色：年度暖桃橙、月度冰蓝、本周紫靛；海报纸质背景也复用同一套周期语义。 */
+internal data class StatsPagePalette(
+    val accentA: Color,
+    val accentB: Color,
+    val cardStart: Color,
+    val cardMid: Color,
+    val cardEnd: Color,
+)
+
+internal fun statsPagePalette(period: ArchivePeriod): StatsPagePalette = when (period) {
+    ArchivePeriod.YEAR -> StatsPagePalette(
+        accentA = Color(0xFFFFD38A),
+        accentB = Color(0xFFFFAF9B),
+        cardStart = Color(0xFFFFB36B),
+        cardMid = Color(0xFFF07162),
+        cardEnd = Color(0xFFB93E6D),
+    )
+    ArchivePeriod.MONTH -> StatsPagePalette(
+        accentA = Color(0xFFA9F0FF),
+        accentB = Color(0xFF95B8FF),
+        cardStart = Color(0xFF8FE1FF),
+        cardMid = Color(0xFF4C9FE6),
+        cardEnd = Color(0xFF3E5BC8),
+    )
+    ArchivePeriod.WEEK -> StatsPagePalette(
+        accentA = Color(0xFFD7C7FF),
+        accentB = Color(0xFFFFB3DD),
+        cardStart = Color(0xFFB49AFF),
+        cardMid = Color(0xFF7E66E8),
+        cardEnd = Color(0xFF4746B5),
+    )
+    ArchivePeriod.DAY -> StatsPagePalette(
+        accentA = Color(0xFFBCE7FF),
+        accentB = Color(0xFFC9C4FF),
+        cardStart = Color(0xFF7FC8F5),
+        cardMid = Color(0xFF5A7FE0),
+        cardEnd = Color(0xFF4A46B4),
+    )
+    ArchivePeriod.ALL -> StatsPagePalette(
+        accentA = Color(0xFFD5CEFF),
+        accentB = Color(0xFFFFC8D8),
+        cardStart = Color(0xFF8C87E8),
+        cardMid = Color(0xFF6A5BC4),
+        cardEnd = Color(0xFF40357F),
+    )
+}
+
 @Composable
 internal fun ListeningStatsPage(
     model: AuraViewModel,
@@ -129,6 +178,8 @@ internal fun ListeningStatsPage(
     val localSongs = model.songs
 
     LaunchedEffect(selectedPeriod, profileRev, neteaseRev, historyRev, localSongs.size, userId) {
+        // 切换周期时先清掉旧周期快照，避免页面配色/文案与旧数据短暂错配，也防止海报误导出上一周期。
+        if (snapshot?.period != selectedPeriod) snapshot = null
         snapshot = withContext(Dispatchers.IO) {
             ListeningProfileAggregator.aggregate(
                 profileRecords = model.app.listeningProfileStore.allRecords(),
@@ -139,7 +190,7 @@ internal fun ListeningStatsPage(
                 sources = ListeningSource.ALL_SET,
                 topSongsLimit = 3,
                 topAlbumsLimit = 2,
-                topArtistsLimit = 2,
+                topArtistsLimit = 6,
                 topPlaylistsLimit = 2,
                 allTimeLabel = tr("sidebar_date_all_time", "全部记录"),
             )
@@ -156,9 +207,10 @@ internal fun ListeningStatsPage(
             onPosterRequestConsumed()
         }
     }
-    LaunchedEffect(pendingPoster, snapshot) {
+    LaunchedEffect(pendingPoster, snapshot, selectedPeriod) {
         if (!pendingPoster) return@LaunchedEffect
         val data = snapshot ?: return@LaunchedEffect
+        if (data.period != selectedPeriod) return@LaunchedEffect
         pendingPoster = false
         if (data.isEmpty) {
             Toast.makeText(context, "当前周期还没有听歌记录，先去听几首歌吧", Toast.LENGTH_SHORT).show()
@@ -169,18 +221,19 @@ internal fun ListeningStatsPage(
 
     val avatarUri = settings.localAvatarPath.ifBlank { model.account?.avatar.orEmpty() }
     val displayName = settings.localUserName.ifBlank { model.account?.nickname.orEmpty() }.ifBlank { "AliveSmusic 用户" }
+    val palette = statsPagePalette(selectedPeriod)
 
     Box(Modifier.fillMaxSize()) {
-        // 统一页面的轻背景：顶部一层很淡的主题色光晕，不再堆叠高饱和大色块。
+        // 周期主题光晕铺底：年度暖橙、月度冰蓝、本周紫靛，整页只保留这一层淡色氛围。
         Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(280.dp)
+                .height(340.dp)
                 .background(
                     Brush.verticalGradient(
-                        0f to colors.primary.copy(alpha = if (isDark) 0.16f else 0.09f),
-                        0.55f to colors.secondary.copy(alpha = if (isDark) 0.07f else 0.04f),
+                        0f to palette.cardMid.copy(alpha = if (isDark) 0.20f else 0.12f),
+                        0.55f to palette.cardEnd.copy(alpha = if (isDark) 0.10f else 0.05f),
                         1f to Color.Transparent,
                     ),
                 ),
@@ -197,7 +250,10 @@ internal fun ListeningStatsPage(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "period") {
-                StatsPeriodBar(selected = selectedPeriod, onSelect = { selectedPeriod = it })
+                StatsPeriodBar(
+                    selected = selectedPeriod,
+                    onSelect = { selectedPeriod = it },
+                )
             }
 
             val data = snapshot
@@ -210,10 +266,6 @@ internal fun ListeningStatsPage(
                     }
                 }
                 return@WheelLazyColumn
-            }
-
-            item(key = "hero") {
-                StatsHeroCard(snapshot = data, period = selectedPeriod)
             }
 
             if (data.isEmpty) {
@@ -229,39 +281,56 @@ internal fun ListeningStatsPage(
                 return@WheelLazyColumn
             }
 
-            item(key = "grid_artist_playlist") {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    StatsArtistCard(
+            item(key = "persona_hero") {
+                StatsPersonaHeroCard(
+                    snapshot = data,
+                    mbti = mbti,
+                    period = selectedPeriod,
+                    palette = palette,
+                    onPlaySong = { index ->
+                        val songs = data.topSongs.map { it.song }
+                        if (index in songs.indices) model.playFromListTap(songs, index)
+                    },
+                    onPlayArtist = { artist -> model.playFromListTap(listOf(artist.representativeSong), 0) },
+                )
+            }
+
+            if (data.topArtists.isNotEmpty()) {
+                item(key = "artist_orbit") {
+                    StatsArtistOrbitCard(
                         snapshot = data,
                         period = selectedPeriod,
-                        modifier = Modifier.weight(1f),
-                    ) { artist -> model.playFromListTap(listOf(artist.representativeSong), 0) }
-                    StatsPlaylistCard(
-                        snapshot = data,
-                        modifier = Modifier.weight(1f),
-                    ) { playlist -> model.playFromListTap(listOf(playlist.representativeSong), 0) }
+                        onPlay = { artist -> model.playFromListTap(listOf(artist.representativeSong), 0) },
+                    )
                 }
             }
 
             item(key = "songs") {
-                StatsTopSongsCard(data) { index ->
-                    val songs = data.topSongs.take(3).map { it.song }
-                    if (index in songs.indices) model.playFromListTap(songs, index)
-                }
+                StatsTopSongsCard(
+                    snapshot = data,
+                    period = selectedPeriod,
+                    onPlay = { index ->
+                        val songs = data.topSongs.take(3).map { it.song }
+                        if (index in songs.indices) model.playFromListTap(songs, index)
+                    },
+                )
             }
 
-            item(key = "rhythm_mbti") {
+            item(key = "collection_rhythm") {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    StatsRhythmCard(data, modifier = Modifier.weight(1f))
-                    StatsMbtiBadgeCard(mbti, modifier = Modifier.weight(1f))
+                    StatsPlaylistCard(
+                        snapshot = data,
+                        period = selectedPeriod,
+                        modifier = Modifier.weight(1f),
+                    ) { playlist -> model.playFromListTap(listOf(playlist.representativeSong), 0) }
+                    StatsRhythmCard(
+                        snapshot = data,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
 
@@ -289,11 +358,11 @@ internal fun ListeningStatsPage(
     }
 }
 
-/** 与其他页面一致的玻璃卡片：surfaceContainer 半透明材质 + 统一 22.5dp 圆角，不再用高对比渐变描边。 */
+/** 与其他页面一致的玻璃卡片：surfaceContainer 半透明材质 + 统一 22.5dp 圆角。 */
 @Composable
 private fun StatsCard(
     modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
     val dark = colors.surface.luminance() < 0.5f
@@ -304,12 +373,15 @@ private fun StatsCard(
         insideMargin = PaddingValues(0.dp),
         colors = CardDefaults.defaultColors(color = container),
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) { content() }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), content = content)
     }
 }
 
 @Composable
-private fun StatsPeriodBar(selected: ArchivePeriod, onSelect: (ArchivePeriod) -> Unit) {
+private fun StatsPeriodBar(
+    selected: ArchivePeriod,
+    onSelect: (ArchivePeriod) -> Unit,
+) {
     val colors = MiuixTheme.colorScheme
     val dark = colors.surface.luminance() < 0.5f
     val shape = RoundedCornerShape(18.dp)
@@ -323,12 +395,10 @@ private fun StatsPeriodBar(selected: ArchivePeriod, onSelect: (ArchivePeriod) ->
     ) {
         statsPeriods.forEach { period ->
             val active = period == selected
-            val bg by animateColorAsState(
-                if (active) colors.primary else Color.Transparent,
-                animationSpec = tween(220), label = "stats-period-bg",
-            )
+            val activePalette = remember(period) { statsPagePalette(period) }
+            val bg = if (active) Brush.horizontalGradient(listOf(activePalette.cardStart, activePalette.cardEnd)) else null
             val fg by animateColorAsState(
-                if (active) colors.onPrimary else colors.onSurfaceVariantSummary,
+                if (active) Color.White else colors.onSurfaceVariantSummary,
                 animationSpec = tween(220), label = "stats-period-fg",
             )
             Box(
@@ -336,7 +406,7 @@ private fun StatsPeriodBar(selected: ArchivePeriod, onSelect: (ArchivePeriod) ->
                     .weight(1f)
                     .height(34.dp)
                     .clip(RoundedCornerShape(15.dp))
-                    .background(bg)
+                    .then(if (bg != null) Modifier.background(bg) else Modifier)
                     .clickable { onSelect(period) },
                 contentAlignment = Alignment.Center,
             ) {
@@ -352,213 +422,518 @@ private fun StatsPeriodBar(selected: ArchivePeriod, onSelect: (ArchivePeriod) ->
 }
 
 @Composable
-private fun StatsHeroCard(snapshot: ListeningArchiveSnapshot, period: ArchivePeriod) {
-    val colors = MiuixTheme.colorScheme
-    val (figure, unit) = remember(snapshot.totalDurationSec) { durationFigure(snapshot.totalDurationSec) }
-    StatsCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                snapshot.dateLabel.takeIf { it.isNotBlank() } ?: statsPeriodLongLabel(period),
-                fontSize = 12.sp,
-                color = colors.onSurfaceVariantSummary,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                "全音源聚合",
-                fontSize = 11.sp,
-                color = colors.primary,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(colors.primary.copy(alpha = 0.11f))
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        AnimatedContent(
-            targetState = snapshot.totalDurationSec,
-            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(140)) },
-            label = "stats-duration",
-        ) { duration ->
-            val parts = durationFigure(duration)
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    parts.first,
-                    fontSize = 52.sp,
-                    lineHeight = 54.sp,
-                    fontWeight = FontWeight.Black,
-                    color = colors.onSurface,
-                    letterSpacing = (-1.5).sp,
-                )
-                Text(
-                    parts.second,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text("听歌时长", fontSize = 12.sp, color = colors.onSurfaceVariantSummary)
-        Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatsMetricPill("播放", "${snapshot.totalPlayCount} 次", Modifier.weight(1f))
-            StatsMetricPill("歌曲", "${snapshot.uniqueTrackCount} 首", Modifier.weight(1f))
-            StatsMetricPill("高峰", statsTimeSlotLabel(snapshot.peakTimeSlot), Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun StatsMetricPill(label: String, value: String, modifier: Modifier = Modifier) {
-    val colors = MiuixTheme.colorScheme
-    Column(
-        modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surface.copy(alpha = 0.34f))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-    ) {
-        Text(value, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        Spacer(Modifier.height(1.dp))
-        Text(label, fontSize = 10.sp, color = colors.onSurfaceVariantSummary)
-    }
-}
-
-@Composable
-private fun StatsArtistCard(
+private fun StatsPersonaHeroCard(
     snapshot: ListeningArchiveSnapshot,
+    mbti: ListeningMbtiResult?,
     period: ArchivePeriod,
-    modifier: Modifier = Modifier,
-    onPlay: (ArchiveArtistStat) -> Unit,
+    palette: StatsPagePalette,
+    onPlaySong: (Int) -> Unit,
+    onPlayArtist: (ArchiveArtistStat) -> Unit,
 ) {
-    val colors = MiuixTheme.colorScheme
-    val top = snapshot.topArtists.firstOrNull()
-    StatsCard(modifier) {
-        Text(
-            if (period == ArchivePeriod.YEAR) "年度歌手" else "最常听歌手",
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.onSurfaceVariantSummary,
-        )
-        Spacer(Modifier.height(10.dp))
-        if (top == null) {
-            Text("暂无记录", fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
-        } else {
-            Box(
-                Modifier.fillMaxWidth().aspectRatio(1.35f).clip(RoundedCornerShape(16.dp)).clickable { onPlay(top) },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (top.artwork.isNotBlank()) {
-                    Artwork(top.artwork, Modifier.fillMaxSize(), circular = false)
-                } else {
-                    Box(
-                        Modifier.fillMaxSize().background(colors.secondary.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(top.name.take(1), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = colors.secondary)
-                    }
-                }
-            }
-            Spacer(Modifier.height(9.dp))
-            Text(top.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(2.dp))
-            Text("${top.playCount} 次播放", fontSize = 11.sp, color = colors.onSurfaceVariantSummary)
-            Spacer(Modifier.height(2.dp))
-            Text(
-                top.representativeSong.title,
-                fontSize = 11.sp,
-                color = colors.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    val copy = remember(snapshot) { statsPosterCopy(snapshot) }
+    val white = Color.White
+    val shape = RoundedCornerShape(28.dp)
+    val (figure, unit) = remember(snapshot.totalDurationSec) { durationFigure(snapshot.totalDurationSec) }
+    val topSong = snapshot.topSongs.firstOrNull()
+    val topArtist = snapshot.topArtists.firstOrNull()
+    val activeTime = remember(snapshot) { statsActiveTimeLabel(snapshot) }
+    val activeEnglish = remember(snapshot) { statsActiveTimeEnglish(snapshot) }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(palette.cardStart, palette.cardMid, palette.cardEnd))),
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(listOf(palette.accentA.copy(alpha = 0.34f), Color.Transparent), center = Offset(size.width * 0.12f, size.height * 0.08f), radius = size.width * 0.68f),
+                radius = size.width * 0.68f,
+                center = Offset(size.width * 0.12f, size.height * 0.08f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.24f), Color.Transparent), center = Offset(size.width * 0.94f, size.height * 0.78f), radius = size.width * 0.62f),
+                radius = size.width * 0.62f,
+                center = Offset(size.width * 0.94f, size.height * 0.78f),
+            )
+            drawArc(
+                color = white.copy(alpha = 0.13f),
+                startAngle = 198f,
+                sweepAngle = 110f,
+                useCenter = false,
+                topLeft = Offset(size.width * 0.52f, -size.height * 0.16f),
+                size = Size(size.width * 0.92f, size.width * 0.92f),
+                style = Stroke(width = 1.2.dp.toPx()),
             )
         }
-    }
-}
 
-@Composable
-private fun StatsPlaylistCard(
-    snapshot: ListeningArchiveSnapshot,
-    modifier: Modifier = Modifier,
-    onPlay: (ArchivePlaylistStat) -> Unit,
-) {
-    val colors = MiuixTheme.colorScheme
-    val topPlaylist = snapshot.topPlaylists.firstOrNull()
-    val topAlbum = snapshot.topAlbums.firstOrNull()
-    StatsCard(modifier) {
-        Text(
-            if (topPlaylist != null || topAlbum == null) "最常听歌单" else "最常听专辑",
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.onSurfaceVariantSummary,
-        )
-        Spacer(Modifier.height(10.dp))
-        when {
-            topPlaylist != null -> {
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(1.35f).clip(RoundedCornerShape(16.dp)).clickable { onPlay(topPlaylist) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (topPlaylist.artwork.isNotBlank()) {
-                        Artwork(topPlaylist.artwork, Modifier.fillMaxSize(), circular = false)
-                    } else {
-                        Box(
-                            Modifier.fillMaxSize().background(colors.primary.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(topPlaylist.title.take(1), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = colors.primary)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(9.dp))
-                Text(topPlaylist.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(2.dp))
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${listeningSourceShortLabel(topPlaylist.source)} · ${topPlaylist.playCount} 次播放",
+                    "${copy.badge}音乐人格",
+                    color = white.copy(alpha = 0.88f),
                     fontSize = 11.sp,
-                    color = colors.onSurfaceVariantSummary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(CircleShape).background(white.copy(alpha = 0.16f)).padding(horizontal = 9.dp, vertical = 4.dp),
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.weight(1f))
                 Text(
-                    topPlaylist.representativeSong.title,
-                    fontSize = 11.sp,
-                    color = colors.primary,
+                    snapshot.dateLabel.ifBlank { statsPeriodLongLabel(period) },
+                    color = white.copy(alpha = 0.62f),
+                    fontSize = 10.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            topAlbum != null -> {
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(1.35f).clip(RoundedCornerShape(16.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (topAlbum.artwork.isNotBlank()) {
-                        Artwork(topAlbum.artwork, Modifier.fillMaxSize(), circular = false)
-                    } else {
-                        Box(
-                            Modifier.fillMaxSize().background(colors.primary.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(topAlbum.title.take(1), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = colors.primary)
+
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "MY MUSIC PERSONA",
+                        color = white.copy(alpha = 0.68f),
+                        fontSize = 9.sp,
+                        letterSpacing = 1.8.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (mbti != null) {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                mbti.type,
+                                color = white,
+                                fontSize = 43.sp,
+                                lineHeight = 44.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 0.5.sp,
+                            )
+                            Text(
+                                "· ${mbti.title}",
+                                color = white,
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 4.dp, bottom = 5.dp),
+                            )
                         }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            mbti.tagline,
+                            color = white.copy(alpha = 0.84f),
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${copy.badge}听歌",
+                            color = white,
+                            fontSize = 28.sp,
+                            lineHeight = 31.sp,
+                            fontWeight = FontWeight.Black,
+                        )
+                        Text(
+                            "$activeTime · 全音源聚合",
+                            color = white.copy(alpha = 0.78f),
+                            fontSize = 11.sp,
+                        )
                     }
                 }
-                Spacer(Modifier.height(9.dp))
-                Text(topAlbum.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(2.dp))
-                Text(topAlbum.artist, fontSize = 11.sp, color = colors.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.width(8.dp))
+                StatsVinylDisc(
+                    modifier = Modifier.size(96.dp),
+                    discColor = Color(0xFF11111B),
+                    grooveColor = white.copy(alpha = 0.15f),
+                    rimColor = white.copy(alpha = 0.28f),
+                ) {
+                    val cover = topSong?.song?.artwork?.takeIf { it.isNotBlank() }
+                        ?: topArtist?.artwork?.takeIf { it.isNotBlank() }
+                    if (cover != null) {
+                        Artwork(cover, Modifier.fillMaxSize(), circular = true)
+                    } else {
+                        Text(
+                            (topSong?.song?.title ?: topArtist?.name ?: "♪").take(1),
+                            color = white,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Black,
+                        )
+                    }
+                }
             }
-            else -> Text("暂无记录", fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
+
+            if (mbti != null) {
+                Spacer(Modifier.height(11.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    mbti.axes.take(3).forEach { axis ->
+                        Text(
+                            "${axis.dominantPercent}% ${axis.dominantLabel}",
+                            color = white.copy(alpha = 0.94f),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(white.copy(alpha = 0.15f))
+                                .border(0.7.dp, white.copy(alpha = 0.16f), CircleShape)
+                                .padding(horizontal = 5.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(white.copy(alpha = 0.12f))
+                    .padding(horizontal = 11.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HeroMetric("听歌时长", "$figure $unit", Modifier.weight(1f))
+                    HeroMetric("播放次数", "${snapshot.totalPlayCount} 次", Modifier.weight(1f))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HeroMetric("歌曲数量", "${snapshot.uniqueTrackCount} 首", Modifier.weight(1f))
+                    HeroMetric(copy.activeLabel, activeTime, Modifier.weight(1f))
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HeroPick(
+                    label = copy.topSongLabel,
+                    title = topSong?.song?.title ?: "暂无记录",
+                    subtitle = topSong?.song?.artist.orEmpty(),
+                    artwork = topSong?.song?.artwork.orEmpty(),
+                    onClick = { if (topSong != null) onPlaySong(0) },
+                    modifier = Modifier.weight(1f),
+                )
+                HeroPick(
+                    label = copy.topArtistLabel,
+                    title = topArtist?.name ?: "暂无记录",
+                    subtitle = topArtist?.let { "${it.playCount} 次播放" }.orEmpty(),
+                    artwork = topArtist?.artwork.orEmpty(),
+                    onClick = { if (topArtist != null) onPlayArtist(topArtist) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    copy.activeLabel,
+                    color = white.copy(alpha = 0.62f),
+                    fontSize = 9.5.sp,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    activeTime,
+                    color = white,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.weight(1f))
+                if (activeEnglish.isNotBlank()) {
+                    Text(
+                        activeEnglish,
+                        color = white.copy(alpha = 0.60f),
+                        fontSize = 8.5.sp,
+                        letterSpacing = 0.8.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun StatsTopSongsCard(snapshot: ListeningArchiveSnapshot, onPlay: (Int) -> Unit) {
+private fun HeroMetric(label: String, value: String, modifier: Modifier = Modifier) {
+    val white = Color.White
+    Column(modifier) {
+        Text(label, color = white.copy(alpha = 0.62f), fontSize = 9.sp, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Text(value, color = white, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun HeroPick(
+    label: String,
+    title: String,
+    subtitle: String,
+    artwork: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val white = Color.White
+    Column(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(white.copy(alpha = 0.11f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+    ) {
+        Text(label, color = white.copy(alpha = 0.64f), fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(5.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            StatsArtworkBox(artwork, 34.dp, 10.dp, fallbackText = title.take(1))
+            Column(Modifier.padding(start = 7.dp).weight(1f)) {
+                Text(title, color = white, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotBlank()) {
+                    Text(subtitle, color = white.copy(alpha = 0.62f), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatsArtworkBox(
+    artwork: String,
+    size: androidx.compose.ui.unit.Dp,
+    radius: androidx.compose.ui.unit.Dp,
+    fallbackText: String,
+    modifier: Modifier = Modifier,
+) {
+    val white = Color.White
+    Box(
+        modifier.size(size).clip(RoundedCornerShape(radius)).background(white.copy(alpha = 0.18f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (artwork.isNotBlank()) {
+            Artwork(artwork, Modifier.fillMaxSize(), circular = false)
+        } else {
+            Text(fallbackText.ifBlank { "♪" }, color = white, fontSize = (size.value * 0.4f).sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun StatsArtistOrbitCard(
+    snapshot: ListeningArchiveSnapshot,
+    period: ArchivePeriod,
+    onPlay: (ArchiveArtistStat) -> Unit,
+) {
+    val white = Color.White
+    val copy = remember(snapshot) { statsPosterCopy(snapshot) }
+    val artists = snapshot.topArtists.take(5)
+    val deepTop = Color(0xFF06132D)
+    val deepMid = Color(0xFF0B2148)
+    val deepEnd = Color(0xFF123F79)
+    val cyan = Color(0xFF8DE8FF)
+    val shape = RoundedCornerShape(26.dp)
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(deepTop, deepMid, deepEnd))),
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            // 星河光晕与轨道线：不引入逐帧动画，绘制成本只发生在滚动重组时。
+            drawCircle(
+                brush = Brush.radialGradient(listOf(Color(0xFF2C7DFF).copy(alpha = 0.34f), Color.Transparent), center = Offset(size.width * 0.16f, size.height * 0.58f), radius = size.width * 0.58f),
+                radius = size.width * 0.58f,
+                center = Offset(size.width * 0.16f, size.height * 0.58f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(listOf(Color(0xFF8C5BFF).copy(alpha = 0.24f), Color.Transparent), center = Offset(size.width * 0.78f, size.height * 0.10f), radius = size.width * 0.52f),
+                radius = size.width * 0.52f,
+                center = Offset(size.width * 0.78f, size.height * 0.10f),
+            )
+            for (index in 0 until 46) {
+                val fx = ((index * 37 + 11) % 101) / 101f
+                val fy = ((index * 59 + 7) % 97) / 97f
+                val alpha = 0.14f + (index % 5) * 0.055f
+                drawCircle(
+                    color = white.copy(alpha = alpha),
+                    radius = (1f + (index % 3)) * 0.75.dp.toPx(),
+                    center = Offset(size.width * fx, size.height * fy),
+                )
+            }
+            val orbitCenter = Offset(size.width * 0.14f, size.height * 0.54f)
+            listOf(0.52f, 0.74f, 0.96f, 1.18f).forEachIndexed { index, scale ->
+                val radius = size.width * scale * 0.52f
+                drawArc(
+                    color = (if (index % 2 == 0) cyan else Color(0xFFB69CFF)).copy(alpha = 0.24f - index * 0.03f),
+                    startAngle = 286f,
+                    sweepAngle = 118f,
+                    useCenter = false,
+                    topLeft = Offset(orbitCenter.x - radius, orbitCenter.y - radius),
+                    size = Size(radius * 2f, radius * 2f),
+                    style = Stroke(width = (1.dp + if (index == 1) 0.6.dp else 0.dp).toPx()),
+                )
+            }
+            // 右侧轻微暗化，保证文字可读性。
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    0f to Color.Transparent,
+                    0.42f to Color(0xFF06132D).copy(alpha = 0.34f),
+                    1f to Color(0xFF06132D).copy(alpha = 0.62f),
+                ),
+            )
+        }
+
+        Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        copy.rankTitle,
+                        color = white,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (period == ArchivePeriod.YEAR) "来自全年听歌时长的轨道排行" else "${snapshot.dateLabel.ifBlank { statsPeriodLongLabel(period) }} · 全音源聚合",
+                        color = white.copy(alpha = 0.55f),
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    "TOP ${artists.size}",
+                    color = cyan,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.clip(CircleShape).background(cyan.copy(alpha = 0.13f)).border(0.6.dp, cyan.copy(alpha = 0.24f), CircleShape).padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth().height(166.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.width(104.dp).height(166.dp)) {
+                    // 左侧沿弧线排布的前三名头像节点，与右侧榜单共用同一组歌手数据。
+                    OrbitAvatar(artists.getOrNull(0), 52.dp, 44.dp, 10.dp, cyan, onClick = onPlay)
+                    OrbitAvatar(artists.getOrNull(1), 40.dp, 6.dp, 56.dp, Color(0xFFB69CFF), onClick = onPlay)
+                    OrbitAvatar(artists.getOrNull(2), 34.dp, 48.dp, 114.dp, Color(0xFFFFB5D9), onClick = onPlay)
+                }
+                Column(Modifier.weight(1f).padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    artists.forEachIndexed { index, artist ->
+                        val rankColor = when (index) {
+                            0 -> Color(0xFFFFD27D)
+                            1 -> cyan
+                            2 -> Color(0xFFD7C7FF)
+                            else -> white.copy(alpha = 0.42f)
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onPlay(artist) }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                (index + 1).toString().padStart(2, '0'),
+                                color = rankColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                modifier = Modifier.width(22.dp),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    artist.name,
+                                    color = white,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (index == 0) FontWeight.Bold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (index == 0 && artist.representativeSong.title.isNotBlank()) {
+                                    Text(
+                                        artist.representativeSong.title,
+                                        color = white.copy(alpha = 0.50f),
+                                        fontSize = 8.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    "${artist.playCount} 次",
+                                    color = white.copy(alpha = 0.86f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    formatStatsShortDuration(artist.durationSec),
+                                    color = white.copy(alpha = 0.42f),
+                                    fontSize = 8.5.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrbitAvatar(
+    artist: ArchiveArtistStat?,
+    size: androidx.compose.ui.unit.Dp,
+    x: androidx.compose.ui.unit.Dp,
+    y: androidx.compose.ui.unit.Dp,
+    ring: Color,
+    onClick: (ArchiveArtistStat) -> Unit,
+) {
+    if (artist == null) return
+    val white = Color.White
+    Box(
+        Modifier
+            .offset(x = x, y = y)
+            .size(size)
+            .clip(CircleShape)
+            .background(Brush.linearGradient(listOf(ring.copy(alpha = 0.78f), Color(0xFF233A70))))
+            .border(1.4.dp, white.copy(alpha = 0.50f), CircleShape)
+            .clickable { onClick(artist) },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (artist.artwork.isNotBlank()) {
+            Artwork(artist.artwork, Modifier.fillMaxSize(), circular = true)
+        } else {
+            Text(artist.name.take(1), color = white, fontSize = (size.value * 0.36f).sp, fontWeight = FontWeight.Black)
+        }
+    }
+}
+
+@Composable
+private fun StatsTopSongsCard(
+    snapshot: ListeningArchiveSnapshot,
+    period: ArchivePeriod,
+    onPlay: (Int) -> Unit,
+) {
     val colors = MiuixTheme.colorScheme
+    val copy = remember(snapshot) { statsPosterCopy(snapshot) }
     val topSongs = snapshot.topSongs.take(3)
     StatsCard {
-        Text("最常听单曲", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariantSummary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("最常听单曲", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariantSummary, modifier = Modifier.weight(1f))
+            Text(
+                copy.badge + " TOP 3",
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.primary,
+                letterSpacing = 0.8.sp,
+                modifier = Modifier.clip(CircleShape).background(colors.primary.copy(alpha = 0.10f)).padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+        }
         Spacer(Modifier.height(6.dp))
         topSongs.forEachIndexed { index, stat ->
             StatsSongRow(stat = stat, rank = index + 1, onClick = { onPlay(index) })
@@ -577,21 +952,118 @@ private fun StatsSongRow(stat: ArchiveSongStat, rank: Int, onClick: () -> Unit) 
             .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            rank.toString().padStart(2, '0'),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (rank == 1) colors.primary else colors.onSurfaceVariantSummary.copy(alpha = 0.7f),
-            modifier = Modifier.width(24.dp),
-        )
-        Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceContainerHigh)) {
+        Box(Modifier.size(46.dp).clip(RoundedCornerShape(13.dp)).background(colors.surfaceContainerHigh)) {
             if (stat.song.artwork.isNotBlank()) Artwork(stat.song.artwork, Modifier.fillMaxSize(), circular = false)
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .clip(RoundedCornerShape(topEnd = 8.dp))
+                    .background(Color.Black.copy(alpha = 0.58f))
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp),
+            ) {
+                Text(
+                    rank.toString().padStart(2, '0'),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Black,
+                    color = if (rank == 1) Color(0xFFFFD27D) else Color.White,
+                )
+            }
         }
         Column(Modifier.padding(start = 10.dp).weight(1f)) {
             Text(stat.song.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(stat.song.artist, fontSize = 11.sp, color = colors.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(stat.song.artist, fontSize = 10.5.sp, color = colors.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text("${stat.playCount} 次", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = colors.primary)
+        Text(
+            "${stat.playCount} 次",
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.primary,
+            modifier = Modifier.clip(CircleShape).background(colors.primary.copy(alpha = 0.09f)).padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun StatsPlaylistCard(
+    snapshot: ListeningArchiveSnapshot,
+    period: ArchivePeriod,
+    modifier: Modifier = Modifier,
+    onPlay: (ArchivePlaylistStat) -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    val topPlaylist = snapshot.topPlaylists.firstOrNull()
+    val topAlbum = snapshot.topAlbums.firstOrNull()
+    val label = when {
+        topPlaylist != null -> if (period == ArchivePeriod.YEAR) "年度歌单" else "最常听歌单"
+        topAlbum != null -> "最常听专辑"
+        else -> "最常听歌单"
+    }
+    StatsCard(modifier) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariantSummary)
+        Spacer(Modifier.height(10.dp))
+        when {
+            topPlaylist != null -> {
+                Box(
+                    Modifier.fillMaxWidth().aspectRatio(1.28f).clip(RoundedCornerShape(16.dp)).clickable { onPlay(topPlaylist) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (topPlaylist.artwork.isNotBlank()) {
+                        Artwork(topPlaylist.artwork, Modifier.fillMaxSize(), circular = false)
+                    } else {
+                        Box(
+                            Modifier.fillMaxSize().background(colors.primary.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(topPlaylist.title.take(1), fontSize = 32.sp, fontWeight = FontWeight.Bold, color = colors.primary)
+                        }
+                    }
+                    Box(
+                        Modifier.fillMaxSize().background(
+                            Brush.verticalGradient(0.52f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.62f)),
+                        ),
+                    )
+                    Text(
+                        listeningSourceShortLabel(topPlaylist.source),
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.42f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                Spacer(Modifier.height(9.dp))
+                Text(topPlaylist.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text("${topPlaylist.playCount} 次播放 · ${formatStatsShortDuration(topPlaylist.durationSec)}", fontSize = 10.sp, color = colors.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(topPlaylist.representativeSong.title, fontSize = 10.sp, color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            topAlbum != null -> {
+                Box(
+                    Modifier.fillMaxWidth().aspectRatio(1.28f).clip(RoundedCornerShape(16.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (topAlbum.artwork.isNotBlank()) {
+                        Artwork(topAlbum.artwork, Modifier.fillMaxSize(), circular = false)
+                    } else {
+                        Box(
+                            Modifier.fillMaxSize().background(colors.primary.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(topAlbum.title.take(1), fontSize = 32.sp, fontWeight = FontWeight.Bold, color = colors.primary)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(9.dp))
+                Text(topAlbum.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(topAlbum.artist, fontSize = 10.sp, color = colors.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            else -> Text("暂无记录", fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
+        }
+        if (topPlaylist != null && topAlbum != null && topAlbum.title.isNotBlank()) {
+            Spacer(Modifier.height(9.dp))
+            Text("常听专辑 · ${topAlbum.title}", fontSize = 9.5.sp, color = colors.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -599,6 +1071,8 @@ private fun StatsSongRow(stat: ArchiveSongStat, rank: Int, onClick: () -> Unit) 
 private fun StatsRhythmCard(snapshot: ListeningArchiveSnapshot, modifier: Modifier = Modifier) {
     val colors = MiuixTheme.colorScheme
     val levels = snapshot.heatmapLevels
+    val peakWeekday = snapshot.peakWeekday
+    val activeTime = remember(snapshot) { statsActiveTimeLabel(snapshot) }
     StatsCard(modifier) {
         Text("收听节律", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariantSummary)
         Spacer(Modifier.height(10.dp))
@@ -609,8 +1083,8 @@ private fun StatsRhythmCard(snapshot: ListeningArchiveSnapshot, modifier: Modifi
                         val alpha = when (level.coerceIn(0, 4)) {
                             0 -> 0.08f
                             1 -> 0.28f
-                            2 -> 0.48f
-                            3 -> 0.70f
+                            2 -> 0.50f
+                            3 -> 0.72f
                             else -> 0.96f
                         }
                         Box(
@@ -624,39 +1098,38 @@ private fun StatsRhythmCard(snapshot: ListeningArchiveSnapshot, modifier: Modifi
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Text("近 30 天", fontSize = 10.sp, color = colors.onSurfaceVariantSummary)
+        Spacer(Modifier.height(9.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            for (day in 1..7) {
+                val active = day == peakWeekday
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (active) colors.primary else colors.surfaceVariant.copy(alpha = 0.46f))
+                        .padding(vertical = 3.5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        statsWeekdayLabel(day).takeLast(1),
+                        fontSize = 9.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        color = if (active) colors.onPrimary else colors.onSurfaceVariantSummary,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(9.dp))
+        Text("近 30 天 · 高峰在", fontSize = 9.5.sp, color = colors.onSurfaceVariantSummary)
         Spacer(Modifier.height(2.dp))
         Text(
-            "高峰在${statsTimeSlotLabel(snapshot.peakTimeSlot)}",
+            activeTime,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-@Composable
-private fun StatsMbtiBadgeCard(result: ListeningMbtiResult?, modifier: Modifier = Modifier) {
-    val colors = MiuixTheme.colorScheme
-    StatsCard(modifier) {
-        Text("听歌人格", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariantSummary)
-        Spacer(Modifier.height(10.dp))
-        if (result == null) {
-            Text("暂无记录", fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
-        } else {
-            Text(
-                result.type,
-                fontSize = 34.sp,
-                fontWeight = FontWeight.Black,
-                color = colors.primary,
-                letterSpacing = 0.5.sp,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(result.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(3.dp))
-            Text(result.tagline, fontSize = 11.sp, lineHeight = 15.sp, color = colors.onSurfaceVariantSummary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
     }
 }
 
@@ -676,11 +1149,11 @@ private fun StatsMbtiDetailCard(result: ListeningMbtiResult) {
                 )
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(11.dp))
         result.axes.chunked(2).forEach { pair ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 pair.forEach { axis ->
-                    val progress by animateFloatAsState(axis.percentA / 100f, animationSpec = tween(480), label = "mbti-${axis.key}")
+                    val progress by animateFloatAsState(axis.dominantPercent / 100f, animationSpec = tween(480), label = "mbti-${axis.key}")
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -701,7 +1174,7 @@ private fun StatsMbtiDetailCard(result: ListeningMbtiResult) {
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(5.dp))
                         Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(colors.surfaceVariant.copy(alpha = 0.6f))) {
                             Box(
                                 Modifier
@@ -711,10 +1184,18 @@ private fun StatsMbtiDetailCard(result: ListeningMbtiResult) {
                                     .background(Brush.horizontalGradient(listOf(colors.primary, colors.secondary))),
                             )
                         }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${axis.dominantLabel} ${axis.dominantPercent}%",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurfaceVariantSummary,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(11.dp))
         }
         result.analysis.take(2).forEach { line ->
             Row(Modifier.padding(bottom = 5.dp)) {

@@ -25,15 +25,35 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Arrangement
 
+/** 横滑列表两侧羽化宽度：更宽的过渡区配合缓入曲线，让两侧边缘比原来更透明。 */
+internal const val HOME_EDGE_FADE_WIDTH_DP = 44
+
+/** 羽化蒙版四段 alpha：0 为最外侧全透明，1 为内侧不裁剪。 */
+private val HomeEdgeFadeStopAlphas = floatArrayOf(0f, 0.30f, 0.68f, 1f)
+private val HomeEdgeFadeStopPositions = floatArrayOf(0f, 0.34f, 0.68f, 1f)
+
+internal fun homeEdgeFadeStops(
+    fade: Float,
+    reverse: Boolean = false,
+): Array<Pair<Float, Color>> {
+    val progress = fade.coerceIn(0f, 1f)
+    val stops = HomeEdgeFadeStopAlphas.indices.map { index ->
+        val position = HomeEdgeFadeStopPositions[index]
+        val alpha = (1f - progress) + progress * HomeEdgeFadeStopAlphas[index]
+        position to Color.Black.copy(alpha = alpha.coerceIn(0f, 1f))
+    }
+    return (if (reverse) stops.reversed() else stops).toTypedArray()
+}
+
 /**
  * 首页普通横滑列表的左右边缘渐隐：
- * 仅在某一侧确实还有可滚动内容时，把内容层在屏幕边缘 28dp 内羽化到透明；
+ * 仅在某一侧确实还有可滚动内容时，把内容层在屏幕边缘 44dp 内羽化到透明；
  * 位于列表起点/终点时不裁掉首尾卡片，不会在静止状态把第一张卡片的左缘淡掉。
  */
 @Composable
 internal fun homeHorizontalEdgeFade(
     state: LazyListState,
-    fadeWidth: Dp = 28.dp,
+    fadeWidth: Dp = HOME_EDGE_FADE_WIDTH_DP.dp,
 ): Modifier {
     val canScrollBackward by remember(state) {
         derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0 }
@@ -53,7 +73,7 @@ internal fun homeHorizontalEdgeFade(
 internal fun homeConditionalEdgeFade(
     startVisible: Boolean,
     endVisible: Boolean,
-    fadeWidth: Dp = 28.dp,
+    fadeWidth: Dp = HOME_EDGE_FADE_WIDTH_DP.dp,
 ): Modifier {
     val fadePx = with(LocalDensity.current) { fadeWidth.toPx() }
     val startFade by animateFloatAsState(
@@ -73,7 +93,7 @@ internal fun homeConditionalEdgeFade(
             if (fadePx > 0f && startFade > 0.01f) {
                 drawRect(
                     brush = Brush.horizontalGradient(
-                        colors = listOf(Color.Black.copy(alpha = 1f - startFade), Color.Black),
+                        colorStops = homeEdgeFadeStops(startFade),
                         startX = 0f,
                         endX = fadePx,
                     ),
@@ -83,7 +103,7 @@ internal fun homeConditionalEdgeFade(
             if (fadePx > 0f && endFade > 0.01f) {
                 drawRect(
                     brush = Brush.horizontalGradient(
-                        colors = listOf(Color.Black, Color.Black.copy(alpha = 1f - endFade)),
+                        colorStops = homeEdgeFadeStops(endFade, reverse = true),
                         startX = size.width - fadePx,
                         endX = size.width,
                     ),

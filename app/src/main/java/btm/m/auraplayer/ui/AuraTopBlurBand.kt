@@ -64,9 +64,9 @@ internal fun AuraTopBlurBand(
     }
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bandHeight = auraTopBlurBandHeight(statusTop, rowHeight)
-    // 一镜展开/收起期间只保留静态染色，不停用实时模糊采样；底栏玻璃不经过这里，仍保持实时采样。
-    val seamlessAnimating = LocalSeamlessAnimationActive.current.value
-    val advanced = !seamlessAnimating && LocalAdvancedMaterialEnabled.current && isRuntimeShaderSupported() && backdrop != null
+    // 一镜展开/收起期间继续实时模糊采样：源页先被整页快照录下来，若在转场开始就关掉模糊，
+    // 顶部模糊带会跟着快照退化成静态染色，看起来就是“一镜展开时顶部模糊消失”。
+    val advanced = LocalAdvancedMaterialEnabled.current && isRuntimeShaderSupported() && backdrop != null
     val blurRadiusPx = with(LocalDensity.current) { aliveMaterial.blur.toPx() }
     val bandActive by remember(strength) { derivedStateOf { strength() > 0.01f } }
     val gradient = remember(tint) { Brush.verticalGradient(*auraTopBlurGradient(tint)) }

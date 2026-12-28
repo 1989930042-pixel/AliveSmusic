@@ -747,6 +747,7 @@ fun SpatialCoverPreviewPage(cacheKey: String, back: () -> Unit) {
     val gyroTilt by rememberSpatialGyroTilt(enabled = true)
     var dragTilt by remember(cacheKey) { mutableStateOf(Offset.Zero) }
     val backdrop = rememberLayerBackdrop()
+    val topBandBackdrop = rememberMiuixBackdropFromKyant(backdrop)
 
     LaunchedEffect(cacheKey) {
         val loaded = SpatialCoverManager.loadCacheEntryAssets(context, cacheKey)
@@ -837,6 +838,12 @@ fun SpatialCoverPreviewPage(cacheKey: String, back: () -> Unit) {
                 )
             }
         }
+
+        // 空间封面预览不经过 AppPage，这里补上与其它页面一致的顶部模糊渐隐带。
+        AuraTopBlurBand(
+            backdrop = topBandBackdrop,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
 
         Box(
             modifier = Modifier
