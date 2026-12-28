@@ -67,15 +67,23 @@ object CloudHttpClient {
                     host.contains("bilivideo.com") || host.contains("bilivideo.cn") ||
                     host.contains("hdslb.com") || host.contains("biliapi.net") ||
                     host.contains("mountaintoys.cn") || host.contains("biliapi.com")
+                val bilibiliApiHost = host == "api.bilibili.com" || host == "passport.bilibili.com" ||
+                    host == "api.biliapi.net" || host == "passport.biliapi.net" ||
+                    host == "app.bilibili.com"
                 when {
+                    bilibiliFamily && bilibiliApiHost -> chain.proceed(request)
                     bilibiliFamily -> {
-                        chain.proceed(
-                            request.newBuilder()
-                                .header("Referer", "https://www.bilibili.com/")
-                                .header("Origin", "https://www.bilibili.com")
-                                .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-                                .build(),
-                        )
+                        // CDN 媒体/封面需要防盗链头；API/Passport 请求已经由 BilibiliApi 设置精确的 UA 与 Cookie，不能覆盖。
+                        val builder = request.newBuilder()
+                        if (request.header("Referer").isNullOrBlank()) builder.header("Referer", "https://www.bilibili.com/")
+                        if (request.header("Origin").isNullOrBlank()) builder.header("Origin", "https://www.bilibili.com")
+                        if (request.header("User-Agent").isNullOrBlank()) {
+                            builder.header(
+                                "User-Agent",
+                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+                            )
+                        }
+                        chain.proceed(builder.build())
                     }
                     kugouFamily -> {
                         chain.proceed(

@@ -3854,6 +3854,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                         tr("bilibili_session_expired", "B 站登录已过期，请重新扫码登录")
                     raw.contains("BILIBILI_CSRF_MISSING") ->
                         tr("bilibili_csrf_missing", "B 站登录凭证不完整，请重新扫码登录")
+                    raw.contains("bili_fav_") || raw.contains("BILIBILI_HTTP_") -> {
+                        val detail = raw.substringAfter(": ", raw).take(120)
+                        tr("bilibili_request_failed_detail", "B站请求失败：%s").format(detail)
+                    }
                     else -> tr("bilibili_request_failed", "B站请求失败，请检查网络或重新登录")
                 }
             } finally {
@@ -4782,10 +4786,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Bilibili 收藏夹分页：每页 20 条，按已加载条数换算页码。 */
+    /** Bilibili 收藏夹分页：每页 40 条（对齐 BBPlayer），按已加载条数换算页码。 */
     private suspend fun bilibiliPlaylistPage(content: CloudPlaylistContent): CloudPage<Song> {
         val mediaId = content.remoteId.ifBlank { content.playlist.remoteId }.toLongOrNull() ?: content.playlist.id
-        val pageSize = 20
+        val pageSize = 40
         val page = (content.offset.coerceAtLeast(0) / pageSize) + 1
         val result = app.bilibili.favoriteItems(mediaId, page, pageSize)
         return CloudPage(
@@ -5238,6 +5242,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     /** Cloud search uses its own provider preference, independent of the Cloud tab's display. */
     private suspend fun cloudSearch(query: String, category: SearchCategory, offset: Int, source: String): CloudPage<MusicSearchHit> {
         if (!cloudEnabled) return CloudPage(emptyList(), 0, false)
+        if (source == btm.m.auraplayer.data.CLOUD_SEARCH_SOURCE_ALL) {
+            return aggregateCloudSearch(query, category, offset)
+        }
         val searchLyrics = settings.value.search.searchLyrics
         return when (source) {
             PROVIDER_QQ -> qqApiSnapshot().searchCategory(query, category, offset, searchLyrics)
@@ -5246,6 +5253,87 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             "soda", "bodian", "kuwo" -> extraMusicSearch(query, category, offset, source)
             else -> app.api.searchCategory(query, category, offset, searchLyrics)
         }
+    }
+
+    /** 当前已登录、可参与「全部聚合」搜索的音源（按「我的」页面音源顺序）。 */
+    private fun loggedInCloudSearchSources(): List<String> = buildList {
+        if (account != null || app.cookie.isNotBlank()) add("netease")
+        if (qqAccount != null || app.qqCookie.isNotBlank()) add(PROVIDER_QQ)
+        if (kugouLoggedIn || app.kugouCookie.isNotBlank()) add(PROVIDER_KUGOU)
+        if (bilibiliLoggedIn || app.bilibiliCookie.isNotBlank()) add(PROVIDER_BILIBILI)
+        if (app.extraAccount(PROVIDER_SODA) != null || extraAccounts.containsKey(PROVIDER_SODA)) add(PROVIDER_SODA)
+        if (app.extraAccount(PROVIDER_BODIAN) != null || extraAccounts.containsKey(PROVIDER_BODIAN)) add(PROVIDER_BODIAN)
+        if (app.extraAccount(PROVIDER_KUWO) != null || extraAccounts.containsKey(PROVIDER_KUWO)) add(PROVIDER_KUWO)
+    }
+
+    private fun cloudSearchPageSize(source: String): Int = when (source) {
+        "netease" -> 50
+        PROVIDER_QQ -> 30
+        PROVIDER_KUGOU -> 30
+        PROVIDER_BILIBILI -> 20
+        PROVIDER_SODA -> 50
+        else -> 30
+    }
+
+    /** 全部聚合搜索：并发查询所有已登录音源，按音源交错合并并标注来源。 */
+    private suspend fun aggregateCloudSearch(query: String, category: SearchCategory, offset: Int): CloudPage<MusicSearchHit> {
+        val sources = loggedInCloudSearchSources()
+        if (sources.isEmpty()) {
+            error = tr("cloud_search_all_no_login", "请先登录至少一个云端音源")
+            return CloudPage(emptyList(), offset, false)
+        }
+        val adjustedCategory = if (category == SearchCategory.ALL || category == SearchCategory.SONG) {
+            SearchCategory.SONG
+        } else return CloudPage(emptyList(), offset, false)
+        val aggregateStep = 30
+        val pageIndex = (offset.coerceAtLeast(0) / aggregateStep)
+        val pages = coroutineScope {
+            sources.map { source ->
+                async {
+                    val providerOffset = pageIndex * cloudSearchPageSize(source)
+                    val page = runCatching {
+                        cloudSearch(query, adjustedCategory, providerOffset, source)
+                    }.getOrNull()
+                    source to page
+                }
+            }.awaitAll()
+        }
+        val successful = pages.mapNotNull { (source, page) -> page?.takeIf { it.items.isNotEmpty() }?.let { source to it } }
+        if (successful.isEmpty()) {
+            val anySuccess = pages.any { it.second != null }
+            if (!anySuccess) throw IOException("CLOUD_SEARCH_ALL_FAILED")
+            return CloudPage(emptyList(), offset, false)
+        }
+        val labelFor: (String) -> String = { source ->
+            when (source) {
+                "netease" -> tr("netease", "网易云音乐")
+                PROVIDER_QQ -> tr("qq_music", "QQ音乐")
+                PROVIDER_KUGOU -> tr("kugou_music", "酷狗概念版")
+                PROVIDER_BILIBILI -> tr("bilibili", "哔哩哔哩")
+                PROVIDER_SODA -> "汽水音乐"
+                PROVIDER_BODIAN -> "波点音乐"
+                PROVIDER_KUWO -> "酷我音乐"
+                else -> source
+            }
+        }
+        val maxCount = successful.maxOfOrNull { it.second.items.size } ?: 0
+        val merged = ArrayList<MusicSearchHit>()
+        for (index in 0 until maxCount) {
+            successful.forEach { (source, page) ->
+                val hit = page.items.getOrNull(index) ?: return@forEach
+                val subtitle = listOf(labelFor(source), hit.subtitle)
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+                merged += hit.copy(subtitle = subtitle, provider = source)
+            }
+        }
+        val nextOffset = offset.coerceAtLeast(0) + aggregateStep
+        val hasMore = successful.any { it.second.hasMore && it.second.items.isNotEmpty() }
+        return CloudPage(
+            items = merged,
+            nextOffset = nextOffset,
+            hasMore = hasMore,
+            total = pages.sumOf { it.second?.total ?: 0 }.takeIf { it > 0 },
+        )
     }
 
     /** 汽水 / 波点 / 酷我搜索：统一返回单曲命中；汽水额外支持分享链接与纯 ID 解析。 */

@@ -3,6 +3,8 @@
 package btm.m.auraplayer.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,10 +16,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.*
 import btm.m.auraplayer.ui.navigation.NavigationMaterial
 import btm.m.auraplayer.ui.softGlassSurface
@@ -27,6 +32,7 @@ import com.kyant.shapes.Capsule
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import kotlinx.coroutines.launch
 
 internal data class SoftGlassHeaderTabsColors(
     val surfaceTint: Color,
@@ -179,44 +185,152 @@ internal fun SoftGlassHeaderTabs(
                 .then(glass)
                 .clip(shape),
         )
-        Row(
-            Modifier.fillMaxWidth().height(53.dp * 0.93f * 0.97f * 0.92f).padding(4.dp).then(if (scrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
-            horizontalArrangement = Arrangement.spacedBy(0.dp),
-        ) {
-            tabs.forEachIndexed { index, label ->
-                val active = index == selected
-                val interaction = remember { MutableInteractionSource() }
-                val tabBackground by animateColorAsState(
-                    if (active) colors.selectedContainer else Color.Transparent,
-                    tween(220, easing = FastOutSlowInEasing),
-                    label = "tabContainer$index",
-                )
-                val tabTextColor by animateColorAsState(
-                    if (active) colors.selectedContent else colors.unselectedContent,
-                    tween(220, easing = FastOutSlowInEasing),
-                    label = "tabText$index",
-                )
-                Box(
-                    (if (scrollable) Modifier.width(80.dp) else Modifier.weight(1f))
-                        .pressScale(interaction, pressedScale = .97f)
-                        .fillMaxHeight()
-                        .clip(shape)
-                        .background(tabBackground)
-                        .clickable(interactionSource = interaction, indication = null) { onSelected(index) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        label,
-                        color = tabTextColor,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 6.dp),
+        val rowHeight = 53.dp * 0.93f * 0.97f * 0.92f
+        if (scrollable && tabs.isNotEmpty()) {
+            // 自适应可滚动玻璃分段胶囊：宽度按文案自适应，选中指示块用弹簧滑移，
+            // 点击/切换后自动把选中项滚到视口中间；底下的玻璃仍实时采样页面背景。
+            val density = LocalDensity.current
+            val scrollState = rememberScrollState()
+            val safeSelected = selected.coerceIn(0, tabs.lastIndex)
+            val itemWidths = remember(tabs) {
+                tabs.map { label -> (label.length * 15f + 30f).dp.coerceIn(64.dp, 118.dp) }
+            }
+            val prefixWidths = remember(itemWidths) {
+                var acc = 0.dp
+                itemWidths.map { width -> acc.also { acc += width } }
+            }
+            val totalWidth = itemWidths.fold(0.dp) { acc, width -> acc + width }
+            val maxTabWidthPx = with(density) { (itemWidths.maxOrNull() ?: 1.dp).toPx() }.coerceAtLeast(1f)
+            val indicatorX = animateFloatAsState(
+                targetValue = with(density) { prefixWidths[safeSelected].toPx() } + with(density) { 2.dp.toPx() },
+                animationSpec = spring(dampingRatio = .78f, stiffness = 360f),
+                label = "scrollTabIndicatorX",
+            )
+            val indicatorWidth = animateFloatAsState(
+                targetValue = with(density) { (itemWidths[safeSelected] - 4.dp).toPx() }.coerceAtLeast(1f),
+                animationSpec = spring(dampingRatio = .78f, stiffness = 360f),
+                label = "scrollTabIndicatorWidth",
+            )
+            val viewportWidthPx = with(density) { (maxWidth - 8.dp).toPx() }.coerceAtLeast(1f)
+            LaunchedEffect(safeSelected, tabs.size, viewportWidthPx) {
+                val itemStart = with(density) { prefixWidths[safeSelected].toPx() }
+                val itemWidth = with(density) { itemWidths[safeSelected].toPx() }
+                val target = (itemStart - (viewportWidthPx - itemWidth) * .5f).toInt()
+                val clamped = target.coerceIn(0, scrollState.maxValue.coerceAtLeast(0))
+                if (clamped != scrollState.value) scrollState.animateScrollTo(clamped)
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(rowHeight)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .clip(shape)
+                    .horizontalScroll(scrollState),
+            ) {
+                Box(Modifier.width(totalWidth).height(rowHeight - 8.dp)) {
+                    Box(
+                        Modifier
+                            .width(itemWidths.maxOrNull() ?: 64.dp)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                translationX = indicatorX.value
+                                scaleX = (indicatorWidth.value / maxTabWidthPx).coerceIn(.05f, 1f)
+                                transformOrigin = TransformOrigin(0f, .5f)
+                            }
+                            .clip(shape)
+                            .background(colors.selectedContainer),
                     )
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                        tabs.forEachIndexed { index, label ->
+                            val active = index == safeSelected
+                            val interaction = remember { MutableInteractionSource() }
+                            val tabTextColor by animateColorAsState(
+                                if (active) colors.selectedContent else colors.unselectedContent,
+                                tween(220, easing = FastOutSlowInEasing),
+                                label = "tabText$index",
+                            )
+                            Box(
+                                Modifier
+                                    .width(itemWidths[index])
+                                    .pressScale(interaction, pressedScale = .97f)
+                                    .fillMaxHeight()
+                                    .clickable(
+                                        interactionSource = interaction,
+                                        indication = null,
+                                        role = androidx.compose.ui.semantics.Role.Tab,
+                                    ) { onSelected(index) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    label,
+                                    color = tabTextColor,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().height(rowHeight).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            ) {
+                tabs.forEachIndexed { index, label ->
+                    val active = index == selected
+                    val interaction = remember { MutableInteractionSource() }
+                    val tabBackground by animateColorAsState(
+                        if (active) colors.selectedContainer else Color.Transparent,
+                        tween(220, easing = FastOutSlowInEasing),
+                        label = "tabContainer$index",
+                    )
+                    val tabTextColor by animateColorAsState(
+                        if (active) colors.selectedContent else colors.unselectedContent,
+                        tween(220, easing = FastOutSlowInEasing),
+                        label = "tabText$index",
+                    )
+                    Box(
+                        Modifier.weight(1f)
+                            .pressScale(interaction, pressedScale = .97f)
+                            .fillMaxHeight()
+                            .clip(shape)
+                            .background(tabBackground)
+                            .clickable(interactionSource = interaction, indication = null) { onSelected(index) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label,
+                            color = tabTextColor,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                        )
+                    }
                 }
             }
         }
     }
     }
+}
+
+/**
+ * 顶栏分段条随页面滚动收起：只做淡出 + 上移，高度保持不变；
+ * 高度收缩 + clipToBounds 会在顶栏底部留下一条硬切线（HyperSona 同款处理）。
+ */
+@Composable
+internal fun CollapsibleTopBarTabs(content: @Composable () -> Unit) {
+    val collapse = LocalToolbarCollapsed.current
+    Box(
+        Modifier.graphicsLayer {
+            val away = collapse().coerceIn(0f, 1f)
+            translationY = -12.dp.toPx() * away
+            alpha = 1f - away
+        },
+    ) { content() }
 }

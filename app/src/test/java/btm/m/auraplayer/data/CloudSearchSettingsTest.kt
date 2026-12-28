@@ -24,7 +24,8 @@ class CloudSearchSettingsTest {
     @Test
     fun upgradesExistingQqSearchPreferenceWhileAllowingIndependentSelection() {
         assertEquals("qq", AuraSettings.normalizeCloudSearchSource(null, "qq"))
-        assertEquals("netease", AuraSettings.normalizeCloudSearchSource(null, "all"))
+        assertEquals("all", AuraSettings.normalizeCloudSearchSource(null, "all"))
+        assertEquals("all", AuraSettings.normalizeCloudSearchSource("all", "netease"))
         assertEquals("netease", AuraSettings.normalizeCloudSearchSource("netease", "qq"))
         assertEquals("qq", AuraSettings.normalizeCloudSearchSource("qq", "netease"))
         assertEquals("netease", AuraSettings.normalizeCloudSearchSource("unsupported", "qq"))

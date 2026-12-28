@@ -752,6 +752,7 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
         }
         aodScheduledFor = -1
         lineWakeScheduledFor = -1
+        var slowSpring = false
         if (!browsingNow) {
             val needsSync = browseExitNeedsSync
             if (sf != focus || groupChanged || focus < 0 || simulatedAodMode) {
@@ -759,7 +760,13 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
                 if (focus < 0 || simulatedAodMode) {
                     scroll.fill(target); aim.fill(target); next.fill(target); velocity.fill(0f)
                 }
-                else if (jumped) { aimAt.fill(now); next.fill(target); springK = 90f }
+                else if (jumped) {
+                    // 远距离 seek：保留慢速跟手弹簧（0.9 / 90 / 15 语义），同时逐行级联展开，
+                    // 不再整屏同一帧硬起跳；落在后续行上的延迟最多 50ms/行、整屏 <= 210ms。
+                    springK = LyricMotion.stiffness(true, 800)
+                    slowSpring = true
+                    LyricMotion.ripple(singing, base, heights, aimAt, next, now, target, anchor, 0f, sf, previousCount)
+                }
                 else {
                     springK = LyricMotion.stiffness(false, if (sf > 0) source[sf].start - source[sf - 1].start else 800)
                     springK /= LyricTransition.motionWeight(max(previousCount, singing.count), singing.height(base, heights), height.toFloat())
@@ -792,7 +799,7 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
         var moving = if (simulatedAodMode) false else
             abs(manual) > .2f || abs(browseAlpha - browseTarget) > .005f ||
                 dragging || scrollingAnimating || wheelSmoothing
-        val c = sqrt(springK) * LyricMotion.DAMPING_MULT
+        val c = sqrt(springK) * if (slowSpring) LyricMotion.SLOW_DAMPING_MULT else LyricMotion.DAMPING_MULT
         // Browsing follows the row at the viewing anchor rather than the playback clock.
         // The same center becomes the timestamp/selection target during manual scrolling.
         val visualFocus = if (browsingNow && browseSelected >= 0) browseSelected else -1

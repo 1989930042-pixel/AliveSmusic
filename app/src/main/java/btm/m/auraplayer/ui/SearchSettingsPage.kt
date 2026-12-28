@@ -190,8 +190,9 @@ internal fun SearchSettingsPage(model: AuraViewModel, padding: PaddingValues) {
                 }
 
                 if (!cloudDisabled) {
-                    val providerValues = listOf("netease", "qq", "kugou", "bilibili", "soda", "bodian", "kuwo")
+                    val providerValues = listOf("all", "netease", "qq", "kugou", "bilibili", "soda", "bodian", "kuwo")
                     val providerLabels = listOf(
+                        tr("cloud_search_source_all", "全部聚合"),
                         tr("netease", "网易云音乐"),
                         tr("qq_music", "QQ音乐"),
                         tr("kugou_music", "酷狗概念版"),

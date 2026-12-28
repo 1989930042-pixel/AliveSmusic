@@ -2,6 +2,7 @@ package btm.m.auraplayer.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -10,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -67,6 +69,12 @@ fun LyricsSettingsPage(
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item(key = "lyrics_style_preview") {
+            LyricStylePreviewCard(
+                config = state,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
+        }
         item(key = "lyrics_source_library") {
             Group(tr("lyrics_group_source_library", "来源与歌词库")) {
                 SettingsHighlightItem("prefer_lyric_library") {

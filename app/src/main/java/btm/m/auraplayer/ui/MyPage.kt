@@ -3,6 +3,7 @@ package btm.m.auraplayer.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -25,8 +26,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -280,44 +283,84 @@ private fun ProviderRow(
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < .5f
     val shape = RoundedCornerShape(22.dp)
+    val itemShape = RoundedCornerShape(16.dp)
     val fill = scheme.surfaceContainer.copy(alpha = if (dark) .58f else .76f)
     val scroll = rememberScrollState()
-    // 音源最多 7 个：改为横向滚动胶囊，避免固定等分时文字被挤压截断。
-    LaunchedEffect(selected) {
-        val index = providers.indexOfFirst { it.key == selected }
-        if (index >= 0) {
-            runCatching { scroll.animateScrollTo((index * 78).coerceAtLeast(0)) }
+    val density = LocalDensity.current
+    val selectedIndex = providers.indexOfFirst { it.key == selected }.coerceAtLeast(0)
+    val itemWidths = remember(providers) {
+        providers.map { item -> (item.title.length * 15f + 28f).dp.coerceIn(64.dp, 104.dp) }
+    }
+    val prefixWidths = remember(itemWidths) {
+        var acc = 0.dp
+        itemWidths.map { width -> acc.also { acc += width } }
+    }
+    val totalWidth = itemWidths.fold(0.dp) { acc, width -> acc + width }
+    val maxItemWidthPx = with(density) { (itemWidths.maxOrNull() ?: 1.dp).toPx() }.coerceAtLeast(1f)
+    val indicatorX = animateFloatAsState(
+        targetValue = with(density) { prefixWidths[selectedIndex].toPx() } + with(density) { 4.dp.toPx() },
+        animationSpec = spring(dampingRatio = .78f, stiffness = 360f),
+        label = "providerIndicatorX",
+    )
+    val indicatorWidth = animateFloatAsState(
+        targetValue = with(density) { itemWidths[selectedIndex].toPx() }.coerceAtLeast(1f),
+        animationSpec = spring(dampingRatio = .78f, stiffness = 360f),
+        label = "providerIndicatorWidth",
+    )
+    // 音源最多 7 个：横向滚动胶囊 + 按文案自适应宽度，并把选中项平滑滚到视口中央。
+    LaunchedEffect(selectedIndex, providers.size) {
+        val viewport = scroll.viewportSize
+        if (viewport > 0) {
+            val start = with(density) { prefixWidths[selectedIndex].toPx() } + with(density) { 4.dp.toPx() }
+            val width = with(density) { itemWidths[selectedIndex].toPx() }
+            val target = (start - (viewport - width) * .5f).toInt().coerceIn(0, scroll.maxValue.coerceAtLeast(0))
+            if (target != scroll.value) scroll.animateScrollTo(target)
         }
     }
     Box(
         Modifier.fillMaxWidth().height(46.dp)
             .clip(shape)
             .background(fill)
-            .border(0.8.dp, scheme.outline.copy(alpha = 0.10f), shape),
+            .border(0.8.dp, scheme.outline.copy(alpha = 0.10f), shape)
+            .horizontalScroll(scroll),
     ) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(scroll).padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            providers.forEach { item ->
-                val active = item.key == selected
-                Box(
-                    Modifier.height(38.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (active) scheme.primaryContainer.copy(alpha = if (dark) .58f else .72f) else androidx.compose.ui.graphics.Color.Transparent)
-                        .clickable { onSelect(item.key) }
-                        .padding(horizontal = 13.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = item.title,
-                        color = if (active) scheme.onPrimaryContainer else scheme.onSurfaceVariantSummary,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+        Box(Modifier.width(totalWidth + 8.dp).height(46.dp).padding(4.dp)) {
+            Box(
+                Modifier
+                    .width(itemWidths.maxOrNull() ?: 64.dp)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        translationX = indicatorX.value
+                        scaleX = (indicatorWidth.value / maxItemWidthPx).coerceIn(.05f, 1f)
+                        transformOrigin = TransformOrigin(0f, .5f)
+                    }
+                    .clip(itemShape)
+                    .background(scheme.primaryContainer.copy(alpha = if (dark) .58f else .72f)),
+            )
+            Row(
+                Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            ) {
+                providers.forEachIndexed { index, item ->
+                    val active = index == selectedIndex
+                    Box(
+                        Modifier.width(itemWidths[index]).height(38.dp)
+                            .clip(itemShape)
+                            .clickable { onSelect(item.key) }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = item.title,
+                            color = if (active) scheme.onPrimaryContainer else scheme.onSurfaceVariantSummary,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

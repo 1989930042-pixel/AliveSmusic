@@ -6,6 +6,8 @@ package btm.m.auraplayer.lyrics;
 final class LyricMotion {
     private LyricMotion() { }
     static final float DAMPING_MULT = 2.2f;
+    /** 慢速跟手段（远距离 seek）采用略欠阻尼，消除机械顿挫；参考 HyperSona 0.9 / 90 / 15。 */
+    static final float SLOW_DAMPING_MULT = 1.6f;
     static final float SEEK_SPEED_BANDS = 8f;
 
     static float stiffness(boolean slow, int interval) {
@@ -20,8 +22,9 @@ final class LyricMotion {
                        float[] nextAim, long now, float to, float anchor, float bandTop,
                        int focus, int previousCount) {
         // 级联延迟：单行最多 50ms，整屏可见行总级联不超过 200ms（Megurine LyricRowMotion 同款）。
+        // HyperSona 在过冲时会把阶梯基数收窄 5%，这里用 210ms 总预算留出同等余量。
         int rowCount = Math.max(1, base.length);
-        float step = Math.min(50f, 200f / Math.max(1, rowCount - 1));
+        float step = Math.min(50f, 210f / Math.max(1, rowCount - 1));
         float delay = 0f;
         for (int i = 0; i < base.length; i++) {
             aimAt[i] = now + Math.round(singing.count > 1 || previousCount > 1 ? 0f : delay);

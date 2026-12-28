@@ -167,9 +167,6 @@ class BilibiliApi(
     @Volatile private var mixinKeyCache: String = ""
     @Volatile private var mixinKeyDay: String = ""
     @Volatile private var mixinKeyFailAt: Long = 0L
-    @Volatile private var buvid3: String = ""
-    @Volatile private var buvid4: String = ""
-    @Volatile private var buvidFetchedAt: Long = 0L
 
     private val playCache = ConcurrentHashMap<String, Pair<Long, BilibiliPlayStream>>()
     private val detailCache = ConcurrentHashMap<String, Pair<Long, BilibiliVideo>>()
@@ -187,51 +184,24 @@ class BilibiliApi(
     // HTTP core
     // ---------------------------------------------------------------------
 
-    /**
-     * B 站大量 Web 接口会校验 buvid3/buvid4 风控指纹；仅带 SESSDATA 登录 cookie 时，
-     * 收藏夹等接口可能返回 data:null 或直接风控。这里在首次需要时匿名申请一组设备指纹并拼接到请求 cookie。
-     */
-    private fun ensureBuvidCookie(cookie: String): String {
-        if (cookie.isBlank() || cookie.contains("buvid3=")) return cookie
-        val now = nowMs()
-        if (buvid3.isBlank() || now - buvidFetchedAt > BUViD_TTL_MS) {
-            synchronized(this) {
-                if (buvid3.isBlank() || nowMs() - buvidFetchedAt > BUViD_TTL_MS) {
-                    val data = runCatching {
-                        val raw = rawRequestBuilder("$apiBase/x/frontend/finger/spi").get().build()
-                        client.newCall(raw).execute().use { response ->
-                            if (!response.isSuccessful) return@use null
-                            JSONObject(response.body?.string().orEmpty()).optJSONObject("data")
-                        }
-                    }.getOrNull()
-                    val b3 = data?.optString("b_3").orEmpty()
-                    val b4 = data?.optString("b_4").orEmpty()
-                    if (b3.isNotBlank()) {
-                        buvid3 = b3
-                        buvid4 = b4
-                        buvidFetchedAt = nowMs()
-                    }
-                }
-            }
-        }
-        if (buvid3.isBlank()) return cookie
-        return buildString {
-            append(cookie)
-            append("; buvid3=").append(buvid3)
-            if (buvid4.isNotBlank()) append("; buvid4=").append(buvid4)
-            if (!cookie.contains("b_nut=")) append("; b_nut=").append((now / 1000L).toString())
-        }
-    }
-
-    private fun rawRequestBuilder(url: String, params: Map<String, String> = emptyMap(), cookie: String = ""): Request.Builder {
+    private fun rawRequestBuilder(
+        url: String,
+        params: Map<String, String> = emptyMap(),
+        cookie: String = "",
+        userAgent: String = BILIBILI_USER_AGENT,
+        passportStyle: Boolean = false,
+    ): Request.Builder {
         val builder = url.toHttpUrl().newBuilder()
         params.forEach { (key, value) -> builder.addQueryParameter(key, value) }
         val request = Request.Builder()
             .url(builder.build())
-            .header("Referer", BILIBILI_REFERER)
-            .header("Origin", BILIBILI_ORIGIN)
-            .header("User-Agent", BILIBILI_USER_AGENT)
+            .header("User-Agent", userAgent)
             .header("Accept", "application/json, text/plain, */*")
+        if (!passportStyle) {
+            request.header("Accept-Language", BILIBILI_ACCEPT_LANGUAGE)
+            request.header("Referer", BILIBILI_REFERER)
+            request.header("Origin", BILIBILI_ORIGIN)
+        }
         if (cookie.isNotBlank()) request.header("Cookie", cookie)
         return request
     }
@@ -240,11 +210,8 @@ class BilibiliApi(
         url: String,
         params: Map<String, String> = emptyMap(),
         cookieOverride: String? = null,
-        injectBuvid: Boolean = true,
     ): Request.Builder {
-        val cookie = cookieOverride ?: cookieProvider()
-        val effective = if (injectBuvid) ensureBuvidCookie(cookie) else cookie
-        return rawRequestBuilder(url, params, effective)
+        return rawRequestBuilder(url, params, cookieOverride ?: cookieProvider())
     }
 
     private fun parseJsonResponse(response: okhttp3.Response): JSONObject {
@@ -279,7 +246,7 @@ class BilibiliApi(
         fields: Map<String, String>,
         cookieOverride: String? = null,
     ): JSONObject {
-        val cookie = ensureBuvidCookie(cookieOverride ?: cookieProvider())
+        val cookie = cookieOverride ?: cookieProvider()
         val csrf = csrfFromCookie(cookie)
         val form = FormBody.Builder()
             .apply {
@@ -287,7 +254,7 @@ class BilibiliApi(
                 add("csrf", csrf)
             }
             .build()
-        val request = requestBuilder(url, cookieOverride = cookie).post(form).build()
+        val request = rawRequestBuilder(url, cookie = cookie).post(form).build()
         client.newCall(request).execute().use { response -> return parseJsonResponse(response) }
     }
 
@@ -342,8 +309,14 @@ class BilibiliApi(
     }
 
     fun pollLoginQr(qrcodeKey: String): BilibiliQrState {
+        // 对齐 BBPlayer：二维码轮询使用 BiliApp UA，且不附带 Web Origin/Referer，避免 Passport 接口返回异常 Set-Cookie。
         val response = client.newCall(
-            requestBuilder("$passportBase/x/passport-login/web/qrcode/poll", mapOf("qrcode_key" to qrcodeKey)).get().build(),
+            rawRequestBuilder(
+                "$passportBase/x/passport-login/web/qrcode/poll",
+                mapOf("qrcode_key" to qrcodeKey),
+                userAgent = BILIBILI_PASSPORT_USER_AGENT,
+                passportStyle = true,
+            ).get().build(),
         ).execute()
         val body: String
         val setCookies: List<String>
@@ -391,11 +364,13 @@ class BilibiliApi(
                 if (name.isNotBlank() && value.isNotBlank() && name !in values) values[name] = value
             }
         }
+        // 保留全部登录 Set-Cookie（含 buvid3/buvid4/b_nut 等设备指纹），与 BBPlayer 行为一致；
+        // 之前只挑 5 个字段会丢掉后续收藏夹接口依赖的 Cookie。
         val ordered = listOf("SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid")
         val parts = ArrayList<String>()
         ordered.forEach { name -> values[name]?.let { parts += "$name=$it" } }
         values.forEach { (name, value) ->
-            if (name !in ordered && name in setOf("buvid3", "b_nut", "buvid4")) parts += "$name=$value"
+            if (name !in ordered) parts += "$name=$value"
         }
         return parts.joinToString("; ")
     }
@@ -621,13 +596,10 @@ class BilibiliApi(
 
     fun favoriteFolders(mid: Long): List<CloudPlaylist> {
         if (mid <= 0L) throw IOException("BILIBILI_LOGIN_REQUIRED")
+        // 对齐 BBPlayer：只传 up_mid；多带 type / web_location 或额外拼接 buvid 容易被收藏夹接口风控。
         val json = getJson(
             "$apiBase/x/v3/fav/folder/created/list-all",
-            mapOf(
-                "up_mid" to mid.toString(),
-                "type" to "2",
-                "web_location" to "333.1387",
-            ),
+            mapOf("up_mid" to mid.toString()),
         )
         val code = json.optInt("code", -1)
         if (code == -101) throw IOException("BILIBILI_LOGIN_EXPIRED")
@@ -635,13 +607,8 @@ class BilibiliApi(
             val message = json.optString("message").ifBlank { "BILIBILI_ERROR_$code" }
             throw IOException("bili_fav_folder: $message ($code)")
         }
-        // data 为 null 时：可能是登录态已失效被风控，或是用户隐私设置隐藏了收藏夹。
-        // 先向 nav 校验登录态，避免把过期会话误判成「没有收藏夹」。
-        if (json.isNull("data")) {
-            val account = runCatching { accountFromNav() }.getOrNull()
-            if (account == null) throw IOException("BILIBILI_LOGIN_EXPIRED")
-            return emptyList()
-        }
+        // BBPlayer 对 data/list 为 null 直接视为空收藏夹；不再额外请求 nav，避免风控时被误判成登录过期。
+        if (json.isNull("data")) return emptyList()
         val data = json.optJSONObject("data") ?: return emptyList()
         val array = data.optJSONArray("list") ?: return emptyList()
         val result = ArrayList<CloudPlaylist>(array.length())
@@ -725,12 +692,7 @@ class BilibiliApi(
                     mapOf(
                         "media_id" to mediaId.toString(),
                         "pn" to page.toString(),
-                        "ps" to "20",
-                        "keyword" to "",
-                        "order" to "mtime",
-                        "type" to "0",
-                        "tid" to "0",
-                        "platform" to "web",
+                        "ps" to "40",
                     ),
                 ),
                 "bili_fav_list",
@@ -749,8 +711,9 @@ class BilibiliApi(
         return result.toList()
     }
 
-    fun favoriteItems(mediaId: Long, page: Int = 1, pageSize: Int = 20): BilibiliFavoritePage {
+    fun favoriteItems(mediaId: Long, page: Int = 1, pageSize: Int = 40): BilibiliFavoritePage {
         if (mediaId <= 0L) throw IOException("BILIBILI_BAD_FOLDER")
+        // 对齐 BBPlayer：只传 media_id / pn / ps=40，避免多余排序与筛选参数触发收藏夹接口异常。
         val data = requireOk(
             getJson(
                 "$apiBase/x/v3/fav/resource/list",
@@ -758,11 +721,6 @@ class BilibiliApi(
                     "media_id" to mediaId.toString(),
                     "pn" to page.coerceAtLeast(1).toString(),
                     "ps" to pageSize.coerceIn(1, 40).toString(),
-                    "keyword" to "",
-                    "order" to "mtime",
-                    "type" to "0",
-                    "tid" to "0",
-                    "platform" to "web",
                 ),
             ),
             "bili_fav_list",
@@ -1074,8 +1032,10 @@ class BilibiliApi(
         const val BILIBILI_REFERER = "https://www.bilibili.com/"
         const val BILIBILI_ORIGIN = "https://www.bilibili.com"
         const val BILIBILI_USER_AGENT =
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        private const val BUViD_TTL_MS = 6 * 60 * 60 * 1000L
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+        const val BILIBILI_ACCEPT_LANGUAGE = "zh-CN,zh;q=0.9,en;q=0.8"
+        const val BILIBILI_PASSPORT_USER_AGENT =
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 14_0_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 BiliApp/6.66.0"
         private const val PLAY_URL_TTL_MS = 10 * 60 * 1000L
         private const val DETAIL_TTL_MS = 5 * 60 * 1000L
         private const val LYRIC_TTL_MS = 6 * 60 * 60 * 1000L

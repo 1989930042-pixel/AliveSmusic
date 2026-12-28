@@ -1,16 +1,21 @@
 package btm.m.auraplayer
 
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.content.Intent
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import btm.m.auraplayer.ui.AuraRoot
 import btm.m.auraplayer.ui.player.PlayerRefreshRateController
 
@@ -21,6 +26,9 @@ class MainActivity : ComponentActivity() {
     }
     var mediaPlayerRequest by mutableIntStateOf(0); private set
     var floatingLyricsSettingsRequest by mutableIntStateOf(0); private set
+    /** B 站 16:9 封面全屏状态：锁定横屏并隐藏系统栏，返回时还原。 */
+    var videoFullscreenActive by mutableStateOf(false); private set
+    private var savedPlayerOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     /** 首页卡片等入口请求展开全屏播放器。 */
     fun requestOpenPlayer() { mediaPlayerRequest++ }
     private val model by viewModels<AuraViewModel>()
@@ -35,8 +43,26 @@ class MainActivity : ComponentActivity() {
         mediaPlayerRequest = savedInstanceState?.getInt("mediaPlayerRequest", 0) ?: 0
         floatingLyricsSettingsRequest = savedInstanceState?.getInt("floatingLyricsSettingsRequest", 0) ?: 0
         if (savedInstanceState == null) acceptMediaIntent(intent)
+        val restoreVideoFullscreen = savedInstanceState?.getBoolean("videoFullscreenActive", false) == true
         PlayerRefreshRateController.reapply(this)
         setContent { AuraRoot(model) }
+        if (restoreVideoFullscreen) window.decorView.post { setVideoFullscreen(true) }
+    }
+
+    fun setVideoFullscreen(enabled: Boolean) {
+        if (enabled == videoFullscreenActive) return
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (enabled) {
+            savedPlayerOrientation = requestedOrientation
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            videoFullscreenActive = true
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            videoFullscreenActive = false
+            requestedOrientation = savedPlayerOrientation
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -57,7 +83,16 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("mediaPlayerRequest", mediaPlayerRequest)
         outState.putInt("floatingLyricsSettingsRequest", floatingLyricsSettingsRequest)
+        outState.putBoolean("videoFullscreenActive", videoFullscreenActive)
         super.onSaveInstanceState(outState)
+    }
+
+    override fun onDestroy() {
+        if (videoFullscreenActive) {
+            requestedOrientation = savedPlayerOrientation
+            videoFullscreenActive = false
+        }
+        super.onDestroy()
     }
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val effects = (application as? AuraApplication)?.effects

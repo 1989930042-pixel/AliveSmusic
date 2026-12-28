@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.BlurEffect
@@ -223,11 +224,15 @@ private fun AuraSourceSwitchHost(model: AuraViewModel, content: @Composable () -
         }
     }
 
-    val progress by animateFloatAsState(
+    val progressState = animateFloatAsState(
         targetValue = if (switchingTo != null) 1f else 0f,
         animationSpec = AuraMotion.scaledTween(300, easing = FastOutSlowInEasing),
         label = "sourceSwitchProgress",
     )
+    // 只在「是否处于切换态」跨阈值时通知组合，进度本身留给 graphicsLayer/alpha 逐帧读取。
+    val switchExpanded by remember {
+        derivedStateOf { switchingTo != null || progressState.value > .01f }
+    }
 
     val sourceSmooth = model.settings.value.navigation == NavigationStyle.SMOOTH.preferenceValue
     val switchSurface = MiuixTheme.colorScheme.surface
@@ -244,8 +249,9 @@ private fun AuraSourceSwitchHost(model: AuraViewModel, content: @Composable () -
         Box(
             Modifier
                 .fillMaxSize()
-                .then(if (progress > 0.01f) Modifier.layerBackdrop(sourceBackdrop) else Modifier)
+                .then(if (switchExpanded) Modifier.layerBackdrop(sourceBackdrop) else Modifier)
                 .graphicsLayer {
+                    val progress = progressState.value
                     alpha = 1f - 0.46f * progress
                     val radius = 8f * progress * density
                     renderEffect = if (radius > 0.1f && !sourceSmooth) {
@@ -256,7 +262,7 @@ private fun AuraSourceSwitchHost(model: AuraViewModel, content: @Composable () -
             content()
         }
 
-        if (progress > 0.01f) {
+        if (switchExpanded) {
             val label = when (switchingTo) {
                 "qq" -> tr("qq_music", "QQ音乐")
                 "kugou" -> tr("kugou_music", "酷狗概念版")
@@ -271,7 +277,7 @@ private fun AuraSourceSwitchHost(model: AuraViewModel, content: @Composable () -
                 Modifier
                     .fillMaxSize()
                     .zIndex(100f)
-                    .graphicsLayer { alpha = progress }
+                    .graphicsLayer { alpha = progressState.value }
                     .background(MiuixTheme.colorScheme.surface.copy(alpha = 0.38f))
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
@@ -396,6 +402,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
         }
     }
     val selected = rememberSaveable { mutableIntStateOf(0) }
+    val photoMorphState = rememberPhotoMorphOverlayState()
     val navigationTabs = settings.visibleBottomNavigationTabs()
     val tabIds = navigationTabs.map { it.ordinal }
     val activeTab = selected.intValue.takeIf { it in tabIds } ?: tabIds.first()
@@ -839,6 +846,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
     val railPlayerHostVisible = remember { derivedStateOf { playerExpansion < .995f } }
     CompositionLocalProvider(LocalSeamlessNavigation provides seamless, LocalDialogBackdrop provides backdrop,
         LocalReduceMotion provides reduceMotion,
+        LocalPhotoMorphOverlay provides photoMorphState,
         LocalSeamlessAnimationActive provides seamless.animationActive,
         LocalPlayerOverlayActive provides playerOverlayActive,
         LocalHomeCovered provides homeCovered,
@@ -1319,8 +1327,24 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                             val transitionBlur by transition.animateFloat(transitionSpec = { AuraMotion.scaledTween(207, easing = FastOutSlowInEasing) }) { state ->
                                 if (smoothMaterial || entry != null || seamlessLyricEntry || state == EnterExitState.Visible) 0f else 8f
                             }
+                            // 非一镜展开的普通压栈页：补一层卡片式连续圆角 + 背景 1.8% 缩放（0.97/247），
+                            // 只叠加在原滑动淡入淡出之上；一镜展开页 / 无缝歌词分享页完全不受影响。
+                            val sharedCardMotion = entry == null && !seamlessLyricEntry
+                            val sharedCardProgress = transition.animateFloat(
+                                transitionSpec = { spring(dampingRatio = .97f, stiffness = 247f) },
+                            ) { state -> if (state == EnterExitState.Visible) 1f else 0f }
                             val pageTransitionBlur = coveredBlur + transitionBlur
                             Box(Modifier.fillMaxSize()
+                                .then(if (sharedCardMotion) Modifier.graphicsLayer {
+                                    val p = sharedCardProgress.value.coerceIn(0f, 1f)
+                                    val cardScale = .982f + .018f * p
+                                    scaleX = cardScale
+                                    scaleY = cardScale
+                                    shape = RoundedCornerShape((26f * (1f - p)).dp)
+                                    clip = p < .995f
+                                    shadowElevation = 22f * density * (1f - p)
+                                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
+                                } else Modifier)
                                 .then(if (smoothMaterial || entry != null) Modifier else Modifier.graphicsLayer {
                                     val radiusDp = if (index == pages.lastIndex - 1 && topEntry != null) {
                                         8f * topEntry.progress.value.coerceIn(0f, 1f)
@@ -1683,6 +1707,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                     }
                 }
                 InAppCutoutRingOverlay()
+                PhotoMorphOverlayHost(state = photoMorphState)
             }
         }
         }
@@ -1740,14 +1765,15 @@ private fun AnimatedMainTabs(
         modifier = Modifier.fillMaxSize(),
         label = "mainTabNavigation",
     ) { visibleTab ->
-        val tabBlur by transition.animateFloat(transitionSpec = { AuraMotion.scaledTween(207, easing = FastOutSlowInEasing) }) { state ->
+        val tabBlurState = transition.animateFloat(transitionSpec = { AuraMotion.scaledTween(207, easing = FastOutSlowInEasing) }) { state ->
             if (!transitionBlurEnabled || state == EnterExitState.Visible) 0f else 5f
         }
+        val outgoingTab = visibleTab != tab
         saveableTabs.SaveableStateProvider(visibleTab) {
             val compositeHome = mochi && visibleTab == BottomNavigationTab.HOME.ordinal
             // Observe the animated radius in the layer so the page does not recompose each frame.
-            Box(Modifier.fillMaxSize().graphicsLayer {
-                val radius = tabBlur.dp.toPx()
+            Box(Modifier.fillMaxSize().then(if (outgoingTab) Modifier.clearAndSetSemantics {} else Modifier).graphicsLayer {
+                val radius = tabBlurState.value.dp.toPx()
                 // The shell and glass sample one rasterized home tab. Keep the same layer
                 // while the outgoing tab is still visible during the slide and blur.
                 compositingStrategy = if (compositeHome) CompositingStrategy.Offscreen else CompositingStrategy.Auto
@@ -1774,7 +1800,6 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
     var floatingLyricsMaterialTab by rememberSaveable {
         mutableIntStateOf(model.app.floatingLyrics.state.value.backgroundMaterial.ordinal)
     }
-    var cloudTab by rememberSaveable { mutableIntStateOf(0) }
     var widgetTierTab by rememberSaveable { mutableIntStateOf(3) }
     var reportTab by rememberSaveable { mutableIntStateOf(0) }
     var reportRefreshNonce by rememberSaveable { mutableIntStateOf(0) }
@@ -2228,93 +2253,84 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
                     onSearch = { keyboard?.hide() },
                     placeholder = tr("settings_search_hint", "搜索设置项"),
                 )
-                "effect_library" -> SoftGlassHeaderTabs(listOf(tr("builtin_presets", "内置预设"), tr("user_presets", "用户预设")), presetTab) { presetTab = it }
-                "floating_lyrics_material" -> SoftGlassHeaderTabs(
-                    listOf(
-                        tr("floating_lyrics_material_solid", "纯色"),
-                        tr("floating_lyrics_material_blur", "模糊"),
-                    ),
-                    floatingLyricsMaterialTab.coerceIn(0, btm.m.auraplayer.data.FloatingLyricsBackgroundMaterial.entries.lastIndex),
-                ) { floatingLyricsMaterialTab = it }
-                "cloud_settings" -> {
-                    val kugouOnly = model.settings.value.kugouOnly
-                    val cloudTabs = if (kugouOnly) {
-                        listOf(tr("cloud_tab_general", "通用"), tr("kugou_music", "酷狗概念版"))
-                    } else {
-                        listOf(
-                            tr("cloud_tab_general", "通用"),
-                            tr("netease", "网易云音乐"),
-                            tr("qq_music", "QQ音乐"),
-                            tr("kugou_music", "酷狗概念版"),
-                            tr("bilibili", "哔哩哔哩"),
-                            "汽水音乐",
-                            "波点音乐",
-                            "酷我音乐",
-                        )
-                    }
-                    val displayCloudTab = if (kugouOnly) {
-                        if (cloudTab == 3) 1 else 0
-                    } else {
-                        cloudTab.coerceIn(0, cloudTabs.lastIndex)
-                    }
-                    SoftGlassHeaderTabs(cloudTabs, displayCloudTab) {
-                        cloudTab = if (kugouOnly) {
-                            if (it == 1) 3 else 0
-                        } else {
-                            it
-                        }
-                    }
+                "effect_library" -> CollapsibleTopBarTabs {
+                    SoftGlassHeaderTabs(listOf(tr("builtin_presets", "内置预设"), tr("user_presets", "用户预设")), presetTab) { presetTab = it }
                 }
-                "desktop_widget_settings" -> SoftGlassHeaderTabs(
-                    tabs = listOf("2 × 1", "2 × 2", "4 × 1", "4 × 2", "4 × 3", "4 × 4"),
-                    selected = widgetTierTab,
-                    widthScale = 1f,
-                    scrollable = true,
-                ) { widgetTierTab = it }
-                "cloud_report" -> SoftGlassHeaderTabs(
-                    listOf(tr("report_day", "日"), tr("report_week", "周"), tr("report_month", "月"), tr("report_year", "年")),
-                    reportTab,
-                ) { reportTab = it }
-                "cloud_purchased" -> SoftGlassHeaderTabs(
-                    listOf(tr("purchased_albums", "数字专辑"), tr("purchased_songs", "已购单曲")),
-                    purchasedTab,
-                ) { purchasedTab = it }
-                "qq_purchased" -> SoftGlassHeaderTabs(
-                    listOf(tr("purchased_albums", "数字专辑"), tr("purchased_songs", "已购单曲")),
-                    qqPurchasedTab,
-                ) { qqPurchasedTab = it }
-                "kugou_purchased" -> SoftGlassHeaderTabs(
-                    listOf(tr("purchased_albums", "数字专辑"), tr("purchased_songs", "已购单曲")),
-                    kugouPurchasedTab,
-                ) { kugouPurchasedTab = it }
-                "cloud_charts" -> SoftGlassHeaderTabs(
-                    tabs = listOf(
-                        tr("charts_tab_all", "全部"),
-                        tr("charts_group_featured", "精选榜"),
-                        tr("charts_group_genre", "曲风榜"),
-                        tr("charts_group_global", "全球榜"),
-                        tr("charts_group_language", "语种榜"),
-                    ),
-                    selected = chartsTab,
-                    widthScale = 1f,
-                    scrollable = true,
-                ) { chartsTab = it }
-                "qq_charts" -> SoftGlassHeaderTabs(
-                    tabs = listOf(tr("charts_tab_all", "全部")) + model.qqCharts.map { qqChartGroupTitle(it.title) },
-                    selected = qqChartsTab.coerceAtMost(model.qqCharts.size),
-                    widthScale = 1f,
-                    scrollable = true,
-                ) { qqChartsTab = it }
+                "floating_lyrics_material" -> CollapsibleTopBarTabs {
+                    SoftGlassHeaderTabs(
+                        listOf(
+                            tr("floating_lyrics_material_solid", "纯色"),
+                            tr("floating_lyrics_material_blur", "模糊"),
+                        ),
+                        floatingLyricsMaterialTab.coerceIn(0, btm.m.auraplayer.data.FloatingLyricsBackgroundMaterial.entries.lastIndex),
+                    ) { floatingLyricsMaterialTab = it }
+                }
+                "desktop_widget_settings" -> CollapsibleTopBarTabs {
+                    SoftGlassHeaderTabs(
+                        tabs = listOf("2 × 1", "2 × 2", "4 × 1", "4 × 2", "4 × 3", "4 × 4"),
+                        selected = widgetTierTab,
+                        widthScale = 1f,
+                        scrollable = true,
+                    ) { widgetTierTab = it }
+                }
+                "cloud_report" -> CollapsibleTopBarTabs {
+                    SoftGlassHeaderTabs(
+                        listOf(tr("report_day", "日"), tr("report_week", "周"), tr("report_month", "月"), tr("report_year", "年")),
+                        reportTab,
+                    ) { reportTab = it }
+                }
+                "cloud_purchased" -> CollapsibleTopBarTabs {
+                    SoftGlassHeaderTabs(
+                        listOf(tr("purchased_albums", "数字专辑"), tr("purchased_songs", "已购单曲")),
+                        purchasedTab,
+                    ) { purchasedTab = it }
+                }
+                "qq_purchased" -> CollapsibleTopBarTabs {
+                    SoftGlassHeaderTabs(
+                        listOf(tr("purchased_albums", "数字专辑"), tr("purchased_songs", "已购单曲")),
+                        qqPurchasedTab,
+                    ) { qqPurchasedTab = it }
+                }
+                "kugou_purchased" -> CollapsibleTopBarTabs {
+                    SoftGlassHeaderTabs(
+                        listOf(tr("purchased_albums", "数字专辑"), tr("purchased_songs", "已购单曲")),
+                        kugouPurchasedTab,
+                    ) { kugouPurchasedTab = it }
+                }
+                "cloud_charts" -> CollapsibleTopBarTabs {
+                    SoftGlassHeaderTabs(
+                        tabs = listOf(
+                            tr("charts_tab_all", "全部"),
+                            tr("charts_group_featured", "精选榜"),
+                            tr("charts_group_genre", "曲风榜"),
+                            tr("charts_group_global", "全球榜"),
+                            tr("charts_group_language", "语种榜"),
+                        ),
+                        selected = chartsTab,
+                        widthScale = 1f,
+                        scrollable = true,
+                    ) { chartsTab = it }
+                }
+                "qq_charts" -> CollapsibleTopBarTabs {
+                    SoftGlassHeaderTabs(
+                        tabs = listOf(tr("charts_tab_all", "全部")) + model.qqCharts.map { qqChartGroupTitle(it.title) },
+                        selected = qqChartsTab.coerceAtMost(model.qqCharts.size),
+                        widthScale = 1f,
+                        scrollable = true,
+                    ) { qqChartsTab = it }
+                }
                 // 排行榜只有一组数据，不显示只有「全部」一项的筛选条。
                 "kugou_charts" -> Unit
                 "collection" -> if (playlistSearchSupported) {
                     Column(Modifier.fillMaxWidth()) {
                         if (destination?.cloud?.source == "rank") {
-                            SoftGlassHeaderTabs(
-                                listOf(tr("rank_week", "最近一周"), tr("rank_all", "所有时间")),
-                                if (model.listeningRankWeek) 0 else 1,
-                                onSelected = { model.changeListeningRankPeriod(it == 0) },
-                            )
+                            CollapsibleTopBarTabs {
+                                SoftGlassHeaderTabs(
+                                    listOf(tr("rank_week", "最近一周"), tr("rank_all", "所有时间")),
+                                    if (model.listeningRankWeek) 0 else 1,
+                                    onSelected = { model.changeListeningRankPeriod(it == 0) },
+                                )
+                            }
                         }
                         PlaylistHeaderSearchBar(
                             query = playlistSearchQuery,
@@ -2446,22 +2462,10 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
             )
             "appearance_settings" -> AppearanceSettingsPage(model, contentPadding, open)
             "kugou_login" -> {
-                LaunchedEffect(Unit) { cloudTab = 3 }
-                CloudSettingsPage(model, contentPadding, 3, open)
+                CloudSettingsPage(model, contentPadding, open)
             }
             "cloud_settings" -> {
-                val highlightController = LocalSettingsHighlight.current
-                val highlightTarget = highlightController?.current
-                LaunchedEffect(highlightTarget?.nonce) {
-                    when (highlightTarget?.targetId) {
-                        // 云端设置只剩「通用 / 酷狗概念版」两页（索引 3 承载酷狗）。
-                        "cloud_kugou_account" -> {
-                            cloudTab = 3
-                            highlightController.consume(highlightTarget.nonce)
-                        }
-                    }
-                }
-                CloudSettingsPage(model, contentPadding, cloudTab, open)
+                CloudSettingsPage(model, contentPadding, open)
             }
             "local_settings" -> LocalSettingsPage(model, contentPadding)
             "search_settings" -> SearchSettingsPage(model, contentPadding)

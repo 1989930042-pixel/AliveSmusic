@@ -564,7 +564,14 @@ private fun CloudSinglesSection(
         }
         if (tracks.isNotEmpty()) {
             Box(Modifier.graphicsLayer { alpha = reveal.value.coerceIn(0f, 1f) }) {
-                PopularSongStrip(tracks, model, margin = horizontalPadding, accent = refreshTint, subtitle = { it.artist }, scrollState = state.scrollState) { model.playFromListTap(tracks, it) }
+                HomeCoverflowStrip(
+                    songs = tracks,
+                    model = model,
+                    margin = horizontalPadding,
+                    accent = refreshTint,
+                    subtitle = { it.artist },
+                    resetKey = state.refresh,
+                ) { model.playFromListTap(tracks, it) }
             }
         }
         else Text(if (loading) tr("loading", "加载中…") else tr("no_songs", "暂无歌曲"), Modifier.padding(horizontal = horizontalPadding), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)

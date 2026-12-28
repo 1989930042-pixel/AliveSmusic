@@ -317,6 +317,12 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                 ) { value -> store.update { it.copy(simulatedAod = value) } }
             }
         }
+        item(key = "now_playing_lyric_preview") {
+            LyricStylePreviewCard(
+                config = state,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
+        }
         item {
             Group(tr("lyrics", "歌词")) {
                 GlassDropdownPreference(

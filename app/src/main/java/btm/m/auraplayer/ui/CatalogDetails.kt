@@ -871,7 +871,17 @@ internal fun CatalogDetailPage(
                     Modifier.widthIn(max = 420.dp).fillMaxWidth().aspectRatio(1f)
                 }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Artwork(collection.artwork, headerArtModifier.then(infoArtworkSource?.modifier ?: Modifier))
+                    Artwork(
+                        collection.artwork,
+                        headerArtModifier
+                            .photoMorphClick(
+                                uri = collection.artwork,
+                                title = collection.title,
+                                subtitle = albumArtist,
+                                cornerRadius = 20.dp,
+                            )
+                            .then(infoArtworkSource?.modifier ?: Modifier),
+                    )
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {

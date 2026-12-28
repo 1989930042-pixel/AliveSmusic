@@ -120,8 +120,16 @@ enum class SearchCategory(val apiType: Int) { ALL(0), SONG(1), ALBUM(10), ARTIST
 data class MusicSearchRequest(val query: String = "", val cloud: Boolean = false, val category: SearchCategory = SearchCategory.ALL,
                               val source: String = "netease", val revision: Int = 0)
 data class MusicSearchHit(val id: Long, val kind: SearchCategory, val title: String, val subtitle: String,
-                          val artwork: String = "", val song: Song? = null, val artistId: Long = 0, val cloud: Boolean = true) {
-    val key: String = "${if (cloud) "cloud" else "local:${song?.volume.orEmpty()}"}:${kind.name}:$id"
+                          val artwork: String = "", val song: Song? = null, val artistId: Long = 0, val cloud: Boolean = true,
+                          val provider: String = "") {
+    // 聚合搜索时不同音源可能存在相同数值 ID，key 必须带上音源，避免结果被误去重或点击定位错曲。
+    // 单音源（provider 为空）时保持原有 key 格式，避免已有搜索缓存与定位逻辑失效。
+    private val keyProvider: String get() = provider.ifBlank { song?.provider.orEmpty() }
+    val key: String = when {
+        !cloud -> "local:${song?.volume.orEmpty()}:${kind.name}:$id"
+        keyProvider.isNotBlank() -> "cloud:$keyProvider:${kind.name}:$id"
+        else -> "cloud:${kind.name}:$id"
+    }
 }
 
 internal fun searchPreviews(pages: List<CloudPage<MusicSearchHit>>): CloudPage<MusicSearchHit> {

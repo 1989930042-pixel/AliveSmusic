@@ -883,33 +883,55 @@ private fun rememberQqCloudSectionState(model: AuraViewModel): QqCloudSectionSta
     }
 }
 
-/** 云端设置二级页面，按「通用 / 网易云音乐 / QQ音乐」分页承载全部云端相关配置。 */
+/** 云端设置二级页面：单页纵向承载全部云端配置，不再使用顶部音源切换横条。 */
 @Composable
 fun CloudSettingsPage(
     model: AuraViewModel,
     padding: PaddingValues,
-    selectedTab: Int,
     open: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val neteaseState = rememberNeteaseCloudSectionState(model)
     val qqState = rememberQqCloudSectionState(model)
+    val kugouOnly = model.settings.value.kugouOnly
     WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        when (selectedTab) {
-            0 -> cloudGeneralItems(model)
-            1 -> neteaseCloudItems(model, context, neteaseState, open, includeCachePreference = false)
-            2 -> qqCloudItems(model, context, qqState, open)
-            3 -> kugouCloudItems(model, open)
-            4 -> bilibiliCloudItems(model, open)
-            5 -> extraCloudItems(model, open, "soda")
-            6 -> extraCloudItems(model, open, "bodian")
-            7 -> extraCloudItems(model, open, "kuwo")
+        cloudGeneralItems(model, showSources = !kugouOnly)
+        if (kugouOnly) {
+            cloudSectionHeader("kugou_section", tr("kugou_music", "酷狗概念版"))
+            kugouCloudItems(model, open)
+        } else {
+            cloudSectionHeader("netease_section", tr("netease", "网易云音乐"))
+            neteaseCloudItems(model, context, neteaseState, open, includeCachePreference = false)
+            cloudSectionHeader("qq_section", tr("qq_music", "QQ音乐"))
+            qqCloudItems(model, context, qqState, open)
+            cloudSectionHeader("kugou_section", tr("kugou_music", "酷狗概念版"))
+            kugouCloudItems(model, open)
+            cloudSectionHeader("bilibili_section", tr("bilibili", "哔哩哔哩"))
+            bilibiliCloudItems(model, open)
+            cloudSectionHeader("soda_section", "汽水音乐")
+            extraCloudItems(model, open, "soda")
+            cloudSectionHeader("bodian_section", "波点音乐")
+            extraCloudItems(model, open, "bodian")
+            cloudSectionHeader("kuwo_section", "酷我音乐")
+            extraCloudItems(model, open, "kuwo")
         }
     }
 }
 
-private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
-    item(key = "cloud_general_sources") {
+private fun LazyListScope.cloudSectionHeader(key: String, title: String) {
+    item(key = "cloud_header_$key") {
+        Text(
+            title,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MiuixTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = -2.dp),
+        )
+    }
+}
+
+private fun LazyListScope.cloudGeneralItems(model: AuraViewModel, showSources: Boolean = true) {
+    if (showSources) item(key = "cloud_general_sources") {
         val value = model.settings.value
         val sourceLabels = listOf(
             "netease" to tr("netease", "网易云音乐"),
@@ -920,21 +942,25 @@ private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
             "bodian" to "波点音乐",
             "kuwo" to "酷我音乐",
         )
-        val lastChecked = value.cloudVisibleSources.size <= 1
+        val selectedIndices = sourceLabels.mapIndexedNotNull { index, (source, _) ->
+            index.takeIf { source in value.cloudVisibleSources }
+        }.toSet()
+        val summary = sourceLabels.filter { it.first in value.cloudVisibleSources }
+            .joinToString("、") { it.second }
         Group(tr("cloud_my_page_sources", "「我的」页面音源")) {
-            sourceLabels.forEachIndexed { index, (source, label) ->
-                val checked = source in value.cloudVisibleSources
-                SwitchPreference(
-                    title = label,
-                    summary = if (index == 0) {
-                        tr("cloud_my_page_sources_summary", "勾选的音源会显示在「我的」页面并可切换，至少保留一个")
-                    } else {
-                        null
-                    },
-                    checked = checked,
-                    enabled = !(checked && lastChecked),
-                    onCheckedChange = { visible -> model.setCloudSourceVisible(source, visible) },
-                )
+            GlassMultiSelectDropdownPreference(
+                title = tr("cloud_my_page_sources", "「我的」页面音源"),
+                items = sourceLabels.map { it.second },
+                selectedIndices = selectedIndices,
+                summaryText = summary.ifBlank { tr("cloud_my_page_sources_empty", "至少勾选一个音源") },
+                backdrop = LocalToolbarBackdrop.current,
+                requireSelection = true,
+            ) { index ->
+                val source = sourceLabels.getOrNull(index)?.first ?: return@GlassMultiSelectDropdownPreference
+                val visible = source !in value.cloudVisibleSources
+                if (visible || value.cloudVisibleSources.size > 1) {
+                    model.setCloudSourceVisible(source, visible)
+                }
             }
         }
     }

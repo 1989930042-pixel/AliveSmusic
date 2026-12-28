@@ -13,6 +13,8 @@ internal val homeContentSources = listOf("local", "netease", PROVIDER_QQ, PROVID
 internal val CLOUD_MUSIC_SOURCES = listOf("netease", PROVIDER_QQ, PROVIDER_KUGOU, PROVIDER_BILIBILI, PROVIDER_SODA, PROVIDER_BODIAN, PROVIDER_KUWO)
 internal val DEFAULT_CLOUD_VISIBLE_SOURCES: Set<String> = CLOUD_MUSIC_SOURCES.toSet()
 internal val CLOUD_SOURCE_VALUES: Set<String> = CLOUD_MUSIC_SOURCES.toSet()
+/** 搜索「全部聚合」伪音源：在全部已登录云端音源中合并搜索。 */
+internal const val CLOUD_SEARCH_SOURCE_ALL = "all"
 
 /** 「我的」页面展示的云端音源至少保留一个，未知值一律丢弃。 */
 internal fun normalizeCloudVisibleSources(values: Set<String>?): Set<String> {
@@ -119,10 +121,14 @@ data class SearchSettingsConfig(
     internal val fullScreenBlurScale: Float get() = 1f + fullScreenBlurPercent / 100f
 
     internal fun categories(scope: SearchContentScope, cloudSource: String): List<SearchCategory> {
+        val aggregate = scope == SearchContentScope.CLOUD && cloudSource == CLOUD_SEARCH_SOURCE_ALL
         val bilibili = cloudSource == PROVIDER_BILIBILI
-        val netease = scope == SearchContentScope.CLOUD && cloudSource != PROVIDER_QQ && cloudSource != PROVIDER_KUGOU && !bilibili
+        val netease = scope == SearchContentScope.CLOUD && cloudSource != PROVIDER_QQ &&
+            cloudSource != PROVIDER_KUGOU && !bilibili && !aggregate
         return SearchCategory.entries.filter { category ->
-            when (category) {
+            if (aggregate) {
+                category == SearchCategory.ALL || category == SearchCategory.SONG
+            } else when (category) {
                 SearchCategory.LYRICS -> searchLyrics && !bilibili
                 SearchCategory.VOICE, SearchCategory.BLOG -> netease
                 SearchCategory.ALBUM, SearchCategory.ARTIST -> !bilibili
@@ -1204,6 +1210,7 @@ class AuraSettings(context: Context) {
             }.toString()
         }
         fun normalizeCloudSearchSource(raw: String?, previousDisplaySource: String? = null): String = when (raw) {
+            "all" -> "all"
             "qq" -> "qq"
             "kugou" -> "kugou"
             "netease" -> "netease"
@@ -1212,6 +1219,7 @@ class AuraSettings(context: Context) {
             "bodian" -> "bodian"
             "kuwo" -> "kuwo"
             null -> when (previousDisplaySource) {
+                "all" -> "all"
                 "qq" -> "qq"
                 "kugou" -> "kugou"
                 "bilibili" -> "bilibili"
