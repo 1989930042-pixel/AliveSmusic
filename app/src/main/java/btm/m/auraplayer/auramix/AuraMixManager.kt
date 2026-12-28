@@ -3288,6 +3288,10 @@ class AuraMixManager(
             AuraMixDiag.log("handoff swap rejected by host → v85 seek fallback")
             return false
         }
+        // helper 已晋升为主播放器，但它的 fade-in 窗口是按旧曲结束时的媒体时间排的。
+        // 这条命令平时靠 onNextItem 兜底清除；提前完成交接时如果不在这里剥掉，下一次
+        // 新曲从 0 开始播放就会再次命中旧窗口，被静音到旧窗口结束。
+        ctl.clearHandoffFadeIn()
         AuraMixDiag.log(
             "handoff swap committed: helperPos=${helperPos}ms pos=$position " +
                 "end=${active.plan.fadeEndMs} err=${helperAlignLastErrMs}ms",

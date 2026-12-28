@@ -584,15 +584,11 @@ internal fun SeamlessPageFrame(
             val s = entry.returnBounds ?: entry.initialBounds
             return Rect(s.left - frameOrigin[0], s.top - frameOrigin[1], s.right - frameOrigin[0], s.bottom - frameOrigin[1])
         }
-        // 背景压暗：只在向前展开时淡入一次并保持到页面完全盖住屏幕，不再中途淡出；
-        // 返回/预测返回不绘制压暗。这样打开和返回都不会再各出现一次“变暗→变白”的闪动。
+        // 背景压暗与迷你播放器展开/返回同款：不区分展开、返回或预测性返回手势，
+        // 按 progress 在前 18% 内 smoothstep 淡入/淡出；压暗层保持在页面内容下层。
         Box(Modifier.fillMaxSize().drawBehind {
-            val p = entry.progress.value.coerceIn(0f, 1f)
-            val d = entry.dim.coerceIn(0f, .85f)
-            if (d > .001f && p < .999f && !entry.closing && !entry.gesturing) {
-                val alpha = d * seamlessSmoothStep(0f, .18f, p)
-                if (alpha > .002f) drawRect(color = Color.Black.copy(alpha = alpha))
-            }
+            val alpha = seamlessBackdropDimAlpha(entry.progress.value, entry.dim)
+            if (alpha > .002f) drawRect(color = Color.Black.copy(alpha = alpha))
         })
         // 3D 透视倾斜单独一层，关闭开关时完全不挂 graphicsLayer（零额外层开销）。
         val tiltModifier = if (tilt && (!entry.settled || entry.closing)) {
@@ -753,6 +749,10 @@ private fun seamlessSmoothStep(start: Float, end: Float, value: Float): Float {
     val t = ((value - start) / (end - start)).coerceIn(0f, 1f)
     return t * t * (3f - 2f * t)
 }
+
+/** 一镜展开与迷你播放器共用的背景压暗曲线：0%=关闭，前 18% 进度内 smoothstep 淡入/淡出。 */
+internal fun seamlessBackdropDimAlpha(progress: Float, dim: Float): Float =
+    dim.coerceIn(0f, .85f) * seamlessSmoothStep(0f, .18f, progress.coerceIn(0f, 1f))
 
 /** Commit removes the page only after close(); cancellation expands the same page again. */
 @Composable

@@ -1458,19 +1458,15 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                     { if (!searchVisible && materialChromeExit.value < .01f) searchAnchor = it },
                     searchExitProgress = { materialChromeExit.value }, miuixBackdrop = navigationBackdrop,
                     tabs = navigationTabs)
-                // 迷你播放器展开/收起时按展开进度对底层页面与底栏压暗，与「背景压暗」滑杆共用逻辑：
-                // 0%=关闭，前 18% 展开进度内平滑淡入，播放器表面覆盖后自然不可见。
-                val miniPlayerDimAlpha = settings.seamlessDim.coerceIn(0f, .85f)
+                // 迷你播放器展开/收起时按展开进度对底层页面与底栏压暗，与一镜展开共用
+                // seamlessBackdropDimAlpha：0%=关闭，前 18% 进度内平滑淡入/淡出。
+                val miniPlayerDim = settings.seamlessDim
                 Box(
                     Modifier
                         .fillMaxSize()
                         .drawBehind {
-                            val e = playerExpansion.coerceIn(0f, 1f)
-                            if (miniPlayerDimAlpha > .001f && e > .001f) {
-                                val t = (e / .18f).coerceIn(0f, 1f)
-                                val alpha = miniPlayerDimAlpha * (t * t * (3f - 2f * t))
-                                if (alpha > .002f) drawRect(color = Color.Black.copy(alpha = alpha))
-                            }
+                            val alpha = seamlessBackdropDimAlpha(playerExpansion, miniPlayerDim)
+                            if (alpha > .002f) drawRect(color = Color.Black.copy(alpha = alpha))
                         },
                 )
                 Box(
