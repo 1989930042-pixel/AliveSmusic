@@ -173,30 +173,21 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues, onLogi
             )
         }
         item("guess_header") {
-            Column(
-                Modifier
+            Row(
+                modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp)
-                    .padding(top = 2.dp, bottom = 8.dp),
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    tr("heartbeat_summary", "根据你的听歌口味推荐，可随时换一批"),
-                    fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GuessChip(tr("play_all", "播放全部"), primary = true) {
-                        if (songs.isNotEmpty()) model.play(songs, 0, shuffle = false)
-                    }
-                    GuessChip(tr("shuffle", "随机播放")) {
-                        if (songs.isNotEmpty()) model.play(songs, 0, shuffle = true)
-                    }
-                    GuessChip(tr("refresh", "换一批"), leadingRefresh = true, spin = spin, onClick = refreshBatch)
+                GuessChip(tr("play_all", "播放全部"), primary = true) {
+                    if (songs.isNotEmpty()) model.play(songs, 0, shuffle = false)
                 }
+                GuessChip(tr("shuffle", "随机播放")) {
+                    if (songs.isNotEmpty()) model.play(songs, 0, shuffle = true)
+                }
+                GuessChip(tr("refresh", "换一批"), leadingRefresh = true, spin = spin, onClick = refreshBatch)
             }
         }
         if (songs.isEmpty()) {
@@ -214,16 +205,11 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues, onLogi
             }
         } else {
             itemsIndexed(songs, key = { index, song -> "guess-$index-${song.key}" }) { index, song ->
-                RefreshRevealRow(
-                    order = index % 20,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    SongRow(
-                        song = song,
-                        model = model,
-                        onClick = { model.playFromListTap(songs, index) },
-                    )
-                }
+                SongRow(
+                    song = song,
+                    model = model,
+                    onClick = { model.playFromListTap(songs, index) },
+                )
             }
             item("guess_more") {
                 when {

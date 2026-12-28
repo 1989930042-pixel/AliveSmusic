@@ -45,6 +45,8 @@ internal val UI_SCALE_PERCENT_HUNDREDTHS_RANGE = 4_000..20_000
 internal val SEAMLESS_SPEED_RANGE = 0.5f..2.0f
 internal val SEAMLESS_DIM_RANGE = 0f..0.6f
 internal const val DEFAULT_SEAMLESS_DIM = 0.32f
+internal val SEAMLESS_BACKDROP_BLUR_RANGE = 0f..1f
+internal const val DEFAULT_SEAMLESS_BACKDROP_BLUR = 1f
 internal const val DEFAULT_UI_SCALE_PERCENT = 100
 internal val LOCAL_BANNER_HEIGHT_DP_RANGE = 80..360
 internal val HOME_BACKGROUND_BLUR_DP_RANGE = 8..120
@@ -544,8 +546,8 @@ data class Appearance(
     val seamlessDim: Float = DEFAULT_SEAMLESS_DIM,
     /** 一镜展开 3D 透视倾斜。 */
     val seamlessTilt: Boolean = true,
-    /** 一镜展开/收起时对底层页面做渐变背景模糊。 */
-    val seamlessBackdropBlur: Boolean = true,
+    /** 一镜展开/收起与迷你播放器展开时的背景模糊程度（0=关闭，1=100%）。 */
+    val seamlessBackdropBlur: Float = DEFAULT_SEAMLESS_BACKDROP_BLUR,
     /** 仅一镜转场期间使用高刷，其余时间把窗口刷新率限制为 60Hz（省电）。 */
     val limitIdleRefresh60: Boolean = false,
     /** 应用内「减少动效」：关闭或简化非必要转场、列表揭示与视差。 */
@@ -783,7 +785,13 @@ class AuraSettings(context: Context) {
             seamlessSpeed = prefs.getFloat("seamlessSpeed", 1f).coerceIn(SEAMLESS_SPEED_RANGE),
             seamlessDim = prefs.getFloat("seamlessDim", DEFAULT_SEAMLESS_DIM).coerceIn(SEAMLESS_DIM_RANGE),
             seamlessTilt = prefs.getBoolean("seamlessTilt", true),
-            seamlessBackdropBlur = prefs.getBoolean("seamlessBackdropBlur", true),
+            seamlessBackdropBlur = run {
+                val legacy = prefs.getBoolean("seamlessBackdropBlur", true)
+                val scale = if (prefs.contains("seamlessBackdropBlurScale")) {
+                    prefs.getFloat("seamlessBackdropBlurScale", DEFAULT_SEAMLESS_BACKDROP_BLUR)
+                } else if (legacy) DEFAULT_SEAMLESS_BACKDROP_BLUR else 0f
+                scale.coerceIn(SEAMLESS_BACKDROP_BLUR_RANGE)
+            },
             limitIdleRefresh60 = prefs.getBoolean("limitIdleRefresh60", false),
             reduceMotion = prefs.getBoolean("reduceMotion", false),
             theme = prefs.getString("theme", "system")!!,
@@ -929,6 +937,7 @@ class AuraSettings(context: Context) {
                 navigationOffsetDp = it.navigationOffsetDp.coerceIn(NAVIGATION_OFFSET_DP_RANGE),
                 seamlessSpeed = it.seamlessSpeed.coerceIn(SEAMLESS_SPEED_RANGE),
                 seamlessDim = it.seamlessDim.coerceIn(SEAMLESS_DIM_RANGE),
+                seamlessBackdropBlur = it.seamlessBackdropBlur.coerceIn(SEAMLESS_BACKDROP_BLUR_RANGE),
                 customUiScalePercentHundredths = it.customUiScalePercentHundredths.coerceIn(UI_SCALE_PERCENT_HUNDREDTHS_RANGE),
                 bottomNavigationTabs = it.bottomNavigationTabs.ifEmpty { BottomNavigationTab.defaults },
                 homeContent = if (it.cloudDisabled) "local" else it.homeContent.takeIf { h -> h in homeContentSources } ?: source,
@@ -971,7 +980,8 @@ class AuraSettings(context: Context) {
             .putBoolean("seamlessAnimationEnabled", v.seamlessAnimationEnabled)
             .putFloat("seamlessSpeed", v.seamlessSpeed).putFloat("seamlessDim", v.seamlessDim)
             .putBoolean("seamlessTilt", v.seamlessTilt)
-            .putBoolean("seamlessBackdropBlur", v.seamlessBackdropBlur)
+            .putFloat("seamlessBackdropBlurScale", v.seamlessBackdropBlur)
+            .remove("seamlessBackdropBlur")
             .putBoolean("limitIdleRefresh60", v.limitIdleRefresh60)
             .putBoolean("reduceMotion", v.reduceMotion)
             .putString("theme", v.theme).putString("uiStyle", v.uiStyle)

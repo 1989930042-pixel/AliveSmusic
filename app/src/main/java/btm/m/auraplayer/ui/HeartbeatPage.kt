@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,14 +26,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import btm.m.auraplayer.AuraViewModel
@@ -73,36 +68,6 @@ internal fun HeartbeatPage(model: AuraViewModel, padding: PaddingValues, open: (
         "kugou" -> KugouGuessPage(model, padding, onLogin = { open("login") })
         "qq" -> SourceHeartbeatPage(model, padding, source = "qq", onLogin = { open("qq_login") })
         else -> SourceHeartbeatPage(model, padding, source = "netease", onLogin = { open("login") })
-    }
-}
-
-/**
- * 心动/猜你喜欢刷新与首屏的揭示行：新行首次组合就从透明轻微上浮并逐条错峰。
- * 旧行不再整体淡出成空白，换一批期间由全屏模糊遮罩承接；AOD / 减少动效下直接静态显示。
- */
-@Composable
-internal fun RefreshRevealRow(
-    order: Int,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    val staticAod = LocalStaticAod.current || LocalReduceMotion.current
-    val progress = remember { Animatable(if (staticAod) 1f else 0f) }
-    LaunchedEffect(Unit) {
-        if (progress.value < 1f) {
-            val wait = order.coerceIn(0, 8) * 24L
-            if (wait > 0) delay(wait)
-            progress.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
-        }
-    }
-    Box(
-        modifier.graphicsLayer {
-            val p = progress.value
-            alpha = p
-            translationY = (1f - p) * 12.dp.toPx()
-        },
-    ) {
-        content()
     }
 }
 
@@ -279,30 +244,21 @@ private fun SourceHeartbeatPage(
             )
         }
         item("heartbeat_header_$source") {
-            Column(
-                Modifier
+            Row(
+                modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp)
-                    .padding(top = 2.dp, bottom = 8.dp),
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    tr("heartbeat_summary", "根据你的听歌口味推荐，可随时换一批"),
-                    fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GuessChip(tr("play_all", "播放全部"), primary = true) {
-                        if (songs.isNotEmpty()) model.play(songs, 0, shuffle = false)
-                    }
-                    GuessChip(tr("shuffle", "随机播放")) {
-                        if (songs.isNotEmpty()) model.play(songs, 0, shuffle = true)
-                    }
-                    GuessChip(tr("refresh", "换一批"), leadingRefresh = true, spin = refreshSpin, onClick = refreshBatch)
+                GuessChip(tr("play_all", "播放全部"), primary = true) {
+                    if (songs.isNotEmpty()) model.play(songs, 0, shuffle = false)
                 }
+                GuessChip(tr("shuffle", "随机播放")) {
+                    if (songs.isNotEmpty()) model.play(songs, 0, shuffle = true)
+                }
+                GuessChip(tr("refresh", "换一批"), leadingRefresh = true, spin = refreshSpin, onClick = refreshBatch)
             }
         }
         if (songs.isEmpty()) {
@@ -328,16 +284,11 @@ private fun SourceHeartbeatPage(
             }
         } else {
             itemsIndexed(songs, key = { index, song -> "heartbeat-$source-$index-${song.key}" }) { index, song ->
-                RefreshRevealRow(
-                    order = index % 20,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    SongRow(
-                        song = song,
-                        model = model,
-                        onClick = { model.playFromListTap(songs, index) },
-                    )
-                }
+                SongRow(
+                    song = song,
+                    model = model,
+                    onClick = { model.playFromListTap(songs, index) },
+                )
             }
             item("heartbeat_more_$source") {
                 when {

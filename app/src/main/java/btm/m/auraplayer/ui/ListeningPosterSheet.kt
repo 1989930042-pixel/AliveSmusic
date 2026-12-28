@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,14 +67,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import btm.m.auraplayer.data.ArchiveAlbumStat
+import btm.m.auraplayer.data.ArchivePeriod
 import btm.m.auraplayer.data.ArchiveSongStat
 import btm.m.auraplayer.data.HomeSidebarConfig
 import btm.m.auraplayer.data.ListenTimeSlot
 import btm.m.auraplayer.data.ListeningArchiveSnapshot
+import btm.m.auraplayer.data.ListeningMbtiResult
 import btm.m.auraplayer.ui.player.neutralSheetMaterial
 import btm.m.auraplayer.ui.player.sheetForeground
 import coil3.SingletonImageLoader
@@ -111,6 +115,7 @@ internal enum class SidebarPosterQuality(val width: Int, val height: Int) {
 internal enum class SidebarPosterSection {
     USER_INFO,
     SCOPE_TAGS,
+    PERSONA,
     DURATION,
     HEATMAP,
     TOP_SONGS,
@@ -121,15 +126,20 @@ internal enum class SidebarPosterSection {
 private fun sidebarPosterSectionLabel(section: SidebarPosterSection): String = when (section) {
     SidebarPosterSection.USER_INFO -> tr("sidebar_poster_item_user", "头像与昵称")
     SidebarPosterSection.SCOPE_TAGS -> tr("sidebar_poster_item_scope", "周期与来源")
+    SidebarPosterSection.PERSONA -> tr("sidebar_poster_item_persona", "音乐人格")
     SidebarPosterSection.DURATION -> tr("sidebar_listening_duration", "听歌时长")
     SidebarPosterSection.HEATMAP -> tr("sidebar_heatmap_title", "听歌热力图")
     SidebarPosterSection.TOP_SONGS -> tr("sidebar_top_songs", "常听单曲")
     SidebarPosterSection.TOP_ALBUMS -> tr("sidebar_top_albums", "常听专辑")
 }
 
-private fun defaultPosterSections(config: HomeSidebarConfig): Set<SidebarPosterSection> = buildSet {
+private fun defaultPosterSections(
+    config: HomeSidebarConfig,
+    hasMbti: Boolean = false,
+): Set<SidebarPosterSection> = buildSet {
     add(SidebarPosterSection.USER_INFO)
     add(SidebarPosterSection.SCOPE_TAGS)
+    if (hasMbti) add(SidebarPosterSection.PERSONA)
     if (config.showDurationCard) add(SidebarPosterSection.DURATION)
     if (config.showHeatmap) add(SidebarPosterSection.HEATMAP)
     if (config.showTopSongs) add(SidebarPosterSection.TOP_SONGS)
@@ -151,6 +161,7 @@ private data class SidebarPosterPalette(
     val showBorder: Boolean,
     val cardCorner: Dp,
     val bgTop: Color,
+    val bgMid: Color,
     val bgBottom: Color,
     val glowPrimary: Color,
     val glowSecondary: Color,
@@ -169,139 +180,35 @@ private data class SidebarPosterPalette(
 )
 
 @Composable
-private fun rememberSidebarPosterPalette(
+private fun rememberPeriodPosterPalette(
+    period: ArchivePeriod,
     config: HomeSidebarConfig,
 ): SidebarPosterPalette {
-    val uiStyle = LocalAppUiStyle.current
-    val colorStyle = LocalAuraColorStyle.current
-    val advancedMaterial = LocalAdvancedMaterialEnabled.current
-    val miuixScheme = MiuixTheme.colorScheme
-    val isDark = miuixScheme.surface.luminance() < 0.5f
-
-    return when (uiStyle) {
-        AppUiStyle.MATERIAL -> {
-            val exp = rememberActiveExpressiveScheme()
-            val bgTop = if (advancedMaterial) {
-                lerp(exp.surface, exp.primaryContainer, if (isDark) 0.18f else 0.14f)
-            } else {
-                exp.surface
-            }
-            val bgBottom = if (advancedMaterial) {
-                lerp(exp.surfaceContainerLowest, exp.tertiaryContainer, if (isDark) 0.14f else 0.12f)
-            } else {
-                exp.surfaceContainerLow
-            }
-            SidebarPosterPalette(
-                isDark = isDark,
-                advancedMaterial = advancedMaterial,
-                showBorder = config.showBorder,
-                cardCorner = 22.dp,
-                bgTop = bgTop,
-                bgBottom = bgBottom,
-                glowPrimary = exp.primary.copy(alpha = if (isDark) 0.24f else 0.18f),
-                glowSecondary = exp.tertiary.copy(alpha = if (isDark) 0.18f else 0.14f),
-                glowTertiary = exp.secondary.copy(alpha = if (isDark) 0.16f else 0.12f),
-                cardBg = exp.surfaceContainer.copy(alpha = if (advancedMaterial) (if (isDark) 0.72f else 0.80f) else 1f),
-                cardBgElevated = exp.surfaceContainerHigh.copy(alpha = if (advancedMaterial) (if (isDark) 0.82f else 0.88f) else 1f),
-                cardBorder = exp.outlineVariant.copy(alpha = if (isDark) 0.34f else 0.24f),
-                divider = exp.outlineVariant.copy(alpha = if (isDark) 0.28f else 0.22f),
-                titleColor = exp.onSurface,
-                bodyColor = exp.onSurface,
-                mutedColor = exp.onSurfaceVariant,
-                accent = exp.primary,
-                pillBg = exp.secondaryContainer.copy(alpha = if (advancedMaterial) 0.85f else 1f),
-                pillText = exp.onSecondaryContainer,
-                heatmapBase = exp.surfaceContainerHighest.copy(alpha = if (isDark) 0.88f else 0.92f),
-            )
-        }
-        AppUiStyle.ONE -> {
-            val one = rememberActiveOneUiPalette()
-            val bg = Color(one.background)
-            val card = Color(one.card)
-            val cardAlt = Color(one.cardAlt)
-            val accent = Color(one.accent)
-            val accentDeep = Color(one.accentDeep)
-            val bgTop = if (advancedMaterial) lerp(bg, accent, if (isDark) 0.12f else 0.08f) else bg
-            val bgBottom = if (advancedMaterial) lerp(bg, accentDeep, if (isDark) 0.08f else 0.05f) else bg
-            SidebarPosterPalette(
-                isDark = isDark,
-                advancedMaterial = advancedMaterial,
-                showBorder = config.showBorder,
-                cardCorner = 24.dp,
-                bgTop = bgTop,
-                bgBottom = bgBottom,
-                glowPrimary = accent.copy(alpha = if (isDark) 0.22f else 0.15f),
-                glowSecondary = accentDeep.copy(alpha = if (isDark) 0.16f else 0.11f),
-                glowTertiary = Color(one.chip).copy(alpha = if (isDark) 0.20f else 0.16f),
-                cardBg = card.copy(alpha = if (advancedMaterial) (if (isDark) 0.76f else 0.86f) else 1f),
-                cardBgElevated = cardAlt.copy(alpha = if (advancedMaterial) (if (isDark) 0.86f else 0.92f) else 1f),
-                cardBorder = Color(one.divider).copy(alpha = if (isDark) 0.48f else 0.36f),
-                divider = Color(one.divider).copy(alpha = 0.55f),
-                titleColor = Color(one.text),
-                bodyColor = Color(one.text),
-                mutedColor = Color(one.subText),
-                accent = accentDeep,
-                pillBg = Color(one.chip).copy(alpha = if (advancedMaterial) 0.88f else 1f),
-                pillText = Color(one.onChip),
-                heatmapBase = cardAlt,
-            )
-        }
-        AppUiStyle.HYPER -> {
-            val neutralHyper = !colorStyle.isDynamicEnabled
-            val baseSurface = if (isDark) miuixScheme.surfaceContainer else miuixScheme.surface
-            val accent = miuixScheme.primary
-            val secondaryAccent = if (neutralHyper) {
-                if (isDark) Color(0xFF7B8596) else Color(0xFF8E99AB)
-            } else {
-                miuixScheme.secondaryContainer
-            }
-            val bgTop = if (advancedMaterial) {
-                lerp(baseSurface, accent, if (neutralHyper) (if (isDark) 0.08f else 0.05f) else (if (isDark) 0.18f else 0.12f))
-            } else {
-                baseSurface
-            }
-            val bgBottom = if (advancedMaterial) {
-                lerp(
-                    if (isDark) Color(0xFF0D0E12) else Color(0xFFF3F5F8),
-                    accent,
-                    if (neutralHyper) (if (isDark) 0.04f else 0.03f) else (if (isDark) 0.10f else 0.06f),
-                )
-            } else {
-                if (isDark) miuixScheme.surface else miuixScheme.surfaceContainer
-            }
-            val cardCorner = if (config.followScreenCorner) 20.dp else config.cornerRadiusDp.coerceIn(14, 26).dp
-            SidebarPosterPalette(
-                isDark = isDark,
-                advancedMaterial = advancedMaterial,
-                showBorder = config.showBorder,
-                cardCorner = cardCorner,
-                bgTop = bgTop,
-                bgBottom = bgBottom,
-                glowPrimary = accent.copy(alpha = if (neutralHyper) (if (isDark) 0.14f else 0.10f) else (if (isDark) 0.28f else 0.20f)),
-                glowSecondary = secondaryAccent.copy(alpha = if (isDark) 0.20f else 0.16f),
-                glowTertiary = lerp(accent, Color.White, 0.35f).copy(alpha = if (isDark) 0.12f else 0.16f),
-                cardBg = miuixScheme.surfaceContainer.copy(alpha = if (advancedMaterial) (if (isDark) 0.62f else 0.78f) else 0.98f),
-                cardBgElevated = miuixScheme.surfaceContainerHigh.copy(alpha = if (advancedMaterial) (if (isDark) 0.78f else 0.88f) else 1f),
-                cardBorder = miuixScheme.outline.copy(alpha = if (isDark) 0.28f else 0.16f),
-                divider = miuixScheme.outline.copy(alpha = if (isDark) 0.20f else 0.12f),
-                titleColor = miuixScheme.onSurface,
-                bodyColor = miuixScheme.onSurface,
-                mutedColor = miuixScheme.onSurfaceVariantSummary,
-                accent = accent,
-                pillBg = when {
-                    neutralHyper -> miuixScheme.onSurface.copy(alpha = if (isDark) 0.12f else 0.08f)
-                    isDark -> miuixScheme.secondaryContainer.copy(alpha = 0.86f)
-                    else -> accent.copy(alpha = 0.14f)
-                },
-                pillText = when {
-                    neutralHyper -> miuixScheme.onSurface
-                    isDark -> miuixScheme.onSecondaryContainer
-                    else -> accent
-                },
-                heatmapBase = miuixScheme.surfaceContainerHigh.copy(alpha = if (isDark) 0.85f else 0.90f),
-            )
-        }
-    }
+    val theme = remember(period) { statsPosterTheme(period) }
+    val cardCorner = if (config.followScreenCorner) 20.dp else config.cornerRadiusDp.coerceIn(14, 26).dp
+    return SidebarPosterPalette(
+        isDark = true,
+        advancedMaterial = true,
+        showBorder = config.showBorder,
+        cardCorner = cardCorner,
+        bgTop = theme.bgTop,
+        bgMid = theme.bgMid,
+        bgBottom = theme.bgBottom,
+        glowPrimary = theme.accentA.copy(alpha = 0.46f),
+        glowSecondary = theme.accentB.copy(alpha = 0.32f),
+        glowTertiary = Color.White.copy(alpha = 0.10f),
+        cardBg = Color.White.copy(alpha = 0.11f),
+        cardBgElevated = Color.White.copy(alpha = 0.16f),
+        cardBorder = Color.White.copy(alpha = 0.19f),
+        divider = Color.White.copy(alpha = 0.15f),
+        titleColor = Color.White,
+        bodyColor = Color.White.copy(alpha = 0.96f),
+        mutedColor = Color.White.copy(alpha = 0.64f),
+        accent = theme.accentA,
+        pillBg = Color.White.copy(alpha = 0.16f),
+        pillText = Color.White,
+        heatmapBase = Color.White.copy(alpha = 0.15f),
+    )
 }
 
 internal fun sanitizePosterUserName(rawName: String): String {
@@ -321,12 +228,14 @@ private fun posterTimeSlotLabel(slot: ListenTimeSlot): String = when (slot) {
     ListenTimeSlot.NONE -> "—"
 }
 
+/** 统一听歌海报导出面板：侧边栏与「我的-听歌统计」共用同一入口与同一套周期主题海报。 */
 @Composable
-internal fun HomeSidebarPosterSheet(
+internal fun ListeningPosterSheet(
     show: Boolean,
     snapshot: ListeningArchiveSnapshot,
     config: HomeSidebarConfig,
     cloudDisabled: Boolean,
+    mbti: ListeningMbtiResult?,
     avatarUri: String,
     rawDisplayName: String,
     backdrop: Backdrop?,
@@ -336,8 +245,10 @@ internal fun HomeSidebarPosterSheet(
     val scope = rememberCoroutineScope()
     val posterLayer = rememberGraphicsLayer()
 
-    var selectedQuality by remember { mutableStateOf(SidebarPosterQuality.STANDARD) }
-    var selectedSections by remember(config) { mutableStateOf(defaultPosterSections(config)) }
+    var selectedQuality by remember { mutableStateOf(SidebarPosterQuality.HIGH) }
+    var selectedSections by remember(config, snapshot.period, mbti != null) {
+        mutableStateOf(defaultPosterSections(config, hasMbti = mbti != null))
+    }
     var busy by remember { mutableStateOf(false) }
 
     val expressive = if (LocalAppUiStyle.current == AppUiStyle.MATERIAL) rememberActiveExpressiveScheme() else null
@@ -465,36 +376,61 @@ internal fun HomeSidebarPosterSheet(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            val copy = remember(snapshot) { statsPosterCopy(snapshot) }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "当前导出 · ${copy.title}",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    snapshot.dateLabel.ifBlank { statsPeriodLongLabel(snapshot.period) },
+                    fontSize = 11.sp,
+                    color = foreground.copy(alpha = 0.58f),
+                    maxLines = 1,
+                )
+            }
             // 9:16 Poster Preview Frame
             val previewFrameBorder = expressive?.outlineVariant
                 ?: MiuixTheme.colorScheme.outline.copy(alpha = if (isDark) 0.30f else 0.16f)
             Box(
                 modifier = Modifier
-                    .height(352.dp)
+                    .height(382.dp)
                     .aspectRatio(9f / 16f)
-                    .clip(RoundedCornerShape(20.dp))
-                    .border(1.dp, previewFrameBorder, RoundedCornerShape(20.dp)),
+                    .clip(RoundedCornerShape(22.dp))
+                    .border(1.dp, previewFrameBorder, RoundedCornerShape(22.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 PosterVirtualPreviewHost(
                     posterLayer = posterLayer,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    ListeningArchivePosterCanvas(
-                        snapshot = snapshot,
-                        config = config,
-                        selectedSections = selectedSections,
-                        periodLabel = periodLabel,
-                        sourcesSummary = sourcesSummary,
-                        avatarBitmap = loadedImages[avatarUri],
-                        displayName = safeDisplayName,
-                        artworkMap = loadedImages,
-                    )
+                    val canvasDensity = LocalDensity.current
+                    CompositionLocalProvider(LocalDensity provides Density(canvasDensity.density, fontScale = 1f)) {
+                        ListeningArchivePosterCanvas(
+                            snapshot = snapshot,
+                            config = config,
+                            selectedSections = selectedSections,
+                            periodLabel = periodLabel,
+                            sourcesSummary = sourcesSummary,
+                            mbti = mbti,
+                            avatarBitmap = loadedImages[avatarUri],
+                            displayName = safeDisplayName,
+                            artworkMap = loadedImages,
+                        )
+                    }
                 }
             }
 
             // Display items + Resolution dropdowns
-            val allSections = SidebarPosterSection.entries
+            val allSections = SidebarPosterSection.entries.filter { it != SidebarPosterSection.PERSONA || mbti != null }
             val sectionLabels = allSections.map { sidebarPosterSectionLabel(it) }
             val selectedSectionIndices = allSections.mapIndexedNotNull { idx, section ->
                 idx.takeIf { section in selectedSections }
@@ -643,8 +579,8 @@ internal fun PosterVirtualPreviewHost(
 }
 
 /**
- * Strictly 9:16 (360dp x 640dp) listening archive poster adapting to current UI theme, dynamic color,
- * material mode, selected period/sources, and visible sidebar sections. Contains zero app branding.
+ * Strictly 9:16 (360dp x 640dp) unified listening poster: period-themed palette (stats page),
+ * selectable content sections (sidebar poster) and music MBTI persona line. Contains zero app branding.
  */
 @Composable
 private fun ListeningArchivePosterCanvas(
@@ -653,24 +589,30 @@ private fun ListeningArchivePosterCanvas(
     selectedSections: Set<SidebarPosterSection>,
     periodLabel: String,
     sourcesSummary: String,
+    mbti: ListeningMbtiResult?,
     avatarBitmap: ImageBitmap?,
     displayName: String,
     artworkMap: Map<String, ImageBitmap>,
 ) {
-    val palette = rememberSidebarPosterPalette(config)
+    val palette = rememberPeriodPosterPalette(snapshot.period, config)
+    val copy = remember(snapshot) { statsPosterCopy(snapshot) }
 
     val showUserInfo = SidebarPosterSection.USER_INFO in selectedSections
     val showScopeTags = SidebarPosterSection.SCOPE_TAGS in selectedSections
+    val showPersona = SidebarPosterSection.PERSONA in selectedSections && mbti != null
     val showDuration = SidebarPosterSection.DURATION in selectedSections
     val showHeatmap = SidebarPosterSection.HEATMAP in selectedSections
     val showSongs = SidebarPosterSection.TOP_SONGS in selectedSections && snapshot.topSongs.isNotEmpty()
     val showAlbums = SidebarPosterSection.TOP_ALBUMS in selectedSections && snapshot.topAlbums.isNotEmpty()
 
     // Fit item counts gracefully into the fixed 9:16 canvas without clipping.
+    val contentBlockCount = listOf(showDuration, showHeatmap, showAlbums).count { it }
     val visibleSongLimit = when {
         !showSongs -> 0
-        showDuration && showHeatmap && showAlbums -> 3
-        showDuration && (showHeatmap || showAlbums) -> 4
+        contentBlockCount == 3 -> 2
+        showPersona && contentBlockCount >= 2 -> 2
+        contentBlockCount == 2 -> 3
+        contentBlockCount == 1 -> 4
         else -> 5
     }.coerceAtMost(config.topSongsLimit)
     val visibleAlbumLimit = when {
@@ -687,10 +629,39 @@ private fun ListeningArchivePosterCanvas(
             .background(
                 Brush.verticalGradient(
                     0f to palette.bgTop,
+                    0.52f to palette.bgMid,
                     1f to palette.bgBottom,
                 ),
             ),
     ) {
+        // 周期水印与底部压暗场：与听歌统计页/旧周期海报保持同一视觉语言，文字对比度稳定。
+        Text(
+            text = statsPosterWatermark(snapshot.period, copy, snapshot.dateLabel),
+            color = Color.White.copy(alpha = 0.09f),
+            fontSize = when (snapshot.period) {
+                ArchivePeriod.MONTH -> 140.sp
+                ArchivePeriod.YEAR -> 104.sp
+                ArchivePeriod.WEEK -> 90.sp
+                else -> 82.sp
+            },
+            lineHeight = 148.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = (-5).sp,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            modifier = Modifier.align(Alignment.TopEnd).fillMaxWidth().padding(top = 16.dp, end = 6.dp),
+        )
+        Box(
+            Modifier.matchParentSize().background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.55f to Color.Transparent,
+                    1f to palette.bgBottom.copy(alpha = 0.42f),
+                ),
+            ),
+        )
         if (palette.advancedMaterial) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
@@ -726,14 +697,17 @@ private fun ListeningArchivePosterCanvas(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 18.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (showUserInfo || showScopeTags) {
+            if (showUserInfo || showScopeTags || showPersona) {
                 PosterHeaderSection(
                     palette = palette,
                     showUserInfo = showUserInfo,
                     showScopeTags = showScopeTags,
+                    showPersona = showPersona,
+                    mbti = mbti,
+                    periodTitle = copy.title,
                     avatarBitmap = avatarBitmap,
                     displayName = displayName,
                     periodLabel = periodLabel,
@@ -813,6 +787,9 @@ private fun PosterHeaderSection(
     palette: SidebarPosterPalette,
     showUserInfo: Boolean,
     showScopeTags: Boolean,
+    showPersona: Boolean,
+    mbti: ListeningMbtiResult?,
+    periodTitle: String,
     avatarBitmap: ImageBitmap?,
     displayName: String,
     periodLabel: String,
@@ -828,7 +805,7 @@ private fun PosterHeaderSection(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(42.dp)
                         .clip(CircleShape)
                         .background(palette.cardBgElevated)
                         .border(1.dp, palette.cardBorder, CircleShape),
@@ -852,7 +829,7 @@ private fun PosterHeaderSection(
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = tr("listening_archive", "听歌档案"),
+                        text = periodTitle,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = palette.titleColor,
@@ -871,7 +848,41 @@ private fun PosterHeaderSection(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (showPersona && mbti != null) {
+                        Text(
+                            text = "音乐人格 · ${mbti.type} · ${mbti.title}",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
+            }
+        } else if (showPersona && mbti != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .posterCardSurface(palette)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "音乐人格",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.accent,
+                )
+                Text(
+                    text = "${mbti.type} · ${mbti.title}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
@@ -1255,7 +1266,7 @@ private fun PosterTopAlbumsSection(
             .fillMaxWidth()
             .posterCardSurface(palette)
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = tr("sidebar_top_albums", "常听专辑"),
@@ -1268,15 +1279,14 @@ private fun PosterTopAlbumsSection(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            albums.forEach { album ->
+            albums.take(3).forEach { album ->
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1f)
+                            .size(52.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(palette.cardBgElevated),
                         contentAlignment = Alignment.Center,
@@ -1293,7 +1303,7 @@ private fun PosterTopAlbumsSection(
                             Image(
                                 imageVector = MiuixIcons.Symbol.Album1.toImageVector(),
                                 contentDescription = null,
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(20.dp),
                                 colorFilter = ColorFilter.tint(palette.mutedColor),
                             )
                         }

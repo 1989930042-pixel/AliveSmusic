@@ -434,6 +434,16 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
     val pages = remember { mutableStateListOf<String>() }
     val tagEditorExitGuard = remember { TagEditorExitGuard() }
     val seamless = remember { SeamlessNavigationState() }
+    val seamlessBlurScale = settings.seamlessBackdropBlur.coerceIn(0f, 1f)
+    // 底层页面背景模糊：一镜展开/收起期间按该页展开进度复用迷你播放器同款模糊半径，
+    // 只作用于正在被覆盖的下层页面（目标页本身保持清晰）。读取 progress 仅发生在 graphicsLayer 绘制阶段。
+    fun seamlessBackgroundBlurDp(aboveLayerEntryIndex: Int): Dp {
+        if (smoothMaterial || seamlessBlurScale <= .001f) return 0.dp
+        val entry = seamless.entries[aboveLayerEntryIndex] ?: return 0.dp
+        if (entry.settled && !entry.closing) return 0.dp
+        val progress = entry.progress.value.coerceIn(0f, 1f)
+        return playerTransitionBlurRadius(miniBlurRadius, progress) * seamlessBlurScale
+    }
     val lyricShareTransition = remember { LyricShareTransitionState() }
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
@@ -912,13 +922,13 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                         // for each spring/gesture frame. Clamp keeps the screen edges filled.
                         val fullScreenBlurDp = (12f + settings.homeSidebar.fullScreenBlurOffset * 0.18f).coerceIn(0f, 28f)
                         val sidebarBlur = if (settings.homeSidebar.backdropBlur) homeSidebarProgress * fullScreenBlurDp else 0f
-                        // 一镜展开/收起时恢复底层页面的渐变模糊；可在设置中关闭以降低绘制负载。
-                        // 半径随 playerExpansion 从 0 平滑增至迷你播放器材质的 80%，完全覆盖后停下。
-                        // 一镜展开/收起期间目标页已有离屏纹理与独立变换；页面栈不再叠加第二层全屏
-                        // RenderEffect 模糊，底栏仍从原 layerBackdrop 实时采样。展开结束自动恢复。
+                        // 迷你播放器展开/收起时按 playerExpansion 复用迷你播放器材质同源模糊半径，
+                        // 模糊程度由「背景模糊」滑杆（0%=关闭）统一控制；完全覆盖后停下。
+                        // 一镜展开/收起期间目标页已有离屏纹理与独立变换，底层页面由各自的
+                        // seamlessBackgroundBlurDp 图层负责模糊，这里不叠加第二层全屏 RenderEffect。
                         val seamlessTransitioning = seamless.animationActive.value
-                        val expansionBlur = if (settings.seamlessBackdropBlur && !seamlessTransitioning) {
-                            playerTransitionBlurRadius(miniBlurRadius, playerExpansion)
+                        val expansionBlur = if (!seamlessTransitioning && seamlessBlurScale > .001f) {
+                            playerTransitionBlurRadius(miniBlurRadius * seamlessBlurScale, playerExpansion)
                         } else {
                             0.dp
                         }
@@ -964,11 +974,16 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                         .seamlessFreezeDraw(homeFrozenState, homeFreezeArmed, homeFreezeHolder)
                         // 该层只包住主标签内容（AnimatedMainTabs），不包含上方栈页；baseBlur 用来模糊栈底首页，
                         // 绝不能作用到设置/用户等栈顶页面，避免整页出现无法消散的高斯遮罩。
-                        .then(if (smoothMaterial || (topEntry != null && pages.size == 1)) Modifier else Modifier.graphicsLayer {
-                            val radiusDp = baseBlurDp()
-                            renderEffect = if (radiusDp > .01f) {
-                                cachedBlurEffect(blurEffectCache, radiusDp.dp.toPx())
-                            } else null
+                        .then(run {
+                            val mainTabsSeamlessBlurArmed = !smoothMaterial && seamlessBlurScale > .001f &&
+                                seamless.entries[0]?.let { it.closing || !it.settled } == true
+                            if (smoothMaterial || ((topEntry != null && pages.size == 1) && !mainTabsSeamlessBlurArmed)) Modifier
+                            else Modifier.graphicsLayer {
+                                val radiusDp = maxOf(baseBlurDp(), seamlessBackgroundBlurDp(0).value)
+                                renderEffect = if (radiusDp > .01f) {
+                                    cachedBlurEffect(blurEffectCache, radiusDp.dp.toPx())
+                                } else null
+                            }
                         })
                         .then(
                             if (settings.homeSidebar.enabled &&
@@ -1379,17 +1394,26 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                     shadowElevation = 22f * density * (1f - p)
                                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
                                 } else Modifier)
-                                .then(if (smoothMaterial || entry != null) Modifier else Modifier.graphicsLayer {
-                                    val radiusDp = if (index == pages.lastIndex - 1 && topEntry != null) {
-                                        8f * topEntry.progress.value.coerceIn(0f, 1f)
-                                    } else if (nestedSwipe) {
-                                        12f - 8f * (backState.gestureProgress / settings.maxBackProgress).coerceIn(0f, 1f)
-                                    } else {
-                                        pageTransitionBlur
+                                .then(run {
+                                    val aboveLayerEntry = seamless.entries[index + 1]
+                                    val bgBlurArmed = !smoothMaterial && seamlessBlurScale > .001f &&
+                                        aboveLayerEntry != null && (aboveLayerEntry.closing || !aboveLayerEntry.settled)
+                                    if (smoothMaterial || (entry != null && !bgBlurArmed)) Modifier
+                                    else Modifier.graphicsLayer {
+                                        val baseRadius = if (index == pages.lastIndex - 1 && topEntry != null) {
+                                            // 一镜展开覆盖下层页面：由 bgBlur（与迷你播放器同源、受滑杆控制）统一负责，
+                                            // 不再额外叠加固定 8dp，避免两级页面背景模糊不一致。
+                                            0f
+                                        } else if (nestedSwipe) {
+                                            12f - 8f * (backState.gestureProgress / settings.maxBackProgress).coerceIn(0f, 1f)
+                                        } else {
+                                            pageTransitionBlur
+                                        }
+                                        val radiusDp = baseRadius + if (bgBlurArmed) seamlessBackgroundBlurDp(index + 1).value else 0f
+                                        renderEffect = if (radiusDp > .01f) {
+                                            cachedBlurEffect(blurEffectCache, radiusDp.dp.toPx())
+                                        } else null
                                     }
-                                    renderEffect = if (radiusDp > .01f) {
-                                        cachedBlurEffect(blurEffectCache, radiusDp.dp.toPx())
-                                    } else null
                                 })
                                 .then(
                                 if (isTop && entry == null && momentumOwner == (index to stackPage)) Modifier.momentumBackTransform(backState) else Modifier)) {
@@ -1434,6 +1458,21 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                     { if (!searchVisible && materialChromeExit.value < .01f) searchAnchor = it },
                     searchExitProgress = { materialChromeExit.value }, miuixBackdrop = navigationBackdrop,
                     tabs = navigationTabs)
+                // 迷你播放器展开/收起时按展开进度对底层页面与底栏压暗，与「背景压暗」滑杆共用逻辑：
+                // 0%=关闭，前 18% 展开进度内平滑淡入，播放器表面覆盖后自然不可见。
+                val miniPlayerDimAlpha = settings.seamlessDim.coerceIn(0f, .85f)
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val e = playerExpansion.coerceIn(0f, 1f)
+                            if (miniPlayerDimAlpha > .001f && e > .001f) {
+                                val t = (e / .18f).coerceIn(0f, 1f)
+                                val alpha = miniPlayerDimAlpha * (t * t * (3f - 2f * t))
+                                if (alpha > .002f) drawRect(color = Color.Black.copy(alpha = alpha))
+                            }
+                        },
+                )
                 Box(
                     Modifier
                         .fillMaxSize()

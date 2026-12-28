@@ -341,9 +341,11 @@ internal fun ListeningStatsPage(
     if (posterOpen) {
         val data = snapshot
         if (data != null) {
-            ListeningStatsPosterSheet(
+            ListeningPosterSheet(
                 show = posterOpen,
                 snapshot = data,
+                config = settings.homeSidebar,
+                cloudDisabled = settings.cloudDisabled,
                 mbti = mbti,
                 avatarUri = avatarUri,
                 rawDisplayName = displayName,

@@ -526,8 +526,8 @@ internal fun buildSettingsSearchEntries(
             SettingsSearchEntry(
                 id = "seamless_backdrop_blur",
                 category = SettingsSearchCategory.APPEARANCE,
-                title = tr("seamless_backdrop_blur", "展开背景模糊"),
-                summary = tr("seamless_backdrop_blur_summary", "一镜展开/收起时对底层页面做渐变模糊；关闭可降低绘制负载"),
+                title = tr("seamless_backdrop_blur", "背景模糊"),
+                summary = tr("seamless_backdrop_blur_summary", "调节一镜展开与迷你播放器展开时的背景模糊程度，0% 即关闭"),
                 path = listOf(appearance, tr("seamless_animation", "一镜展开动画")),
                 keywords = listOf(appearance, "seamless", "blur", "background", "一镜展开", "背景模糊", "模糊", "展开"),
                 target = SettingsSearchTarget.Route("appearance_settings"),
@@ -592,6 +592,7 @@ internal fun buildSettingsSearchEntries(
                 id = "seamless_dim",
                 category = SettingsSearchCategory.APPEARANCE,
                 title = tr("seamless_dim", "背景压暗"),
+                summary = tr("seamless_dim_summary", "调节一镜展开与迷你播放器展开时的背景压暗程度，0% 即关闭"),
                 path = listOf(appearance),
                 keywords = listOf(appearance, "seamless", "dim", "scrim", "一镜展开", "压暗", "背景"),
                 target = SettingsSearchTarget.Route("appearance_settings"),

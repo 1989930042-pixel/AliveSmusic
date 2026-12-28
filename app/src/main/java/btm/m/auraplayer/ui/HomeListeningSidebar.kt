@@ -783,11 +783,15 @@ internal fun HomeListeningSidebarOverlay(
                     )
                 }
             }
-            HomeSidebarPosterSheet(
+            val posterMbti = remember(snapshot) {
+                snapshot.takeIf { !it.isEmpty }?.let { btm.m.auraplayer.data.ListeningMbtiAnalyzer.analyze(it) }
+            }
+            ListeningPosterSheet(
                 show = posterSheetOpen,
                 snapshot = snapshot,
                 config = config,
                 cloudDisabled = settings.cloudDisabled,
+                mbti = posterMbti,
                 avatarUri = avatarUri,
                 rawDisplayName = displayName,
                 backdrop = backdrop,

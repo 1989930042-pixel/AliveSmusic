@@ -41,9 +41,11 @@ import androidx.compose.ui.unit.dp
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.R
 import btm.m.auraplayer.data.AppGlassMaterial
+import btm.m.auraplayer.data.DEFAULT_SEAMLESS_BACKDROP_BLUR
 import btm.m.auraplayer.data.DEFAULT_SEAMLESS_DIM
 import btm.m.auraplayer.data.DEFAULT_UI_SCALE_PERCENT
 import btm.m.auraplayer.data.NotificationButtonAction
+import btm.m.auraplayer.data.SEAMLESS_BACKDROP_BLUR_RANGE
 import btm.m.auraplayer.data.SEAMLESS_DIM_RANGE
 import btm.m.auraplayer.data.SEAMLESS_SPEED_RANGE
 import btm.m.auraplayer.data.UI_SCALE_PERCENT_HUNDREDTHS_RANGE
@@ -246,20 +248,21 @@ private fun SeamlessAnimationControls(model: AuraViewModel) {
         }
     }
     SettingsHighlightItem("seamless_backdrop_blur") {
-        SeamlessCard(
-            Modifier.fillMaxWidth(),
-            cornerRadius = 22.5.dp,
-            insideMargin = PaddingValues(0.dp),
-        ) {
-            SwitchPreference(
-                title = tr("seamless_backdrop_blur", "展开背景模糊"),
-                summary = tr("seamless_backdrop_blur_summary", "一镜展开/收起时对底层页面做渐变模糊；关闭可降低绘制负载"),
-                checked = settings.seamlessBackdropBlur,
-                onCheckedChange = { checked ->
-                    model.updateSettings { it.copy(seamlessBackdropBlur = checked) }
-                },
-            )
-        }
+        var draftBlur by remember(settings.seamlessBackdropBlur) { mutableFloatStateOf(settings.seamlessBackdropBlur) }
+        EditableSliderPreference(
+            title = tr("seamless_backdrop_blur", "背景模糊"),
+            value = draftBlur,
+            valueText = "${(draftBlur * 100f).roundToInt()}%",
+            valueRange = SEAMLESS_BACKDROP_BLUR_RANGE,
+            steps = 0,
+            defaultValue = DEFAULT_SEAMLESS_BACKDROP_BLUR,
+            onValueChange = { draftBlur = (it * 100f).roundToInt() / 100f },
+            onValueChangeFinished = {
+                if (draftBlur != settings.seamlessBackdropBlur) {
+                    model.updateSettings { it.copy(seamlessBackdropBlur = draftBlur) }
+                }
+            },
+        )
     }
     SettingsHighlightItem("limit_idle_refresh60") {
         SeamlessCard(
