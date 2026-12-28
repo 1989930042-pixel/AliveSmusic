@@ -229,6 +229,15 @@ internal class OfficialNeteaseClient(
                     if (op == "add" && e.status == 512) manipulate(tracks + tracks) else throw e
                 }
             }
+            "playlist/delete" -> call(
+                "/api/playlist/remove",
+                JSONObject().put("ids", "[${value("id")}]"),
+                authenticated,
+            )
+            "playlist/subscribe" -> {
+                val action = if (value("t", "2") == "1") "subscribe" else "unsubscribe"
+                call("/api/playlist/$action", JSONObject().put("id", value("id")), authenticated, eapi = true)
+            }
             "playlist/detail" -> call("/api/v6/playlist/detail", JSONObject().put("id", value("id")).put("n", 0).put("s", 0), authenticated)
             "song/order/update" -> call(
                 "/api/playlist/manipulate/tracks",

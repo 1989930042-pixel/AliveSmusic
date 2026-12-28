@@ -52,7 +52,8 @@ class ImportedPlaylistStore(context: Context) {
                 put("songs", JSONArray().apply { playlist.songs.forEach { put(encodeSong(it)) } })
             })
         }
-        prefs.edit().putString("playlists", array.toString()).apply()
+        // 同步写入，删除后立即冷启动不会读回旧歌单。
+        prefs.edit().putString("playlists", array.toString()).commit()
     }
 
     private fun decodePlaylist(obj: JSONObject): ImportedPlaylist? = runCatching {

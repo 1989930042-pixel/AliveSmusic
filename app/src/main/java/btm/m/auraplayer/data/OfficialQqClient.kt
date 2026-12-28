@@ -1,5 +1,6 @@
 package btm.m.auraplayer.data
 
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -148,6 +149,89 @@ internal class OfficialQqClient(
         return true
     }
 
+    /**
+     * 删除自己创建的 QQ 音乐歌单（网页端 fcg_fav_modsongdir.fcg）。
+     * [dirId] 是歌单的目录 id（created_diss 的 dirid），不是 dissid/tid。
+     */
+    internal fun deletePlaylist(dirId: Long): Boolean {
+        if (dirId <= 0L) return false
+        val session = QqSession(cookie())
+        if (!session.hasCredentials && effectiveUin(session) == "0") throw CloudApiException(301, "LOGIN_REQUIRED")
+        val effUin = effectiveUin(session)
+        val fields = mapOf(
+            "loginUin" to effUin,
+            "hostUin" to "0",
+            "format" to "fs",
+            "inCharset" to "GB2312",
+            "outCharset" to "gb2312",
+            "notice" to "0",
+            "platform" to "yqq",
+            "needNewCode" to "0",
+            "uin" to effUin,
+            "g_tk" to session.gtk().toString(),
+            "delnum" to "1",
+            "deldirids" to dirId.toString(),
+            "forcedel" to "1",
+            "formsender" to "1",
+            "source" to "103",
+        )
+        val json = postForm("$cOrigin/splcloud/fcgi-bin/fcg_fav_modsongdir.fcg", fields)
+        val code = json.optInt("code", -1)
+        if (code == 1 || code == 1000) throw CloudApiException(301, "LOGIN_REQUIRED")
+        if (code != 0) throw CloudApiException(code, "QQ playlist delete $code")
+        return true
+    }
+
+    /** 取消收藏别人创建的 QQ 音乐歌单（网页端 fcg_qm_order_diss.fcg，optype=2 取消收藏）。 */
+    internal fun uncollectPlaylist(dissId: Long): Boolean {
+        if (dissId <= 0L) return false
+        val session = QqSession(cookie())
+        if (!session.hasCredentials && effectiveUin(session) == "0") throw CloudApiException(301, "LOGIN_REQUIRED")
+        val effUin = effectiveUin(session)
+        val url = "$cOrigin/folder/fcgi-bin/fcg_qm_order_diss.fcg"
+        val fields = mapOf(
+            "loginUin" to effUin,
+            "hostUin" to "0",
+            "inCharset" to "GB2312",
+            "outCharset" to "utf8",
+            "platform" to "yqq",
+            "format" to "json",
+            "g_tk" to session.gtk().toString(),
+            "uin" to effUin,
+            "dissid" to dissId.toString(),
+            "notice" to "0",
+            "needNewCode" to "0",
+            "from" to "1",
+            "optype" to "2",
+            "utf8" to "1",
+            "qzreferrer" to "https://y.qq.com/n/yqq/playlist/$dissId.html",
+        )
+        val json = postForm(url, fields)
+        val code = json.optInt("code", -1)
+        if (code == 1 || code == 1000) throw CloudApiException(301, "LOGIN_REQUIRED")
+        if (code != 0) throw CloudApiException(code, "QQ playlist uncollect $code")
+        return true
+    }
+
+    private fun postForm(url: String, fields: Map<String, String>): JSONObject {
+        val form = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
+        val request = Request.Builder().url(url).post(form)
+            .header("Referer", "https://y.qq.com/n/yqq/playlist")
+            .header("Origin", "https://y.qq.com")
+            .header("User-Agent", ua)
+            .header("Accept", "application/json")
+            .apply { cookie().takeIf { it.isNotBlank() }?.let { header("Cookie", it) } }
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw CloudApiException(response.code, "HTTP ${response.code}")
+            val body = response.body?.string().orEmpty().trim()
+            val start = body.indexOf('{')
+            val end = body.lastIndexOf('}')
+            val cleaned = if (start >= 0 && end > start) body.substring(start, end + 1) else body
+            return try { JSONObject(cleaned.ifEmpty { "{}" }) } catch (_: Exception) { throw IOException("INVALID_RESPONSE") }
+        }
+    }
+
     private fun cookies(): Map<String, String> = QqSession(cookie()).cookies
 
     private fun effectiveUin(session: QqSession = QqSession(cookie())): String {
@@ -176,7 +260,12 @@ internal class OfficialQqClient(
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw CloudApiException(response.code, "HTTP ${response.code}")
             val body = response.body?.string().orEmpty().trim()
-            val cleaned = if (body.startsWith("callback(") && body.endsWith(")")) body.substring(9, body.length - 1) else body
+            // 老接口可能返回 callback(...) / MusicJsonCallback(...) 形式的 JSONP。
+            val cleaned = if (body.startsWith("{") || body.startsWith("[")) body else {
+                val start = body.indexOf('{')
+                val end = body.lastIndexOf('}')
+                if (start >= 0 && end > start) body.substring(start, end + 1) else body
+            }
             return try { JSONObject(cleaned.ifEmpty { "{}" }) } catch (_: Exception) { throw IOException("INVALID_RESPONSE") }
         }
     }

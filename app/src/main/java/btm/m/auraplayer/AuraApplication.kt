@@ -71,6 +71,7 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
     internal lateinit var navigationMaterial: btm.m.auraplayer.ui.navigation.NavigationMaterialStore; private set
     internal lateinit var aliveMaterial: btm.m.auraplayer.ui.navigation.alive.AliveMaterialStore; private set
     lateinit var history: LibraryHistory; private set
+    lateinit var deletedPlaylists: DeletedPlaylistStore; private set
     lateinit var lyricBookmarks: LyricBookmarkStore; private set
     lateinit var neteaseListenStore: NeteaseListenStore; private set
     lateinit var listeningProfileStore: ListeningProfileStore; private set
@@ -123,6 +124,7 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         btm.m.auraplayer.vocalsep.VocalSepManager.init(this)
         auraMix = btm.m.auraplayer.auramix.AuraMixSettings(this)
         history = LibraryHistory(this)
+        deletedPlaylists = DeletedPlaylistStore(this)
         lyricBookmarks = LyricBookmarkStore(this)
         neteaseListenStore = NeteaseListenStore(this)
         listeningProfileStore = ListeningProfileStore(this)

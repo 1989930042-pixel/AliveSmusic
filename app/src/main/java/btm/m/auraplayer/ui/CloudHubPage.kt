@@ -652,7 +652,7 @@ private fun UnifiedFavoritesContent(
             val opened = model.activeCollectionId
             if (opened != before) openPage("collection:$opened")
         },
-        onLongClick = if (isKugou) ({ menuTarget = playlist }) else null,
+        onLongClick = if (playlist.specialType != 5) ({ menuTarget = playlist }) else null,
         seamless = true,
     )
 
@@ -795,10 +795,11 @@ private fun UnifiedFavoritesContent(
     }
 
     val menu = menuTarget
-    val menuIsOwn = menu?.let { model.isKugouOwned(it) } ?: true
+    val menuIsOwn = menu?.let { model.isPlaylistOwnedByUser(it) } ?: true
     WindowDialog(menu != null, title = menu?.name, onDismissRequest = { menuTarget = null }) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (menuIsOwn) {
+            // 目前只有酷狗提供重命名接口；网易云/QQ 只做删除或取消收藏。
+            if (menuIsOwn && menu?.provider == btm.m.auraplayer.data.PROVIDER_KUGOU) {
                 GlassDialogButton({ menu?.let { renameTarget = it }; menuTarget = null }, Modifier.fillMaxWidth()) {
                     Text(tr("rename_playlist", "重命名歌单"))
                 }
@@ -855,7 +856,10 @@ private fun UnifiedFavoritesContent(
         }
     }
     val deleting = deleteTarget
-    val deletingIsOwn = deleting?.let { model.isKugouOwned(it) } ?: true
+    val deletingIsOwn = deleting?.let { model.isPlaylistOwnedByUser(it) } ?: true
+    val deletingBusy = if (deleting?.provider == btm.m.auraplayer.data.PROVIDER_KUGOU) {
+        model.kugouPlaylistBusy
+    } else model.cloudPlaylistActionBusy
     WindowDialog(
         deleting != null,
         title = if (deletingIsOwn) tr("delete_playlist_confirm", "删除这个歌单？") else tr("uncollect_playlist_confirm", "取消收藏这个歌单？"),
@@ -866,11 +870,17 @@ private fun UnifiedFavoritesContent(
             GlassDialogButton({ deleteTarget = null }, Modifier.weight(1f)) { Text(tr("cancel", "取消")) }
             GlassDialogButton({
                 deleting?.let { target ->
-                    model.kugouDeletePlaylist(model.kugouManageListId(target), collected = !deletingIsOwn) { ok ->
-                        if (ok) deleteTarget = null
+                    val done: (Boolean) -> Unit = { ok -> if (ok) deleteTarget = null }
+                    when (target.provider) {
+                        btm.m.auraplayer.data.PROVIDER_KUGOU ->
+                            model.kugouDeletePlaylist(model.kugouManageListId(target), collected = !deletingIsOwn, onResult = done)
+                        btm.m.auraplayer.data.PROVIDER_QQ ->
+                            model.qqDeletePlaylist(target, collected = !deletingIsOwn, onResult = done)
+                        else ->
+                            model.neteaseDeletePlaylist(target, collected = !deletingIsOwn, onResult = done)
                     }
                 }
-            }, Modifier.weight(1f), enabled = !model.kugouPlaylistBusy) { Text(tr("delete", "删除")) }
+            }, Modifier.weight(1f), enabled = !deletingBusy) { Text(tr("delete", "删除")) }
         }
     }
 }
@@ -2200,10 +2210,11 @@ private fun KugouLibrarySection(
     }
 
     val menu = menuTarget
-    val menuIsOwn = menu?.let { model.isKugouOwned(it) } ?: true
+    val menuIsOwn = menu?.let { model.isPlaylistOwnedByUser(it) } ?: true
     WindowDialog(menu != null, title = menu?.name, onDismissRequest = { menuTarget = null }) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (menuIsOwn) {
+            // 目前只有酷狗提供重命名接口；网易云/QQ 只做删除或取消收藏。
+            if (menuIsOwn && menu?.provider == btm.m.auraplayer.data.PROVIDER_KUGOU) {
                 GlassDialogButton({ menu?.let { renameTarget = it }; menuTarget = null }, Modifier.fillMaxWidth()) {
                     Text(tr("rename_playlist", "重命名歌单"))
                 }

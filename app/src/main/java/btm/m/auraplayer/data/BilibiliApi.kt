@@ -643,14 +643,10 @@ class BilibiliApi(
 
     fun favoriteFolders(mid: Long): List<CloudPlaylist> {
         if (mid <= 0L) throw IOException("BILIBILI_LOGIN_REQUIRED")
-        // 设备指纹（buvid3/buvid4）已在 requestBuilder 统一补齐；这里保持网页端同样的类型与来源参数。
+        // 对齐 BBPlayer：created/list-all 只传 up_mid，额外的 type/web_location 参数在部分账号上会触发空 data。
         val json = getJson(
             "$apiBase/x/v3/fav/folder/created/list-all",
-            mapOf(
-                "up_mid" to mid.toString(),
-                "type" to "2",
-                "web_location" to "333.1387",
-            ),
+            mapOf("up_mid" to mid.toString()),
         )
         val code = json.optInt("code", -1)
         if (code == -101) throw IOException("BILIBILI_LOGIN_EXPIRED")
@@ -951,10 +947,16 @@ class BilibiliApi(
                     arr.optJSONObject(i)?.let(::streamPair)?.let { videos += it }
                 }
             }
-            // 封面动态视频只是静音氛围层，不需要拉 4K/8K 占满带宽拖慢音频起播；
-            // 限制在 1080p 以内，优先 AVC 兼容硬解，既快出首帧也不和音频抢流量。
-            val cappedVideos = videos.filter { it.second.optInt("height", 0) in 1..1080 }
-                .ifEmpty { videos }
+            // 封面动态视频只是静音氛围层：统一限制到 720p，优先 AVC 兼容硬解，减少首帧加载与流量消耗。
+            // 若服务端没有 <=720p 的候选，退回高度最小的那一档（不选 4K/8K/高码率轨）。
+            val upTo720 = videos.filter { it.second.optInt("height", 0) in 1..720 }
+            val cappedVideos = upTo720.ifEmpty {
+                val positive = videos.filter { it.second.optInt("height", 0) in 1..Int.MAX_VALUE }
+                if (positive.isNotEmpty()) {
+                    val minHeight = positive.minOf { it.second.optInt("height", 0) }
+                    positive.filter { it.second.optInt("height", 0) == minHeight }
+                } else videos.take(1)
+            }
             val avc = cappedVideos.filter { it.second.optString("codecs").startsWith("avc1", ignoreCase = true) }
             val chosenVideo = (avc.ifEmpty { cappedVideos }).maxWithOrNull(
                 compareBy<Pair<String, JSONObject>> { it.second.optInt("height", 0) }

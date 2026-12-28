@@ -508,6 +508,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingKugouPlaylists: List<CloudPlaylist> = emptyList()
     /** Locally deleted ids; keep them filtered if a stale list response arrives. */
     private val hiddenKugouPlaylistIds = mutableSetOf<String>()
+    /** 网易云 / QQ 歌单删除、取消收藏进行中。 */
+    var cloudPlaylistActionBusy by mutableStateOf(false); private set
     var kugouSubscribedAlbums by mutableStateOf<List<CatalogAlbum>>(emptyList()); private set
     var kugouPurchasedAlbums by mutableStateOf<List<CloudPurchasedAlbum>>(emptyList()); private set
     var kugouPurchasedSongs by mutableStateOf<List<Song>>(emptyList()); private set
@@ -606,7 +608,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                         val loaded = all.filterNot { it.isCollectedAlbum }.map { it.toCloudPlaylist() }
                             .filterNot { playlist ->
                                 hiddenKugouPlaylistIds.contains(playlist.remoteId) ||
-                                    hiddenKugouPlaylistIds.contains(kugouOwnListIds[playlist.id].orEmpty())
+                                    hiddenKugouPlaylistIds.contains(kugouOwnListIds[playlist.id].orEmpty()) ||
+                                    app.deletedPlaylists.isDeleted(
+                                        PROVIDER_KUGOU,
+                                        listOf(playlist.remoteId, playlist.id.toString(), kugouOwnListIds[playlist.id].orEmpty()),
+                                    )
                             }
                         pendingKugouPlaylists = pendingKugouPlaylists.filter { pending ->
                             // A create response without listid leaves remoteId blank;
@@ -616,7 +622,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                             } else {
                                 loaded.any { it.remoteId == pending.remoteId }
                             }
-                            !duplicate && !hiddenKugouPlaylistIds.contains(pending.remoteId)
+                            !duplicate && !hiddenKugouPlaylistIds.contains(pending.remoteId) &&
+                                !app.deletedPlaylists.isDeleted(PROVIDER_KUGOU, listOf(pending.remoteId, pending.id.toString()))
                         }
                         kugouPlaylists = pendingKugouPlaylists + loaded
                         scheduleKugouCoverBackfill(generation, loaded)
@@ -1134,11 +1141,17 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val matches = before.filter {
             it.remoteId == remoteId || kugouManageListId(it) == remoteId
         }
-        hiddenKugouPlaylistIds.add(remoteId)
-        matches.forEach { playlist ->
-            hiddenKugouPlaylistIds.add(playlist.remoteId)
-            kugouOwnListIds[playlist.id]?.let(hiddenKugouPlaylistIds::add)
-        }
+        val tombstoneIds = buildList {
+            add(remoteId)
+            matches.forEach { playlist ->
+                add(playlist.remoteId)
+                add(playlist.id.toString())
+                kugouOwnListIds[playlist.id]?.let(::add)
+            }
+        }.filter { it.isNotBlank() }.distinct()
+        hiddenKugouPlaylistIds.addAll(tombstoneIds)
+        // 同步落盘墓碑：服务端删除延迟/返回旧列表时，冷启动也不会把已删歌单带回来。
+        app.deletedPlaylists.add(PROVIDER_KUGOU, tombstoneIds)
         kugouPlaylists = before.filterNot { it in matches }
         kugouPlaylistBusy = true
         // Remove the row immediately and close the confirmation sheet; a server
@@ -1153,17 +1166,76 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 kotlinx.coroutines.delay(900)
                 refreshKugou(force = true)
             } else {
-                hiddenKugouPlaylistIds.remove(remoteId)
-                matches.forEach { playlist ->
-                    hiddenKugouPlaylistIds.remove(playlist.remoteId)
-                    kugouOwnListIds[playlist.id]?.let(hiddenKugouPlaylistIds::remove)
-                }
+                hiddenKugouPlaylistIds.removeAll(tombstoneIds.toSet())
+                app.deletedPlaylists.remove(PROVIDER_KUGOU, tombstoneIds)
                 kugouPlaylists = (before + kugouPlaylists).distinctBy { it.id }
                 kugouMessage = if (collected) tr("kugou_uncollect_failed", "取消收藏失败")
                     else tr("kugou_playlist_delete_failed", "删除歌单失败")
                 kugouPlaylistBusy = false
                 onResult(false)
             }
+        }
+    }
+
+    /** 网易云：删除自建歌单或取消收藏歌单，乐观移除 + 持久化墓碑，冷启动不会恢复。 */
+    fun neteaseDeletePlaylist(playlist: CloudPlaylist, collected: Boolean, onResult: (Boolean) -> Unit) {
+        if (cloudPlaylistActionBusy) return
+        val user = account
+        if (user == null) { onResult(false); return }
+        val tombstoneIds = listOf(playlist.id.toString(), playlist.remoteId).filter { it.isNotBlank() }.distinct()
+        val before = cloudPlaylists
+        cloudPlaylists = before.filterNot { it.id == playlist.id }
+        app.deletedPlaylists.add(PROVIDER_NETEASE, tombstoneIds)
+        cloudPlaylistActionBusy = true
+        onResult(true)
+        viewModelScope.launch {
+            val ok = runCatching {
+                if (collected) app.api.subscribePlaylist(playlist.id, false)
+                else app.api.deletePlaylist(playlist.id)
+            }.isSuccess
+            if (ok) {
+                error = if (collected) tr("netease_uncollect_done", "已取消收藏歌单")
+                    else tr("netease_playlist_deleted", "歌单已删除")
+                kotlinx.coroutines.delay(600)
+                while (cloudPlaylistsLoading) kotlinx.coroutines.delay(150)
+                loadCloudPlaylists(reset = true, refresh = true)
+            } else {
+                app.deletedPlaylists.remove(PROVIDER_NETEASE, tombstoneIds)
+                cloudPlaylists = (before + cloudPlaylists).distinctBy { it.id }
+                error = if (collected) tr("netease_uncollect_failed", "取消收藏歌单失败")
+                    else tr("netease_playlist_delete_failed", "删除歌单失败")
+            }
+            cloudPlaylistActionBusy = false
+        }
+    }
+
+    /** QQ 音乐：删除自建歌单或取消收藏歌单，乐观移除 + 持久化墓碑，冷启动不会恢复。 */
+    fun qqDeletePlaylist(playlist: CloudPlaylist, collected: Boolean, onResult: (Boolean) -> Unit) {
+        if (cloudPlaylistActionBusy) return
+        val tombstoneIds = listOf(playlist.id.toString(), playlist.remoteId).filter { it.isNotBlank() }.distinct()
+        val before = qqPlaylists
+        qqPlaylists = before.filterNot { it.id == playlist.id }
+        app.deletedPlaylists.add(PROVIDER_QQ, tombstoneIds)
+        cloudPlaylistActionBusy = true
+        onResult(true)
+        viewModelScope.launch {
+            val ok = runCatching {
+                if (collected) app.qq.uncollectPlaylist(playlist.id)
+                else app.qq.deletePlaylist(playlist.remoteId.toLongOrNull() ?: playlist.id)
+            }.isSuccess
+            if (ok) {
+                error = if (collected) tr("qq_uncollect_done", "已取消收藏歌单")
+                    else tr("qq_playlist_deleted", "歌单已删除")
+                kotlinx.coroutines.delay(600)
+                while (qqLoading) kotlinx.coroutines.delay(150)
+                refreshQq()
+            } else {
+                app.deletedPlaylists.remove(PROVIDER_QQ, tombstoneIds)
+                qqPlaylists = (before + qqPlaylists).distinctBy { it.id }
+                error = if (collected) tr("qq_uncollect_failed", "取消收藏歌单失败")
+                    else tr("qq_playlist_delete_failed", "删除歌单失败")
+            }
+            cloudPlaylistActionBusy = false
         }
     }
 
@@ -1188,6 +1260,24 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         // /user/playlist 里收藏歌单的 creatorId 也会等于自己，不能用于列表内歌单。
         val owner = kugouAccount?.userId ?: 0L
         return owner > 0L && playlist.creatorId == owner
+    }
+
+    /** 统一判断歌单是否属于当前账号（用于决定菜单显示「删除歌单」还是「取消收藏」）。 */
+    fun isPlaylistOwnedByUser(playlist: CloudPlaylist): Boolean {
+        if (playlist.specialType == 5) return true
+        return when (playlist.provider) {
+            PROVIDER_KUGOU -> isKugouOwned(playlist)
+            PROVIDER_QQ -> {
+                val owner = qqAccount?.userId?.takeIf { it > 0L }
+                    ?: app.qq.userUin().toLongOrNull()?.takeIf { it > 0L } ?: 0L
+                owner > 0L && playlist.creatorId == owner
+            }
+            PROVIDER_BILIBILI -> false
+            else -> {
+                val owner = account?.userId ?: 0L
+                owner > 0L && playlist.creatorId == owner
+            }
+        }
     }
 
     /** 收藏 / 取消收藏别人的歌单，成功后刷新我的歌单。 */
@@ -1221,6 +1311,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     kugouCollectedListIds.remove(gcid)
                     kugouPlaylists = kugouPlaylists.filterNot { it.provider == PROVIDER_KUGOU && it.remoteId == gcid }
                 } else {
+                    app.deletedPlaylists.remove(PROVIDER_KUGOU, listOf(gcid, playlist.id.toString()))
                     kugouCollectedListIds[gcid] = newListId.orEmpty()
                     if (kugouPlaylists.none { it.provider == PROVIDER_KUGOU && it.remoteId == gcid }) {
                         kugouPlaylists = kugouPlaylists + playlist.copy(
@@ -1839,7 +1930,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     qqFailed = true
                     qqMessage = tr("qq_request_failed", "QQ音乐请求失败，请检查网络或服务地址")
                 } else {
-                    qqPlaylists = mineList.orEmpty()
+                    qqPlaylists = mineList.orEmpty().filterNot { playlist ->
+                        app.deletedPlaylists.isDeleted(
+                            PROVIDER_QQ,
+                            listOf(playlist.id.toString(), playlist.remoteId),
+                        )
+                    }
                     qqRecommended = recList.orEmpty().distinctBy { it.id }
                     if (hasUser) refreshQqExtras(api, generation)
                 }
@@ -3846,21 +3942,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         bilibiliPlaylistsError = ""
         bilibiliPlaylistsJob = viewModelScope.launch {
             try {
-                // 不再请求容易失效的收藏夹列表接口，直接读取 B 站默认收藏夹（media_id = 用户 mid）。
-                val firstPage = withContext(Dispatchers.IO) { app.bilibili.favoriteItems(mid, 1, 1) }
+                // 默认收藏夹的 media_id 不是用户 mid，必须先取 created/list-all，再按真实收藏夹 id 读取内容。
+                val folders = withContext(Dispatchers.IO) { app.bilibili.favoriteFolders(mid) }
                 ensureActive()
                 if (requestId != bilibiliPlaylistsRequestSeq) return@launch
-                val count = firstPage.total.takeIf { it > 0 } ?: firstPage.items.size
-                bilibiliPlaylists = listOf(
-                    CloudPlaylist(
-                        id = mid,
-                        name = tr("bilibili_my_favorites", "我的收藏"),
-                        count = count,
-                        artwork = firstPage.items.firstOrNull()?.artwork.orEmpty(),
-                        creatorId = mid,
-                        provider = btm.m.auraplayer.data.PROVIDER_BILIBILI,
-                        remoteId = mid.toString(),
-                    ),
+                bilibiliPlaylists = folders.sortedWith(
+                    compareByDescending<CloudPlaylist> { it.name.contains("默认") }.thenBy { it.id },
                 )
                 bilibiliPlaylistsFailed = false
                 bilibiliPlaylistsError = ""
@@ -8320,7 +8407,13 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 val page = app.api.playlists(user.userId, offset, refresh = refresh)
                 ensureActive()
                 if (generation != cloudGeneration || account?.userId != user.userId) return@launch
-                cloudPlaylists = ((if (reset) emptyList() else cloudPlaylists) + page.items).distinctBy { it.id }.sortedByDescending { it.specialType == 5 && it.creatorId == user.userId }
+                val visible = page.items.filterNot { playlist ->
+                    app.deletedPlaylists.isDeleted(
+                        PROVIDER_NETEASE,
+                        listOf(playlist.id.toString(), playlist.remoteId),
+                    )
+                }
+                cloudPlaylists = ((if (reset) emptyList() else cloudPlaylists) + visible).distinctBy { it.id }.sortedByDescending { it.specialType == 5 && it.creatorId == user.userId }
                 cloudPlaylistOffset = page.nextOffset; cloudPlaylistsHasMore = page.hasMore
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {

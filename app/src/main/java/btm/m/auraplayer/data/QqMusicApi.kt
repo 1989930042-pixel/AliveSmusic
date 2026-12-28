@@ -240,6 +240,26 @@ class QqMusicApi(
             }
         }
 
+    /** 删除自己创建的 QQ 音乐歌单；[dirId] 为歌单目录 id（CloudPlaylist.remoteId）。 */
+    suspend fun deletePlaylist(dirId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (usingCustomEndpoint) {
+            requestBlocking("songlist/delete", mapOf("dirid" to dirId.toString()))
+            true
+        } else {
+            official.deletePlaylist(dirId)
+        }
+    }
+
+    /** 取消收藏别人创建的 QQ 音乐歌单；[dissId] 为歌单 id（CloudPlaylist.id）。 */
+    suspend fun uncollectPlaylist(dissId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (usingCustomEndpoint) {
+            requestBlocking("songlist/collect", mapOf("id" to dissId.toString(), "op" to "2"))
+            true
+        } else {
+            official.uncollectPlaylist(dissId)
+        }
+    }
+
     fun userUin(): String {
         val explicit = QqSession.normalizeUin(uin())
         if (explicit.isNotEmpty()) return explicit

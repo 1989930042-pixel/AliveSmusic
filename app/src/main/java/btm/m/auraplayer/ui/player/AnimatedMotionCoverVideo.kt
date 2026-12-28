@@ -59,6 +59,8 @@ internal fun AnimatedMotionCoverVideo(
     positionProvider: (() -> Long)? = null,
     /** 全屏播放时按完整画面 FIT_CENTER 显示；默认封面播放保持 CENTER_CROP 铺满。 */
     fitCenter: Boolean = false,
+    /** 视频首帧已完全淡入可见时回调，全屏层据此撤掉底层静态封面，避免视频黑边露出封面。 */
+    onFirstFrameRendered: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val videoIdentity = remoteUrl?.takeIf { it.isNotBlank() } ?: videoPath
@@ -123,7 +125,10 @@ internal fun AnimatedMotionCoverVideo(
     val effectiveAlpha = (videoAlpha * visibleAlpha).coerceIn(0f, 1f)
     // 被歌词/队列等层完全遮住、转场透明或一镜动画进行中时停止解码推进；保留播放器实例和当前帧，避免恢复时重新缓冲。
     val seamlessBusy = btm.m.auraplayer.ui.LocalSeamlessAnimationActive.current.value
-    val playbackActive = playing && !seamlessBusy && effectiveAlpha > VISIBLE_PLAYBACK_ALPHA_THRESHOLD
+    // 首帧到来前 alpha 还是 0，此时只按外部可见度决定是否起播；否则会陷入
+    // “不起播 → 没有首帧 → alpha 永远为 0”的死锁（全屏层会一直停在封面/黑屏）。
+    val playbackActive = playing && !seamlessBusy && visibleAlpha > VISIBLE_PLAYBACK_ALPHA_THRESHOLD &&
+        (effectiveAlpha > VISIBLE_PLAYBACK_ALPHA_THRESHOLD || !firstFrameRendered)
 
     LaunchedEffect(videoIdentity) {
         firstFrameRendered = false
@@ -142,6 +147,13 @@ internal fun AnimatedMotionCoverVideo(
 
     val latestPlaybackActive by rememberUpdatedState(playbackActive)
     val latestPositionProvider by rememberUpdatedState(positionProvider)
+    val latestOnFirstFrameRendered by rememberUpdatedState(onFirstFrameRendered)
+
+    LaunchedEffect(videoIdentity, firstFrameRendered, videoAlpha) {
+        if (videoIdentity.isNotBlank() && firstFrameRendered && videoAlpha >= .99f) {
+            latestOnFirstFrameRendered?.invoke()
+        }
+    }
 
     LaunchedEffect(playbackActive, videoIdentity) {
         exoPlayer.playWhenReady = playbackActive

@@ -14,6 +14,9 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+/** Provider id stored on [CloudPlaylist.provider] for 网易云 when explicitly tagged (legacy rows use ""). */
+const val PROVIDER_NETEASE = "netease"
+
 class CloudApiException(val status: Int, message: String) : IOException(message)
 
 data class NeteaseQrLogin(val key: String, val url: String)
@@ -874,6 +877,20 @@ class NeteaseApi(
     suspend fun removeSongsFromPlaylist(playlistId: Long, songIds: List<Long>) {
         if (songIds.isEmpty()) return
         request("playlist/tracks", mapOf("op" to "del", "pid" to "$playlistId", "tracks" to songIds.joinToString(",")))
+        invalidatePlaylist(playlistId)
+    }
+
+    /** 删除自己创建的歌单（网易云只允许删除自己创建的歌单）。 */
+    suspend fun deletePlaylist(playlistId: Long) {
+        if (playlistId <= 0L) return
+        request("playlist/delete", mapOf("id" to "$playlistId"))
+        invalidatePlaylist(playlistId)
+    }
+
+    /** 收藏/取消收藏别人创建的歌单（t=1 收藏，t=2 取消收藏）。 */
+    suspend fun subscribePlaylist(playlistId: Long, subscribe: Boolean) {
+        if (playlistId <= 0L) return
+        request("playlist/subscribe", mapOf("id" to "$playlistId", "t" to if (subscribe) "1" else "2"))
         invalidatePlaylist(playlistId)
     }
     suspend fun playlistTrackIds(playlistId: Long): List<Long> {

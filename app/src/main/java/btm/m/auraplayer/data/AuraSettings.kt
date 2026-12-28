@@ -1430,7 +1430,7 @@ class LibraryHistory(context: Context) {
         val data = JSONArray()
         snapshot.forEach { data.put(JSONObject().put("id", it.id).put("name", it.name).put("songs", JSONArray(it.songKeys))) }
         synchronized(lock) {
-            prefs.edit().putString("playlists", data.toString()).apply()
+            prefs.edit().putString("playlists", data.toString()).commit()
             playlistsSnapshot = snapshot
         }
         revision++

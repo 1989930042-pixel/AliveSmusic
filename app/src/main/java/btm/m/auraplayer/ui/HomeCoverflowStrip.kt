@@ -82,7 +82,7 @@ internal fun HomeCoverflowStrip(
         items = songs,
         modifier = modifier,
         resetKey = resetKey,
-        cardAspect = .76f,
+        cardAspect = .86f,
         onItemClick = { index, _ -> onPlay(index) },
     ) { song, isCenter ->
         CoverflowSongCard(song, model, accent, subtitle(song), isCenter, Modifier.fillMaxSize())
@@ -120,7 +120,7 @@ internal fun HomeCoverflowPlaylistStrip(
         items = playlists,
         modifier = modifier,
         resetKey = resetKey,
-        cardAspect = .86f,
+        cardAspect = .88f,
         onItemClick = { index, _ -> onOpen(index) },
     ) { playlist, isCenter ->
         CoverflowPlaylistCard(playlist, model, accent, isCenter, Modifier.fillMaxSize())
@@ -156,7 +156,7 @@ internal fun HomeCoverflowCloudItemStrip(
         items = items,
         modifier = modifier,
         resetKey = resetKey,
-        cardAspect = .86f,
+        cardAspect = .88f,
         onItemClick = { index, _ -> onOpen(index) },
     ) { item, isCenter ->
         CoverflowHomeItemCard(item, accent, isCenter, Modifier.fillMaxSize())
@@ -217,7 +217,7 @@ private fun <T> CoverflowDeck(
     items: List<T>,
     modifier: Modifier = Modifier,
     resetKey: Any? = null,
-    cardAspect: Float = .76f,
+    cardAspect: Float = .86f,
     onItemClick: (Int, T) -> Unit,
     card: @Composable (T, Boolean) -> Unit,
 ) {
@@ -267,8 +267,8 @@ private fun <T> CoverflowDeck(
         val cardHeight = cardWidth * cardAspect
         val centerGapPx = with(localDensity) { (cardWidth * .58f).toPx() }
         val perspectivePx = with(localDensity) { 18.dp.toPx() }
-        // 顶部/底部预留充足投影空间（22dp elevation + 偏移与旋转扩散），避免圆角卡片阴影被边界裁成硬切横线。
-        val verticalShadowRoom = 46.dp
+        // 舞台只留很小的防裁边余量：不再用系统 elevation 投影，避免卡片上方出现一圈灰影并压缩上下留白。
+        val verticalShadowRoom = 8.dp
 
         Box(
             modifier = Modifier
@@ -339,11 +339,6 @@ private fun <T> CoverflowDeck(
                             alpha = 1f - effect * .18f
                             cameraDistance = perspectivePx
                             transformOrigin = TransformOrigin.Center
-                            shape = CoverflowCardShape
-                            // 圆角由卡片内容自己 clip；这里不能再 clip=true，否则阴影会跟随图层边界被裁掉。
-                            shadowElevation = 18f * density * (1f - effect * .58f)
-                            ambientShadowColor = Color.Black.copy(alpha = .36f)
-                            spotShadowColor = Color.Black.copy(alpha = .48f)
                         }
                         .zIndex(10f - abs(index - focusedIndex))
                         .clickable {

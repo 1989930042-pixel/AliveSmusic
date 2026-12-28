@@ -11,11 +11,15 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +98,7 @@ internal fun BilibiliFullscreenVideoLayer(
         val curCx = startCx + (wPx / 2f - startCx) * t
         val curCy = startCy + (hPx / 2f - startCy) * t
         val cornerRadius = (22f * (1f - t)).dp
+        var videoReady by remember(videoUrl) { mutableStateOf(false) }
 
         // 黑底随进度渐入，起始帧完全透明，让底层封面与共享元素画面严丝合缝。
         Box(
@@ -103,7 +108,8 @@ internal fun BilibiliFullscreenVideoLayer(
         )
         Box(
             Modifier
-                .size(
+                // 用 requiredSize 而不是 size：竖屏时旋转后的长边远超屏幕宽度，size 会被父约束压回屏幕宽导致旋转后错位。
+                .requiredSize(
                     width = with(density) { curW.toDp() },
                     height = with(density) { curH.toDp() },
                 )
@@ -121,12 +127,14 @@ internal fun BilibiliFullscreenVideoLayer(
                 .background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
-            AsyncImage(
-                model = song.artwork,
-                contentDescription = null,
-                modifier = Modifier.matchParentSize(),
-                contentScale = ContentScale.Crop,
-            )
+            if (!videoReady) {
+                AsyncImage(
+                    model = song.artwork,
+                    contentDescription = null,
+                    modifier = Modifier.matchParentSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
             if (!videoUrl.isNullOrBlank()) {
                 AnimatedMotionCoverVideo(
                     videoPath = "",
@@ -135,6 +143,7 @@ internal fun BilibiliFullscreenVideoLayer(
                     visibleAlpha = 1f,
                     positionProvider = { model.position },
                     fitCenter = true,
+                    onFirstFrameRendered = { videoReady = true },
                     modifier = Modifier.matchParentSize(),
                 )
             }
