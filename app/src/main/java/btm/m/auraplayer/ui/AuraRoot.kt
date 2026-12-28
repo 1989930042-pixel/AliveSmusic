@@ -261,6 +261,9 @@ private fun AuraSourceSwitchHost(model: AuraViewModel, content: @Composable () -
                 "qq" -> tr("qq_music", "QQ音乐")
                 "kugou" -> tr("kugou_music", "酷狗概念版")
                 "bilibili" -> tr("bilibili", "哔哩哔哩")
+                "soda" -> "汽水音乐"
+                "bodian" -> "波点音乐"
+                "kuwo" -> "酷我音乐"
                 "netease" -> tr("netease", "网易云音乐")
                 else -> tr("all_sources", "全部音源")
             }
@@ -788,7 +791,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
     val homeContent = if (settings.cloudDisabled) "local" else settings.homeContent
     // 冷启动遮罩状态放在根层：一次覆盖整个 AuraShell（含首页、卡片与底栏导航），首页就绪后整层晕开。
     val appColdStartGate = rememberAuraColdStartGateState("home")
-    val homeLibrary = if (homeContent != "netease" && homeContent != "qq" && homeContent != "bilibili") rememberHomeLibrary(model) else null
+    val homeLibrary = if (homeContent != "netease" && homeContent != "qq" && homeContent != "bilibili" && !btm.m.auraplayer.data.isExtraMusicProvider(homeContent)) rememberHomeLibrary(model) else null
     val settingsHighlight = remember { SettingsHighlightController() }
     // 总开关：关闭一镜展开时清除已有 entry，本次及后续页面切换走经典滑动+淡入转场。
     val seamlessEffectivelyEnabled = settings.seamlessAnimationEnabled && !reduceMotion
@@ -1026,6 +1029,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                             settings.homeContent == "qq" -> btm.m.auraplayer.data.HomeBannerTarget.QQ
                             settings.homeContent == "kugou" -> btm.m.auraplayer.data.HomeBannerTarget.KUGOU
                             settings.homeContent == "bilibili" -> btm.m.auraplayer.data.HomeBannerTarget.LOCAL
+                            btm.m.auraplayer.data.isExtraMusicProvider(settings.homeContent) -> btm.m.auraplayer.data.HomeBannerTarget.LOCAL
                             else -> btm.m.auraplayer.data.HomeBannerTarget.LOCAL
                         }
                         val activeBannerConfig = activeHomeTarget?.let { settings.bannerConfig(it) }
@@ -1222,6 +1226,13 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                         model = model,
                                         padding = homeContentPadding,
                                         login = { open("bilibili_login") },
+                                        immersiveTopPadding = immersiveTop,
+                                    )
+                                    "soda", "bodian", "kuwo" -> ExtraHomePage(
+                                        model = model,
+                                        provider = homeContent,
+                                        padding = homeContentPadding,
+                                        login = { open("${homeContent}_login") },
                                         immersiveTopPadding = immersiveTop,
                                     )
                                     else -> HomePage(
@@ -1859,6 +1870,9 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
         "cloud_purchased", "qq_purchased", "kugou_purchased" -> tr("purchased_music", "已购")
         "kugou_login" -> tr("kugou_music", "酷狗概念版")
         "bilibili_login" -> tr("bilibili", "哔哩哔哩")
+        "soda_login" -> "汽水音乐"
+        "bodian_login" -> "波点音乐"
+        "kuwo_login" -> "酷我音乐"
         "downloads" -> tr("downloaded_music", "已下载的音乐")
         "audio_effects" -> tr("audio_effects", "音效")
         "effect_library" -> tr("preset_library", "预设库与调音")
@@ -2233,6 +2247,9 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
                             tr("qq_music", "QQ音乐"),
                             tr("kugou_music", "酷狗概念版"),
                             tr("bilibili", "哔哩哔哩"),
+                            "汽水音乐",
+                            "波点音乐",
+                            "酷我音乐",
                         )
                     }
                     val displayCloudTab = if (kugouOnly) {
@@ -2388,6 +2405,7 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
         pageBackground = when {
             page == "settings" || page.endsWith("_settings") || page in setOf(
                 "theme", "navigation_material", "alive_material", "kugou_login", "bilibili_login",
+                "soda_login", "bodian_login", "kuwo_login",
                 "floating_lyrics", "island_lyrics", "cutout_ring", "rear_screen", "llm_translation",
             ) -> ({
                 PageBackgroundLayer(
@@ -2455,6 +2473,9 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
             "login" -> LoginPage(model, contentPadding, open)
             "qq_login" -> QqMusicPage(model, contentPadding, open)
             "bilibili_login" -> BilibiliLoginPage(model, contentPadding, open)
+            "soda_login" -> ExtraLoginPage(model, "soda", contentPadding, open)
+            "bodian_login" -> ExtraLoginPage(model, "bodian", contentPadding, open)
+            "kuwo_login" -> ExtraLoginPage(model, "kuwo", contentPadding, open)
             "home_order" -> HomeOrderPage(
                 model = model,
                 target = when (route.substringAfter(':', "")) {

@@ -1,5 +1,7 @@
 package btm.m.auraplayer
 
+import org.json.JSONObject
+
 import android.app.Application
 import android.content.Context
 import android.content.res.Configuration
@@ -157,6 +159,7 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             bilibiliAvatar = prefs.getString("bilibiliAvatar", "").orEmpty()
         }
         bilibili = BilibiliApi({ bilibiliCookie })
+        ExtraMusicApi.bind(this)
         I18n.initialize(this, settings.value.language)
         cutoutRing = CutoutRingSettings(this)
         desktopWidget = DesktopWidgetSettings(this)
@@ -170,6 +173,11 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             lyricLibraryProvider = { lyricLibrary },
             preferLyricLibraryProvider = { nowPlaying.state.value.preferLyricLibrary },
             bilibiliLyricsProvider = { song -> bilibili.fetchLyrics(song) },
+            extraLyricsProvider = { song ->
+                if (isExtraMusicProvider(song.provider)) {
+                    btm.m.auraplayer.lyrics.LyricParse.parse(ExtraMusicApi.lyrics(song.provider, song).orEmpty())
+                } else emptyList()
+            },
         )
         floatingLyrics = FloatingLyricsSettings(this)
         floatingLyricsController = btm.m.auraplayer.ui.FloatingLyricsOverlayController(this, floatingLyrics)
@@ -371,4 +379,44 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         endpoint = normalized
         getSharedPreferences("aura.cloud", MODE_PRIVATE).edit().putString("endpoint", normalized).apply()
     }
+    // ───────── 汽水 / 波点 / 酷我 账号与缓存作用域 ─────────
+    private fun extraAccountKey(provider: String) = "extraAccount.$provider"
+
+    fun extraAccount(provider: String): ExtraAccount? {
+        val raw = getSharedPreferences("aura.cloud", MODE_PRIVATE).getString(extraAccountKey(provider), "").orEmpty()
+        if (raw.isBlank()) return null
+        return runCatching {
+            val json = JSONObject(raw)
+            ExtraAccount(
+                provider = provider,
+                uid = json.optString("uid"),
+                nickname = json.optString("nickname"),
+                avatar = json.optString("avatar"),
+                session = json.optString("session"),
+                likedId = json.optString("likedId"),
+            )
+        }.getOrNull()
+    }
+
+    fun saveExtraAccount(account: ExtraAccount) {
+        val json = JSONObject()
+            .put("uid", account.uid).put("nickname", account.nickname)
+            .put("avatar", account.avatar).put("session", account.session)
+            .put("likedId", account.likedId)
+        getSharedPreferences("aura.cloud", MODE_PRIVATE).edit()
+            .putString(extraAccountKey(account.provider), json.toString()).apply()
+        ExtraMusicApi.clearCaches(account.provider)
+    }
+
+    fun clearExtraAccount(provider: String) {
+        getSharedPreferences("aura.cloud", MODE_PRIVATE).edit()
+            .remove(extraAccountKey(provider)).apply()
+        ExtraMusicApi.clearCaches(provider)
+    }
+
+    fun extraAudioCacheScope(provider: String): String {
+        val active = extraAccount(provider)?.session.orEmpty().trim()
+        return if (active.isEmpty()) "guest$provider" else "e" + CloudMetadataCache.digest("$provider:$active").take(12)
+    }
+
 }

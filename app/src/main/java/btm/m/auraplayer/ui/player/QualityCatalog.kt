@@ -1,7 +1,10 @@
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.data.PROVIDER_BODIAN
 import btm.m.auraplayer.data.PROVIDER_KUGOU
+import btm.m.auraplayer.data.PROVIDER_KUWO
 import btm.m.auraplayer.data.PROVIDER_QQ
+import btm.m.auraplayer.data.PROVIDER_SODA
 import btm.m.auraplayer.playback.StreamQuality
 
 /**
@@ -29,6 +32,7 @@ internal fun qualityCatalog(provider: String): List<StreamQuality> = when (provi
         StreamQuality.HIGHER,
         StreamQuality.LOSSLESS,
     )
+    PROVIDER_SODA, PROVIDER_BODIAN, PROVIDER_KUWO -> listOf(StreamQuality.STANDARD)
     else -> listOf(
         // 网易云的 song/music/detail 会额外给出杜比全景声与超清母带。
         StreamQuality.STANDARD,

@@ -290,6 +290,7 @@ internal fun Song.shouldShowVipBadge(settings: btm.m.auraplayer.data.Appearance)
     cloud && vip && when (provider) {
         btm.m.auraplayer.data.PROVIDER_QQ -> settings.qqShowVipBadge
         btm.m.auraplayer.data.PROVIDER_KUGOU -> settings.kugouShowVipBadge
+        btm.m.auraplayer.data.PROVIDER_SODA, btm.m.auraplayer.data.PROVIDER_BODIAN, btm.m.auraplayer.data.PROVIDER_KUWO -> false
         else -> settings.neteaseShowVipBadge
     }
 

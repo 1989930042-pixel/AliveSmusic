@@ -46,6 +46,7 @@ class LyricsRepository(
     private val lyricLibraryProvider: () -> LyricLibraryStore? = { null },
     private val preferLyricLibraryProvider: () -> Boolean = { true },
     private val bilibiliLyricsProvider: (Song) -> List<LyricLine> = { emptyList() },
+    private val extraLyricsProvider: (Song) -> List<LyricLine> = { emptyList() },
 ) {
     private val cache = object : LinkedHashMap<String, ResolvedLyrics>(24, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ResolvedLyrics>) = size > 24
@@ -171,6 +172,23 @@ class LyricsRepository(
             if (lines.isNotEmpty()) updateResolvedLyrics(song.key, resolved)
             emit(resolved)
             return@flow
+        }
+        // 汽水 / 波点 / 酷我：先读音源自带歌词，拿不到再走原有第三方匹配兜底。
+        if (btm.m.auraplayer.data.isExtraMusicProvider(song.provider)) {
+            val cached = withContext(Dispatchers.IO) { readDiskLyrics(song) }
+            val lines = cached.ifEmpty {
+                val fetched = withContext(Dispatchers.IO) { extraLyricsProvider(song) }.filter { it.text.isNotBlank() }
+                if (fetched.isNotEmpty()) {
+                    withContext(Dispatchers.IO) { writeDiskLyrics(song, fetched) }
+                    fetched
+                } else emptyList()
+            }
+            if (lines.isNotEmpty()) {
+                val resolved = ResolvedLyrics(primaryLines = lines)
+                updateResolvedLyrics(song.key, resolved)
+                emit(resolved)
+                return@flow
+            }
         }
         val preferLibrary = preferLyricLibraryProvider()
         val libraryLines = if (preferLibrary) {

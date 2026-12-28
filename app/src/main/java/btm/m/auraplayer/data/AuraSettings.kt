@@ -7,10 +7,10 @@ import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal val homeContentSources = listOf("local", "netease", PROVIDER_QQ, PROVIDER_KUGOU, PROVIDER_BILIBILI)
+internal val homeContentSources = listOf("local", "netease", PROVIDER_QQ, PROVIDER_KUGOU, PROVIDER_BILIBILI, PROVIDER_SODA, PROVIDER_BODIAN, PROVIDER_KUWO)
 
 /** 云端音乐音源列表（按「我的」页面展示顺序）。 */
-internal val CLOUD_MUSIC_SOURCES = listOf("netease", PROVIDER_QQ, PROVIDER_KUGOU, PROVIDER_BILIBILI)
+internal val CLOUD_MUSIC_SOURCES = listOf("netease", PROVIDER_QQ, PROVIDER_KUGOU, PROVIDER_BILIBILI, PROVIDER_SODA, PROVIDER_BODIAN, PROVIDER_KUWO)
 internal val DEFAULT_CLOUD_VISIBLE_SOURCES: Set<String> = CLOUD_MUSIC_SOURCES.toSet()
 internal val CLOUD_SOURCE_VALUES: Set<String> = CLOUD_MUSIC_SOURCES.toSet()
 
@@ -25,6 +25,9 @@ internal fun normalizeHomeContent(value: String?) = when (value) {
     PROVIDER_QQ -> PROVIDER_QQ
     PROVIDER_KUGOU -> PROVIDER_KUGOU
     PROVIDER_BILIBILI -> PROVIDER_BILIBILI
+    PROVIDER_SODA -> PROVIDER_SODA
+    PROVIDER_BODIAN -> PROVIDER_BODIAN
+    PROVIDER_KUWO -> PROVIDER_KUWO
     else -> "local"
 }
 
@@ -1205,10 +1208,16 @@ class AuraSettings(context: Context) {
             "kugou" -> "kugou"
             "netease" -> "netease"
             "bilibili" -> "bilibili"
+            "soda" -> "soda"
+            "bodian" -> "bodian"
+            "kuwo" -> "kuwo"
             null -> when (previousDisplaySource) {
                 "qq" -> "qq"
                 "kugou" -> "kugou"
                 "bilibili" -> "bilibili"
+                "soda" -> "soda"
+                "bodian" -> "bodian"
+                "kuwo" -> "kuwo"
                 else -> "netease"
             }
             else -> "netease"

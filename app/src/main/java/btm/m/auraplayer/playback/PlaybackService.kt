@@ -609,6 +609,15 @@ class PlaybackService : MediaLibraryService() {
                     app.bilibili.resolveAudioBlocking(bvid, cid)
                 }
                 spec.withUri(Uri.parse(resolvedUrl))
+            } else if (spec.uri.scheme == "aura" && btm.m.auraplayer.data.isExtraMusicProvider(spec.uri.host)) {
+                val provider = spec.uri.host.orEmpty()
+                val id = spec.uri.lastPathSegment.orEmpty()
+                if (id.isBlank()) throw java.io.IOException("INVALID_EXTRA_SONG")
+                val level = spec.uri.getQueryParameter("quality") ?: "128"
+                val resolvedUrl = CloudResolve.await(15_000L, "$provider#$id@$level") {
+                    btm.m.auraplayer.data.ExtraMusicApi.audio(provider, id, level)
+                } ?: throw java.io.IOException("EXTRA_NO_URL")
+                spec.withUri(Uri.parse(resolvedUrl))
             } else spec
         }
         val cacheSource = androidx.media3.datasource.cache.CacheDataSource.Factory()
@@ -2129,6 +2138,9 @@ class PlaybackService : MediaLibraryService() {
         val isQq = item.mediaId.startsWith("cloud:qq:")
         val isKugou = item.mediaId.startsWith("cloud:kugou:")
         val isBilibili = item.mediaId.startsWith("cloud:bilibili:")
+        val isSoda = item.mediaId.startsWith("cloud:soda:")
+        val isBodian = item.mediaId.startsWith("cloud:bodian:")
+        val isKuwo = item.mediaId.startsWith("cloud:kuwo:")
         val itemUri = item.localConfiguration?.uri
         val cleanUri = when {
             !cloud -> item.mediaId.removePrefix("local:")
@@ -2140,6 +2152,9 @@ class PlaybackService : MediaLibraryService() {
             itemUri != null && itemUri.scheme == "aura" -> itemUri.buildUpon().clearQuery().build().toString()
             isBilibili -> "aura://bilibili/${md.extras?.getString("albumRemoteId").orEmpty()}/${item.mediaId.removePrefix("cloud:bilibili:").substringAfterLast('/')}"
             isQq -> "aura://qqmusic/${item.mediaId.removePrefix("cloud:qq:")}"
+            isSoda -> "aura://soda/${item.mediaId.removePrefix("cloud:soda:")}"
+            isBodian -> "aura://bodian/${item.mediaId.removePrefix("cloud:bodian:")}"
+            isKuwo -> "aura://kuwo/${item.mediaId.removePrefix("cloud:kuwo:")}"
             isKugou -> buildString {
                 append("aura://kugou/").append(item.mediaId.removePrefix("cloud:kugou:"))
                 md.extras?.getString("kugouAlbumAudioId")?.takeIf { it.isNotBlank() }?.let {
@@ -2150,7 +2165,8 @@ class PlaybackService : MediaLibraryService() {
         }
         val numericId = when {
             isBilibili -> md.extras?.getLong("albumId")?.takeIf { it > 0L } ?: item.mediaId.hashCode().toLong()
-            else -> item.mediaId.removePrefix("cloud:qq:").removePrefix("cloud:kugou:").removePrefix("cloud:").toLongOrNull()
+            else -> item.mediaId.removePrefix("cloud:qq:").removePrefix("cloud:kugou:").removePrefix("cloud:soda:")
+                .removePrefix("cloud:bodian:").removePrefix("cloud:kuwo:").removePrefix("cloud:").toLongOrNull()
                 ?: item.mediaId.hashCode().toLong()
         }
         return Song(
@@ -2165,7 +2181,10 @@ class PlaybackService : MediaLibraryService() {
             artwork = md.artworkUri?.toString().orEmpty(),
             cloud = cloud,
             artists = decodeSongArtists(md.extras?.getString("artists")),
-            provider = when { isQq -> PROVIDER_QQ; isKugou -> PROVIDER_KUGOU; isBilibili -> PROVIDER_BILIBILI; else -> "" },
+            provider = when {
+                isQq -> PROVIDER_QQ; isKugou -> PROVIDER_KUGOU; isBilibili -> PROVIDER_BILIBILI
+                isSoda -> "soda"; isBodian -> "bodian"; isKuwo -> "kuwo"; else -> ""
+            },
             albumRemoteId = md.extras?.getString("albumRemoteId").orEmpty(),
         )
     }
@@ -2589,7 +2608,15 @@ class PlaybackService : MediaLibraryService() {
     private fun resolvePlaybackCacheTarget(uri: Uri): PlaybackCacheTarget? {
         if (uri.scheme != "aura") return null
         val host = uri.host.orEmpty()
-        if (host != "netease" && host != "qqmusic" && host != "kugou" && host != "bilibili") return null
+        if (host != "netease" && host != "qqmusic" && host != "kugou" && host != "bilibili" && !btm.m.auraplayer.data.isExtraMusicProvider(host)) return null
+        if (btm.m.auraplayer.data.isExtraMusicProvider(host)) {
+            val extraApp = application as AuraApplication
+            val trackId = uri.lastPathSegment ?: return null
+            val level = uri.getQueryParameter("quality") ?: "128"
+            val key = playbackAudioCacheKey(host, trackId, level, extraApp.extraAudioCacheScope(host))
+            val effective = uri.buildUpon().clearQuery().appendQueryParameter("quality", level).build()
+            return PlaybackCacheTarget(host, trackId, level, key, effective)
+        }
         // B站 uri 形如 aura://bilibili/<bvid>/<cid>，cacheKey 必须带 bvid 以免未解析 cid=0 时撞车。
         val trackId = if (host == "bilibili") uri.pathSegments.joinToString("-") else uri.lastPathSegment ?: return null
         if (trackId.isBlank()) return null

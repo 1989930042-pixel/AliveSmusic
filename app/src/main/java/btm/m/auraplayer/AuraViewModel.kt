@@ -172,6 +172,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         // 三个音源各有自己的开关，酷狗不能借用网易云的。
         PROVIDER_QQ -> qqVipBadgeVisible
         btm.m.auraplayer.data.PROVIDER_KUGOU -> kugouVipBadgeState.value
+        PROVIDER_SODA, PROVIDER_BODIAN, PROVIDER_KUWO -> false
         else -> neteaseVipBadgeVisible
     }
     var neteaseSessionExpired by mutableStateOf(false); private set
@@ -2498,7 +2499,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun selectMusicSource(source: String) {
         val normalized = when (source) {
-            "netease", "qq", "kugou", "bilibili" -> source
+            "netease", "qq", "kugou", "bilibili", "soda", "bodian", "kuwo" -> source
             else -> return
         }
         val listeningSource = when (normalized) {
@@ -2516,7 +2517,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 homeContent = normalized,
                 kugouOnly = normalized == "kugou",
                 cloudDisabled = false,
-                homeSidebar = current.homeSidebar.copy(sources = setOf(listeningSource)),
+                homeSidebar = if (normalized in listOf("soda", "bodian", "kuwo")) current.homeSidebar
+                else current.homeSidebar.copy(sources = setOf(listeningSource)),
             )
         }
         when (normalized) {
@@ -2530,6 +2532,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 refreshKugouLiked()
             }
             "bilibili" -> refreshBilibili()
+            "soda", "bodian", "kuwo" -> refreshExtraMusic(normalized)
         }
     }
 
@@ -2831,6 +2834,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val targetQuality = qualityOverride ?: when {
             song.isQq -> qqQuality
             song.isKugou -> kugouQuality
+            isExtraMusicProvider(song.provider) -> btm.m.auraplayer.playback.StreamQuality.STANDARD
             else -> neteaseQuality
         }
         val uri = if (song.cloud) {
@@ -2913,6 +2917,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val isQq = item.mediaId.startsWith("cloud:qq:")
         val isKugou = item.mediaId.startsWith("cloud:kugou:")
         val isBilibili = item.mediaId.startsWith("cloud:bilibili:")
+        val isSoda = item.mediaId.startsWith("cloud:soda:")
+        val isBodian = item.mediaId.startsWith("cloud:bodian:")
+        val isKuwo = item.mediaId.startsWith("cloud:kuwo:")
         val itemUri = item.localConfiguration?.uri
         val cleanUri = when {
             !cloud -> item.mediaId.removePrefix("local:")
@@ -2924,6 +2931,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             itemUri != null && itemUri.scheme == "aura" -> itemUri.buildUpon().clearQuery().build().toString()
             isBilibili -> "aura://bilibili/${md.extras?.getString("albumRemoteId").orEmpty()}/${item.mediaId.removePrefix("cloud:bilibili:").substringAfterLast('/')}"
             isQq -> "aura://qqmusic/${item.mediaId.removePrefix("cloud:qq:")}"
+            isSoda -> "aura://soda/${item.mediaId.removePrefix("cloud:soda:")}"
+            isBodian -> "aura://bodian/${item.mediaId.removePrefix("cloud:bodian:")}"
+            isKuwo -> "aura://kuwo/${item.mediaId.removePrefix("cloud:kuwo:")}"
             isKugou -> buildString {
                 append("aura://kugou/").append(item.mediaId.removePrefix("cloud:kugou:"))
                 md.extras?.getString("kugouAlbumAudioId")?.takeIf { it.isNotBlank() }?.let {
@@ -2934,7 +2944,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
         val numericId = when {
             isBilibili -> md.extras?.getLong("albumId")?.takeIf { it > 0L } ?: item.mediaId.hashCode().toLong()
-            else -> item.mediaId.removePrefix("cloud:qq:").removePrefix("cloud:kugou:").removePrefix("cloud:").toLongOrNull()
+            else -> item.mediaId.removePrefix("cloud:qq:").removePrefix("cloud:kugou:")
+                .removePrefix("cloud:soda:").removePrefix("cloud:bodian:").removePrefix("cloud:kuwo:")
+                .removePrefix("cloud:").toLongOrNull()
                 ?: item.mediaId.hashCode().toLong()
         }
         Song(numericId,
@@ -2944,7 +2956,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             uri = cleanUri,
             artwork = md.artworkUri?.toString().orEmpty(), cloud = cloud,
             artists = decodeSongArtists(md.extras?.getString("artists")),
-            provider = when { isQq -> PROVIDER_QQ; isKugou -> PROVIDER_KUGOU; isBilibili -> PROVIDER_BILIBILI; else -> "" }, albumRemoteId = md.extras?.getString("albumRemoteId").orEmpty())
+            provider = when { isQq -> PROVIDER_QQ; isKugou -> PROVIDER_KUGOU; isBilibili -> PROVIDER_BILIBILI; isSoda -> PROVIDER_SODA; isBodian -> PROVIDER_BODIAN; isKuwo -> PROVIDER_KUWO; else -> "" }, albumRemoteId = md.extras?.getString("albumRemoteId").orEmpty())
     }
     private fun loadLyrics(song: Song?) {
         if (lyricKey == song?.key) return
@@ -3171,8 +3183,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshQualities() {
         val song = current?.takeIf { it.cloud } ?: return
-        if (song.isBilibili) {
-            // Bilibili 自动选择账号可用最高档，不查询网易云音质目录，避免用 aid 误查第三方接口。
+        if (song.isBilibili || isExtraMusicProvider(song.provider)) {
+            // Bilibili / 扩展音源不做网易云音质目录查询，避免用别家曲目 id 误查第三方接口。
             qualityJob?.cancel()
             qualityLoading = false
             qualityError = false
@@ -3530,6 +3542,188 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         kugouLikedHashes = emptySet(); kugouLikedSongs = emptyList(); kugouLikedListId = ""; kugouLikedFileIds.clear()
         kugouFileIdsByList.clear()
         clearKugouState()
+    }
+
+    // ---------------------------------------------------------------
+    // 汽水音乐 / 波点音乐 / 酷我音乐：首页、账号、扫码登录与收藏歌单
+    // ---------------------------------------------------------------
+
+    var extraAccounts by mutableStateOf<Map<String, ExtraAccount>>(
+        EXTRA_MUSIC_PROVIDERS.mapNotNull { provider -> app.extraAccount(provider)?.let { provider to it } }.toMap()
+    ); private set
+    var extraHome by mutableStateOf<Map<String, ExtraHome>>(emptyMap()); private set
+    var extraHomeLoading by mutableStateOf<Map<String, Boolean>>(emptyMap()); private set
+    var extraHomeFailed by mutableStateOf<Map<String, Boolean>>(emptyMap()); private set
+    var extraCatalogs by mutableStateOf<Map<String, List<CloudPlaylist>>>(emptyMap()); private set
+    var extraPlaylists by mutableStateOf<Map<String, List<CloudPlaylist>>>(emptyMap()); private set
+    var extraPlaylistsLoading by mutableStateOf<Map<String, Boolean>>(emptyMap()); private set
+    var extraPlaylistsFailed by mutableStateOf<Map<String, Boolean>>(emptyMap()); private set
+    var extraQr by mutableStateOf<Map<String, ExtraQr>>(emptyMap()); private set
+    var extraQrLoading by mutableStateOf<Map<String, Boolean>>(emptyMap()); private set
+    var extraLoginMessage by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    private val extraHomeJobs = mutableMapOf<String, Job>()
+    private val extraPlaylistsJobs = mutableMapOf<String, Job>()
+    private val extraLoginJobs = mutableMapOf<String, Job>()
+
+    fun extraCloudAccount(provider: String): CloudAccount? = extraAccounts[provider]?.let { account ->
+        CloudAccount(
+            userId = account.uid.toLongOrNull() ?: (account.uid.hashCode().toLong() and 0x7FFFFFFFL),
+            nickname = account.nickname.ifBlank { "已登录" },
+            avatar = account.avatar,
+        )
+    }
+
+    fun refreshExtraMusic(provider: String, force: Boolean = false) {
+        if (!isExtraMusicProvider(provider)) return
+        refreshExtraHome(provider, force)
+        refreshExtraPlaylists(provider, force)
+    }
+
+    fun refreshExtraHome(provider: String, force: Boolean = false) {
+        if (!cloudEnabled || !isExtraMusicProvider(provider)) return
+        if (extraHomeLoading[provider] == true) return
+        if (!force && extraHome[provider] != null) return
+        extraHomeJobs[provider]?.cancel()
+        extraHomeLoading = extraHomeLoading + (provider to true)
+        extraHomeFailed = extraHomeFailed + (provider to false)
+        extraHomeJobs[provider] = viewModelScope.launch {
+            try {
+                val home = withContext(Dispatchers.IO) { ExtraMusicApi.home(provider, force) }
+                ensureActive()
+                extraHome = extraHome + (provider to home)
+                extraHomeFailed = extraHomeFailed + (provider to false)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                extraHomeFailed = extraHomeFailed + (provider to true)
+            } finally {
+                extraHomeLoading = extraHomeLoading + (provider to false)
+            }
+        }
+    }
+
+    fun refreshExtraPlaylists(provider: String, force: Boolean = false) {
+        if (!cloudEnabled || !isExtraMusicProvider(provider)) return
+        if (extraPlaylistsLoading[provider] == true) return
+        extraPlaylistsJobs[provider]?.cancel()
+        extraPlaylistsLoading = extraPlaylistsLoading + (provider to true)
+        extraPlaylistsFailed = extraPlaylistsFailed + (provider to false)
+        extraPlaylistsJobs[provider] = viewModelScope.launch {
+            try {
+                val account = extraAccounts[provider]
+                val catalog = withContext(Dispatchers.IO) { ExtraMusicApi.catalog(provider, force) }
+                val personal = if (account != null) {
+                    withContext(Dispatchers.IO) { runCatching { ExtraMusicApi.accountPlaylists(provider, account) }.getOrDefault(emptyList()) }
+                } else emptyList()
+                ensureActive()
+                extraCatalogs = extraCatalogs + (provider to catalog)
+                extraPlaylists = extraPlaylists + (provider to personal)
+                extraPlaylistsFailed = extraPlaylistsFailed + (provider to (catalog.isEmpty() && personal.isEmpty()))
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                extraPlaylistsFailed = extraPlaylistsFailed + (provider to true)
+            } finally {
+                extraPlaylistsLoading = extraPlaylistsLoading + (provider to false)
+            }
+        }
+    }
+
+    fun startExtraLogin(provider: String) {
+        if (!isExtraMusicProvider(provider) || extraLoginJobs[provider]?.isActive == true) return
+        extraQr = extraQr - provider
+        extraQrLoading = extraQrLoading + (provider to true)
+        extraLoginMessage = extraLoginMessage + (provider to "正在获取${extraProviderLabel(provider)}二维码…")
+        extraLoginJobs[provider] = viewModelScope.launch {
+            try {
+                val qr = withContext(Dispatchers.IO) { ExtraMusicApi.startLogin(provider) }
+                ensureActive()
+                extraQr = extraQr + (provider to qr)
+                extraQrLoading = extraQrLoading + (provider to false)
+                extraLoginMessage = extraLoginMessage + (provider to "请使用${extraProviderLabel(provider)} App 扫码登录")
+                var failures = 0
+                repeat(120) { attempt ->
+                    delay(if (attempt == 0) 600L else 1500L)
+                    val state = withContext(Dispatchers.IO) { ExtraMusicApi.pollLogin(provider, qr) }
+                    when (state) {
+                        is ExtraLoginPoll.Waiting -> {
+                            failures = 0
+                            val current = extraLoginMessage[provider].orEmpty()
+                            if (current.isBlank() || current == "已扫码，请在手机上确认登录") {
+                                extraLoginMessage = extraLoginMessage + (provider to "请使用${extraProviderLabel(provider)} App 扫码登录")
+                            }
+                        }
+                        is ExtraLoginPoll.Scanned -> {
+                            failures = 0
+                            extraLoginMessage = extraLoginMessage + (provider to "已扫码，请在手机上确认登录")
+                        }
+                        is ExtraLoginPoll.Confirmed -> {
+                            finishExtraLogin(provider, state.account)
+                            return@launch
+                        }
+                        is ExtraLoginPoll.Expired -> {
+                            extraQr = extraQr - provider
+                            extraQrLoading = extraQrLoading + (provider to false)
+                            extraLoginMessage = extraLoginMessage + (provider to "二维码已过期，请重新获取")
+                            return@launch
+                        }
+                        is ExtraLoginPoll.Failed -> {
+                            failures++
+                            if (failures >= 3) {
+                                extraQrLoading = extraQrLoading + (provider to false)
+                                extraLoginMessage = extraLoginMessage + (provider to state.message.ifBlank { "二维码状态获取失败，请重试" })
+                                return@launch
+                            }
+                        }
+                    }
+                }
+                extraQr = extraQr - provider
+                extraQrLoading = extraQrLoading + (provider to false)
+                extraLoginMessage = extraLoginMessage + (provider to "二维码已过期，请重新获取")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                extraQrLoading = extraQrLoading + (provider to false)
+                extraQr = extraQr - provider
+                extraLoginMessage = extraLoginMessage + (provider to (e.message?.takeIf { it.isNotBlank() } ?: "二维码获取失败，请检查网络后重试"))
+            }
+        }
+    }
+
+    private fun finishExtraLogin(provider: String, account: ExtraAccount) {
+        app.saveExtraAccount(account)
+        extraAccounts = extraAccounts + (provider to account)
+        extraQr = extraQr - provider
+        extraQrLoading = extraQrLoading + (provider to false)
+        extraLoginMessage = extraLoginMessage - provider
+        if (settings.value.cloudDisabled) {
+            updateSettings { it.copy(cloudDisabled = false, cloudSource = provider, cloudSearchSource = provider, homeContent = provider) }
+        } else if (settings.value.homeContent == "local" && settings.value.cloudSource == provider) {
+            updateSettings { it.copy(homeContent = provider) }
+        }
+        refreshExtraPlaylists(provider, force = true)
+    }
+
+    fun cancelExtraLogin(provider: String) {
+        extraLoginJobs[provider]?.cancel()
+        extraLoginJobs.remove(provider)
+        extraQr = extraQr - provider
+        extraQrLoading = extraQrLoading + (provider to false)
+        extraLoginMessage = extraLoginMessage - provider
+    }
+
+    fun logoutExtra(provider: String) {
+        if (!isExtraMusicProvider(provider)) return
+        extraLoginJobs[provider]?.cancel(); extraLoginJobs.remove(provider)
+        extraPlaylistsJobs[provider]?.cancel(); extraPlaylistsJobs.remove(provider)
+        app.clearExtraAccount(provider)
+        extraAccounts = extraAccounts - provider
+        extraPlaylists = extraPlaylists - provider
+        extraPlaylistsLoading = extraPlaylistsLoading + (provider to false)
+        extraPlaylistsFailed = extraPlaylistsFailed + (provider to false)
+        extraQr = extraQr - provider
+        extraQrLoading = extraQrLoading + (provider to false)
+        extraLoginMessage = extraLoginMessage - provider
+        extraHome = extraHome - provider
+        extraCatalogs = extraCatalogs - provider
+        refreshExtraMusic(provider, force = true)
     }
 
     // ---------------------------------------------------------------
@@ -4178,6 +4372,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             error = tr("bilibili_artist_unsupported", "B站视频暂不支持歌手主页，可查看视频的 UP 主信息")
             return
         }
+        if (isExtraMusicProvider(song.provider)) {
+            error = tr("extra_artist_unsupported", "该音源暂不支持歌手主页")
+            return
+        }
         val provider = song.provider
         val chosen = credit ?: song.artists.firstOrNull { it.id == song.artistId } ?: song.artists.firstOrNull()
         if (chosen != null && chosen.fitsCloudProvider(provider)) {
@@ -4213,7 +4411,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun resolveCloudArtists(song: Song, preferredName: String = ""): List<SongArtist> {
         val target = preferredName.trim()
         return when {
-            song.isBilibili -> emptyList()
+            song.isBilibili || isExtraMusicProvider(song.provider) -> emptyList()
             song.isKugou -> withContext(Dispatchers.IO) {
                 val hash = song.uri.substringAfterLast('/').substringBefore('?')
                 val detailArtists = if (hash.isBlank()) emptyList() else runCatching {
@@ -4248,12 +4446,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val valid = artists.filter { it.id > 0L }
         if (valid.isEmpty()) return
         knownSongs[song.key] = song.copy(artistId = valid.first().id, artists = valid)
-        if (song.cloud && !song.isQq && !song.isKugou && !song.isBilibili) songArtistCache[song.key] = valid
+        if (song.cloud && !song.isQq && !song.isKugou && !song.isBilibili && !isExtraMusicProvider(song.provider)) songArtistCache[song.key] = valid
     }
 
     private suspend fun repairSongAlbum(song: Song): Song? = withContext(Dispatchers.IO) {
         val fresh = when {
-            song.isBilibili -> null
+            song.isBilibili || isExtraMusicProvider(song.provider) -> null
             song.isKugou -> {
                 val hash = song.uri.substringAfterLast('/').substringBefore('?')
                 if (hash.isBlank()) null else runCatching { app.kugou.songsDetails(listOf(hash))[hash]?.toSong() }.getOrNull()
@@ -4322,13 +4520,18 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 parseLyricCredits(seed, lyric)
             }
             seed?.isBilibili == true -> parseLyricCredits(seed, "")
+            seed != null && isExtraMusicProvider(seed.provider) -> parseLyricCredits(seed, "")
             seed?.cloud == true && !seed.isBilibili && !seed.isQq && !seed.isKugou -> app.api.songCredits(seed.id, seed)
-            songKey.startsWith("cloud:kugou:") || songKey.startsWith("cloud:qq:") || songKey.startsWith("cloud:bilibili:") -> {
+            songKey.startsWith("cloud:kugou:") || songKey.startsWith("cloud:qq:") || songKey.startsWith("cloud:bilibili:") ||
+                songKey.startsWith("cloud:soda:") || songKey.startsWith("cloud:bodian:") || songKey.startsWith("cloud:kuwo:") -> {
                 // 种子已不在内存（例如恢复页面）时也不要回落到网易云接口，直接展示空词曲信息。
                 val provider = when {
                     songKey.startsWith("cloud:kugou:") -> PROVIDER_KUGOU
                     songKey.startsWith("cloud:qq:") -> PROVIDER_QQ
-                    else -> PROVIDER_BILIBILI
+                    songKey.startsWith("cloud:bilibili:") -> PROVIDER_BILIBILI
+                    songKey.startsWith("cloud:soda:") -> PROVIDER_SODA
+                    songKey.startsWith("cloud:bodian:") -> PROVIDER_BODIAN
+                    else -> PROVIDER_KUWO
                 }
                 val fallback = Song(
                     id = 0L, title = "", artist = "", album = "", uri = "",
@@ -4346,7 +4549,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         return SongCreditsParser.parse(song.id, lyricJson, null, song)
     }
     suspend fun resolveSongArtists(song: Song): List<SongArtist> = coroutineScope {
-        if (song.isBilibili) return@coroutineScope song.creditedArtists()
+        if (song.isBilibili || isExtraMusicProvider(song.provider)) return@coroutineScope song.creditedArtists()
         // QQ / 酷狗没有可直接用的歌手详情接口，但歌曲自带歌手信息必须带本音源的歌手 id（remoteId）；
         // 缺失或明显是别的音源遗留的（换源前的旧数据）时，回当前音源解析真实歌手信息再展示。
         if (song.isQq || song.isKugou) {
@@ -4452,15 +4655,19 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun closeDirectory() { directory = null }
     private fun contentKey(playlist: CloudPlaylist) = when (playlist.provider) {
         PROVIDER_QQ -> -playlist.id
-        // 酷狗/ B 站单独占一段正数空间，避免与网易云/QQ 的 key 冲突
+        // 酷狗/ B 站/ 汽水/ 波点/ 酷我单独占一段正数空间，避免与网易云/QQ 的 key 冲突
         PROVIDER_KUGOU -> 4_000_000_000_000_000L + ("kugou:" + playlist.remoteId.ifBlank { playlist.id.toString() }).hashCode().toLong().and(0xFFFFFFFFL)
         PROVIDER_BILIBILI -> 5_000_000_000_000_000L + ("bilibili:" + playlist.remoteId.ifBlank { playlist.id.toString() }).hashCode().toLong().and(0xFFFFFFFFL)
+        "soda" -> 6_000_000_000_000_000L + ("soda:" + playlist.remoteId.ifBlank { playlist.id.toString() }).hashCode().toLong().and(0xFFFFFFFFL)
+        "bodian" -> 7_000_000_000_000_000L + ("bodian:" + playlist.remoteId.ifBlank { playlist.id.toString() }).hashCode().toLong().and(0xFFFFFFFFL)
+        "kuwo" -> 8_000_000_000_000_000L + ("kuwo:" + playlist.remoteId.ifBlank { playlist.id.toString() }).hashCode().toLong().and(0xFFFFFFFFL)
         else -> playlist.id
     }
     fun collectionKeyOf(playlist: CloudPlaylist) = when (playlist.provider) {
         PROVIDER_QQ -> "cloud:qq:${playlist.id}"
         PROVIDER_KUGOU -> "cloud:kugou:${playlist.remoteId.ifBlank { playlist.id }}"
         PROVIDER_BILIBILI -> "cloud:bilibili:playlist:${playlist.remoteId.ifBlank { playlist.id }}"
+        "soda", "bodian", "kuwo" -> "cloud:${playlist.provider}:playlist:${playlist.remoteId.ifBlank { playlist.id }}"
         else -> "cloud:${playlist.id}"
     }
     /**
@@ -4476,7 +4683,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             when {
                 playlist.provider == PROVIDER_KUGOU ->
                     return PlaylistCoverTracks(kugouLikedSongs, reversedPaging = false)
-                playlist.provider != PROVIDER_QQ ->
+                playlist.provider != PROVIDER_QQ && !btm.m.auraplayer.data.isExtraMusicProvider(playlist.provider) ->
                     return PlaylistCoverTracks(neteaseLikedCache, reversedPaging = false)
             }
         }
@@ -4523,9 +4730,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         content.pagingPrepared = true
         val wantReverse = playlistSort.reversedFor(collectionKeyOf(content.playlist))
         val singlePageQq = content.playlist.provider == PROVIDER_QQ && app.qq.usingCustomEndpoint
+        val isExtra = btm.m.auraplayer.data.isExtraMusicProvider(content.playlist.provider)
         val total = content.playlist.count.takeIf { it > 0 } ?: content.total.takeIf { it > 0 } ?: 0
-        content.reversedPaging = wantReverse && (singlePageQq || total > 0)
-        content.offset = CloudPlaylistPaging.initialOffset(
+        content.reversedPaging = !isExtra && wantReverse && (singlePageQq || total > 0)
+        content.offset = if (isExtra) 0 else CloudPlaylistPaging.initialOffset(
             total = total,
             provider = content.playlist.provider,
             reversed = content.reversedPaging,
@@ -4565,6 +4773,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             isQq -> app.qq.playlistSongs(content.playlist.id, content.offset, refresh = refresh)
             isKugou -> kugouPlaylistPage(content, remoteId, refresh)
             isBilibili -> bilibiliPlaylistPage(content)
+            btm.m.auraplayer.data.isExtraMusicProvider(content.playlist.provider) -> withContext(Dispatchers.IO) {
+                val provider = content.playlist.provider
+                val pageSize = CloudPlaylistPaging.pageSize(provider)
+                btm.m.auraplayer.data.ExtraMusicApi.playlistPage(provider, remoteId, content.offset, pageSize)
+            }
             else -> app.api.playlistSongs(content.playlist.id, content.offset, limit = 100, refresh = refresh)
         }
     }
@@ -5030,8 +5243,32 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             PROVIDER_QQ -> qqApiSnapshot().searchCategory(query, category, offset, searchLyrics)
             PROVIDER_KUGOU -> kugouSearch(query, category, offset)
             PROVIDER_BILIBILI -> bilibiliSearch(query, category, offset)
+            "soda", "bodian", "kuwo" -> extraMusicSearch(query, category, offset, source)
             else -> app.api.searchCategory(query, category, offset, searchLyrics)
         }
+    }
+
+    /** 汽水 / 波点 / 酷我搜索：统一返回单曲命中；汽水额外支持分享链接与纯 ID 解析。 */
+    private suspend fun extraMusicSearch(query: String, category: SearchCategory, offset: Int, source: String): CloudPage<MusicSearchHit> {
+        if (category != SearchCategory.ALL && category != SearchCategory.SONG) return CloudPage(emptyList(), offset, false)
+        val pageSize = when (source) {
+            "soda" -> 50
+            "bodian" -> 30
+            else -> 30
+        }
+        val page = if (offset == 0) {
+            val resolved = withContext(Dispatchers.IO) { runCatching { btm.m.auraplayer.data.ExtraMusicApi.resolveInput(source, query) }.getOrNull() }
+            if (resolved != null && resolved.items.isNotEmpty()) resolved
+            else withContext(Dispatchers.IO) { btm.m.auraplayer.data.ExtraMusicApi.search(source, query, offset, pageSize) }
+        } else withContext(Dispatchers.IO) { btm.m.auraplayer.data.ExtraMusicApi.search(source, query, offset, pageSize) }
+        val hits = page.items.map { song ->
+            MusicSearchHit(
+                id = song.id, kind = SearchCategory.SONG, title = song.title,
+                subtitle = listOf(song.artist, song.album).filter { it.isNotBlank() && it != "null" }.joinToString(" · "),
+                artwork = song.artwork, song = song, cloud = true,
+            )
+        }
+        return CloudPage(hits, page.nextOffset, page.hasMore && hits.isNotEmpty(), page.total)
     }
 
     /** Bilibili 视频搜索：首版只保留综合/视频两类，结果按视频维度建立单曲。 */

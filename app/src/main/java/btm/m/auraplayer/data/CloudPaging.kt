@@ -12,6 +12,9 @@ internal object CloudPlaylistPaging {
     fun pageSize(provider: String): Int = when (provider) {
         PROVIDER_KUGOU -> 50
         PROVIDER_BILIBILI -> 20
+        PROVIDER_SODA -> 200
+        PROVIDER_BODIAN -> 30
+        PROVIDER_KUWO -> 30
         else -> 100
     }
 

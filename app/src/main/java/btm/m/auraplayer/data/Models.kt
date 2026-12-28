@@ -36,6 +36,7 @@ data class Song(
         provider == PROVIDER_QQ -> "cloud:qq:$id"
         provider == PROVIDER_KUGOU -> "cloud:kugou:" + uri.substringAfterLast('/').substringBefore('?')
         provider == PROVIDER_BILIBILI -> "cloud:bilibili:" + uri.substringAfter("aura://bilibili/", "").substringBefore('?').ifBlank { id.toString() }
+        provider in EXTRA_MUSIC_PROVIDERS -> "cloud:$provider:" + uri.substringBefore('?').substringAfterLast('/').ifBlank { id.toString() }
         else -> "cloud:$id"
     }
 }

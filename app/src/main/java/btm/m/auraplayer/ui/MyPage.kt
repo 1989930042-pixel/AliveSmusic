@@ -8,6 +8,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -151,6 +153,9 @@ internal fun MyPage(
             PROVIDER_BILIBILI, tr("bilibili_short", "哔哩哔哩"), model.bilibiliAccount, CloudVipInfo(),
             "bilibili_login", tr("auto", "自动"),
         ),
+        MyProviderState("soda", "汽水音乐", model.extraCloudAccount("soda"), CloudVipInfo(), "soda_login", tr("auto", "自动")),
+        MyProviderState("bodian", "波点音乐", model.extraCloudAccount("bodian"), CloudVipInfo(), "bodian_login", tr("auto", "自动")),
+        MyProviderState("kuwo", "酷我音乐", model.extraCloudAccount("kuwo"), CloudVipInfo(), "kuwo_login", tr("auto", "自动")),
     )
     // 只展示在「设置-云端」勾选的音源；勾选项始终至少有一个，这里再做一次兜底。
     val providers = allProviders.filter { it.key in settings.cloudVisibleSources }
@@ -161,9 +166,13 @@ internal fun MyPage(
     val current = providers.firstOrNull { it.key == activeProvider } ?: providers.first()
     val isKugou = current.key == PROVIDER_KUGOU
     val isBilibili = current.key == PROVIDER_BILIBILI
+    val isExtra = btm.m.auraplayer.data.isExtraMusicProvider(current.key)
 
-    val actions = if (isBilibili) listOf(
-        MyAction(tr("bilibili_account", "B站账号"), MiuixIcons.Symbol.ContactsCircle.toImageVector()) { open("bilibili_login") },
+    val actions = if (isBilibili || isExtra) listOf(
+        MyAction(
+            if (isExtra) "${btm.m.auraplayer.data.extraProviderLabel(current.key)}账号" else tr("bilibili_account", "B站账号"),
+            MiuixIcons.Symbol.ContactsCircle.toImageVector(),
+        ) { open(current.loginRoute) },
         MyAction(tr("history", "历史播放"), MiuixIcons.Symbol.Recent.toImageVector()) { model.openRecentPlayed() },
         MyAction(tr("settings", "设置"), MiuixIcons.Symbol.Settings.toImageVector()) { open("settings") },
     ) else if (isKugou) listOf(
@@ -203,6 +212,7 @@ internal fun MyPage(
                     model.refreshKugouLiked(force = true)
                 }
                 PROVIDER_BILIBILI -> model.refreshBilibili(force = true)
+                "soda", "bodian", "kuwo" -> model.refreshExtraMusic(current.key, force = true)
                 else -> {
                     model.refreshCloud()
                     model.refreshCloudHubExtras(force = true)
@@ -210,7 +220,8 @@ internal fun MyPage(
             }
             snapshotFlow {
                 model.cloudPlaylistsLoading || model.qqLoading || model.kugouLoading ||
-                    model.bilibiliHomeLoading || model.bilibiliPlaylistsLoading
+                    model.bilibiliHomeLoading || model.bilibiliPlaylistsLoading ||
+                    model.extraHomeLoading[current.key] == true || model.extraPlaylistsLoading[current.key] == true
             }.first { !it }
             val elapsed = System.currentTimeMillis() - start
             if (elapsed < 350L) delay(350L - elapsed)
@@ -270,45 +281,46 @@ private fun ProviderRow(
     val dark = scheme.surface.luminance() < .5f
     val shape = RoundedCornerShape(22.dp)
     val fill = scheme.surfaceContainer.copy(alpha = if (dark) .58f else .76f)
+    val scroll = rememberScrollState()
+    // 音源最多 7 个：改为横向滚动胶囊，避免固定等分时文字被挤压截断。
+    LaunchedEffect(selected) {
+        val index = providers.indexOfFirst { it.key == selected }
+        if (index >= 0) {
+            runCatching { scroll.animateScrollTo((index * 78).coerceAtLeast(0)) }
+        }
+    }
     Box(
         Modifier.fillMaxWidth().height(46.dp)
             .clip(shape)
             .background(fill)
             .border(0.8.dp, scheme.outline.copy(alpha = 0.10f), shape),
     ) {
-        val selectedIndex = providers.indexOfFirst { it.key == selected }.coerceAtLeast(0)
-        val progress by animateFloatAsState(
-            targetValue = selectedIndex.toFloat(),
-            animationSpec = tween(260, easing = FastOutSlowInEasing),
-            label = "providerIndicator",
-        )
-        Canvas(Modifier.fillMaxSize().padding(4.dp)) {
-            val segment = size.width / providers.size
-            drawRoundRect(
-                color = scheme.primaryContainer.copy(alpha = if (dark) .58f else .72f),
-                topLeft = Offset(segment * progress, 0f),
-                size = Size(segment, size.height),
-                cornerRadius = CornerRadius(16.dp.toPx()),
-            )
-        }
-            Row(Modifier.fillMaxSize()) {
-                providers.forEach { item ->
-                    val active = item.key == selected
-                    Box(
-                        Modifier.weight(1f).fillMaxHeight().clickable { onSelect(item.key) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = item.title,
-                            color = if (active) scheme.onPrimaryContainer else scheme.onSurfaceVariantSummary,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(scroll).padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            providers.forEach { item ->
+                val active = item.key == selected
+                Box(
+                    Modifier.height(38.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (active) scheme.primaryContainer.copy(alpha = if (dark) .58f else .72f) else androidx.compose.ui.graphics.Color.Transparent)
+                        .clickable { onSelect(item.key) }
+                        .padding(horizontal = 13.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = item.title,
+                        color = if (active) scheme.onPrimaryContainer else scheme.onSurfaceVariantSummary,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
+        }
     }
 }
 

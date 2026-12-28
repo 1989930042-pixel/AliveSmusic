@@ -101,6 +101,10 @@ internal fun CloudHubPage(
         BilibiliHubPage(model, padding, openPage)
         return
     }
+    if (btm.m.auraplayer.data.isExtraMusicProvider(settings.cloudSource)) {
+        ExtraHubPage(model, settings.cloudSource, padding, openPage)
+        return
+    }
     val source = when {
         settings.kugouOnly -> "kugou"
         settings.cloudSource == "netease" || settings.cloudSource == "qq" || settings.cloudSource == "kugou" ->

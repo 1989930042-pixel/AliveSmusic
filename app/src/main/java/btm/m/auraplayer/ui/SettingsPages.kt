@@ -901,6 +901,9 @@ fun CloudSettingsPage(
             2 -> qqCloudItems(model, context, qqState, open)
             3 -> kugouCloudItems(model, open)
             4 -> bilibiliCloudItems(model, open)
+            5 -> extraCloudItems(model, open, "soda")
+            6 -> extraCloudItems(model, open, "bodian")
+            7 -> extraCloudItems(model, open, "kuwo")
         }
     }
 }
@@ -913,6 +916,9 @@ private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
             "qq" to tr("qq_music", "QQ音乐"),
             "kugou" to tr("kugou_music", "酷狗概念版"),
             "bilibili" to tr("bilibili", "哔哩哔哩"),
+            "soda" to "汽水音乐",
+            "bodian" to "波点音乐",
+            "kuwo" to "酷我音乐",
         )
         val lastChecked = value.cloudVisibleSources.size <= 1
         Group(tr("cloud_my_page_sources", "「我的」页面音源")) {
@@ -1002,6 +1008,34 @@ private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
                 model.changeAudioCacheMaxMb(cacheOptions[index])
             }
             CloudCachePreference(model)
+        }
+    }
+}
+
+private fun LazyListScope.extraCloudItems(
+    model: AuraViewModel,
+    open: (String) -> Unit,
+    provider: String,
+) {
+    val label = btm.m.auraplayer.data.extraProviderLabel(provider)
+    item(key = "${provider}_cloud_account") {
+        val account = model.extraCloudAccount(provider)
+        SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
+            if (account != null) {
+                Preference(
+                    title = account.nickname.takeIf { it.isNotBlank() } ?: "已登录$label",
+                    summary = "$label · UID ${account.userId} · 账号歌单与收藏可用",
+                ) { open("${provider}_login") }
+                Preference(
+                    title = tr("logout", "退出登录"),
+                    summary = "退出当前$label 账号，已下载缓存不受影响",
+                ) { model.logoutExtra(provider) }
+            } else {
+                Preference(
+                    title = "登录$label",
+                    summary = "App 内扫码登录，同步我的收藏、喜欢与账号歌单",
+                ) { open("${provider}_login") }
+            }
         }
     }
 }
