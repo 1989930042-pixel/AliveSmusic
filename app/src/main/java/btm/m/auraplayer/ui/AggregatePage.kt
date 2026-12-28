@@ -86,11 +86,16 @@ internal fun AggregatePage(
     var menuAlbum by remember { mutableStateOf<AggregateAlbum?>(null) }
 
     val pageScroll = LocalPageScroll.current
+    // 外层 padding 已带 pageMargin；列表只取上下内距，左右内距交给内容层统一处理，避免双重边距把页面压窄。
+    val verticalPadding = PaddingValues(
+        top = padding.calculateTopPadding(),
+        bottom = padding.calculateBottomPadding(),
+    )
     WheelLazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .then(if (pageScroll != null) Modifier.nestedScroll(pageScroll.nestedScrollConnection) else Modifier),
-        contentPadding = padding,
+        contentPadding = verticalPadding,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item("aggregate_content") {

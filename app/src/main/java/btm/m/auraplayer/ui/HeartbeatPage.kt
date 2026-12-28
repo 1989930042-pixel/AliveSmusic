@@ -273,7 +273,7 @@ private fun SourceHeartbeatPage(
         item("heartbeat_personal_fm_$source") {
             PersonalFmHomeCardSection(
                 model = model,
-                horizontalPadding = 18.dp,
+                horizontalPadding = 0.dp,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp),
                 onLoginNeeded = onLogin,
             )
