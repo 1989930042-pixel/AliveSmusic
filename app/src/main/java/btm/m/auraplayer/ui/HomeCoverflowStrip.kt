@@ -1,7 +1,6 @@
 package btm.m.auraplayer.ui
 
 import android.view.ViewConfiguration
-import android.widget.OverScroller
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -17,7 +16,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -26,7 +24,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -41,7 +38,7 @@ import btm.m.auraplayer.data.CloudPlaylist
 import btm.m.auraplayer.data.Song
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -54,7 +51,8 @@ private val CoverflowCardShape = RoundedCornerShape(22.dp)
 /**
  * 首页 3D CoverFlow 推荐带（单曲）：
  * - 中央卡片正对屏幕，两侧卡片以 46° Y 轴旋转 + 18% 缩放后退到两侧
- * - 指针跟随只写绘制/布局层，不触发逐帧重组；松手使用 0.82 / 300 的弹簧吸附
+ * - 指针跟随只写绘制/布局层，不触发逐帧重组；松手按甩动速度预测目标并用单次带初速度的弹簧吸附
+ * - 默认停在第二项（列表至少两张时），让初始画面左右都有卡片形成完整景深
  * - 竖向手势不抢首页 LazyColumn 滚动；关闭开关 / 减少动效 / 单曲时退回带边缘渐隐的平面横滑
  * - resetKey 变化（如换一批刷新）强制定位回第一张并淡入
  */
@@ -219,6 +217,44 @@ private fun CoverflowHomeItemCard(
     }
 }
 
+internal data class HomeCoverflowCardVisual(
+    val rotationY: Float,
+    val scale: Float,
+    val alpha: Float,
+    val translationFactor: Float,
+    val zIndex: Float,
+)
+
+/** 首页 CoverFlow 默认停在第二项（索引 1），让左右两侧都有卡片形成完整景深。 */
+internal fun homeCoverflowInitialIndex(itemCount: Int): Int = if (itemCount > 1) 1 else 0
+
+/** 首页卡片随进度偏移的连续 3D 视觉：近邻保持清晰层次，远侧卡片继续旋转、缩小并收敛间距。 */
+internal fun homeCoverflowCardVisual(offset: Float): HomeCoverflowCardVisual {
+    val distance = abs(offset)
+    val sign = if (offset >= 0f) 1f else -1f
+    val near = distance.coerceAtMost(1f)
+    val far = (distance - 1f).coerceAtLeast(0f)
+    val farCurve = 1f - exp(-far * 1.15f)
+    val rotation = 43f * near + 21f * farCurve
+    val scale = (1f - .17f * near - .11f * farCurve).coerceAtLeast(.62f)
+    val alpha = (1f - .16f * near - .27f * farCurve).coerceAtLeast(.42f)
+    val translationFactor = sign * (near + far * .82f)
+    return HomeCoverflowCardVisual(
+        rotationY = if (distance < .0001f) 0f else -sign * rotation,
+        scale = scale,
+        alpha = alpha,
+        translationFactor = translationFactor,
+        zIndex = 10f - distance,
+    )
+}
+
+/** 把甩动速度换算为预测目标卡片（最多跨约 4.5 张），并夹在有效索引内。 */
+internal fun homeCoverflowFlingTarget(startProgress: Float, velocityProgress: Float, lastIndex: Int): Int {
+    if (lastIndex <= 0) return 0
+    val projected = startProgress + (velocityProgress * .22f).coerceIn(-4.5f, 4.5f)
+    return projected.roundToInt().coerceIn(0, lastIndex)
+}
+
 @Composable
 private fun <T> CoverflowDeck(
     items: List<T>,
@@ -232,37 +268,50 @@ private fun <T> CoverflowDeck(
     val localDensity = LocalDensity.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val settled = remember { Animatable(0f) }
+    val initialIndex = homeCoverflowInitialIndex(items.size)
+    val settled = remember { Animatable(initialIndex.toFloat()) }
     var directProgress by remember { mutableStateOf<Float?>(null) }
-    var focusedIndex by remember { mutableIntStateOf(0) }
+    var focusedIndex by remember { mutableIntStateOf(initialIndex) }
     val reveal = remember { Animatable(1f) }
     val motionJob = remember { mutableStateOf<Job?>(null) }
     val minFlingVelocity = remember(context) {
         ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
     }
-    val overFlingPx = with(localDensity) { 56.dp.toPx() }
 
-    fun launchSettle(index: Int) {
+    fun launchSettle(
+        index: Int,
+        fromProgress: Float = directProgress ?: settled.value,
+        initialVelocity: Float = 0f,
+    ) {
         val target = index.coerceIn(0, lastIndex)
-        val released = directProgress ?: settled.value
         motionJob.value?.cancel()
-        directProgress = null
-        focusedIndex = target
         val job = scope.launch {
-            settled.snapTo(released)
+            settled.snapTo(fromProgress)
+            directProgress = null
             settled.animateTo(
                 targetValue = target.toFloat(),
-                animationSpec = spring(dampingRatio = .82f, stiffness = 300f),
+                animationSpec = spring(dampingRatio = .86f, stiffness = 320f),
+                initialVelocity = initialVelocity,
             )
         }
         motionJob.value = job
     }
 
+    // 动画期间按当前屏幕中心同步焦点窗口，快速跨多张时两侧卡片不会突然缺位。
+    LaunchedEffect(lastIndex) {
+        snapshotFlow {
+            (directProgress ?: settled.value).roundToInt().coerceIn(0, lastIndex)
+        }.distinctUntilChanged().collect { nearest ->
+            if (nearest != focusedIndex) focusedIndex = nearest
+        }
+    }
+
     LaunchedEffect(resetKey, items.size) {
         motionJob.value?.cancel()
         directProgress = null
-        focusedIndex = 0
-        settled.snapTo(0f)
+        val start = homeCoverflowInitialIndex(items.size)
+        focusedIndex = start
+        settled.snapTo(start.toFloat())
         reveal.snapTo(.55f)
         reveal.animateTo(1f, tween(220))
     }
@@ -296,38 +345,17 @@ private fun <T> CoverflowDeck(
         }
 
         fun launchFling(startProgress: Float, velocityPxPerSec: Float) {
-            motionJob.value?.cancel()
-            val maxPx = (lastIndex * centerGapPx).coerceAtLeast(1f)
-            val startPx = (startProgress * centerGapPx).coerceIn(0f, maxPx)
-            val scroller = OverScroller(context)
-            scroller.fling(
-                0,
-                startPx.roundToInt(),
-                0,
-                velocityPxPerSec.roundToInt(),
-                0,
-                0,
-                0,
-                maxPx.roundToInt(),
-                0,
-                overFlingPx.roundToInt(),
-            )
-            directProgress = startProgress
-            val job = scope.launch {
-                while (isActive && scroller.computeScrollOffset()) {
-                    val progress = scroller.currY / centerGapPx
-                    directProgress = progress
-                    val nearest = progress.roundToInt().coerceIn(0, lastIndex)
-                    if (nearest != focusedIndex) focusedIndex = nearest
-                    withFrameNanos { }
-                }
-                if (isActive) {
-                    val target = (directProgress ?: startProgress).roundToInt().coerceIn(0, lastIndex)
-                    motionJob.value = null
-                    launchSettle(target)
-                }
+            val velocityProgress = (velocityPxPerSec / centerGapPx).coerceIn(-28f, 28f)
+            val target = homeCoverflowFlingTarget(startProgress, velocityProgress, lastIndex)
+            // 目标已经吃进大部分甩动惯性；弹簧只保留一小段初速度做顺滑衔接，避免二次加速造成过冲。
+            val baseVelocity = (velocityProgress * .38f).coerceIn(-3.2f, 3.2f)
+            val clampedVelocity = when {
+                target == 0 && velocityProgress < 0f -> baseVelocity * .32f
+                target == lastIndex && velocityProgress > 0f -> baseVelocity * .32f
+                else -> baseVelocity
             }
-            motionJob.value = job
+            // 甩动与吸附合并为一次带初速度的弹簧过渡，不再先减速到停再二次归位。
+            launchSettle(target, fromProgress = startProgress, initialVelocity = clampedVelocity)
         }
 
         Box(
@@ -363,25 +391,33 @@ private fun <T> CoverflowDeck(
                             }
                             if (dragging) {
                                 change.consume()
-                                val progress = applyRubberBand(startProgress - dx / centerGapPx)
-                                directProgress = progress
-                                val nearest = progress.roundToInt().coerceIn(0, lastIndex)
-                                if (nearest != focusedIndex) focusedIndex = nearest
+                                directProgress = applyRubberBand(startProgress - dx / centerGapPx)
                             }
                             if (!change.pressed) break
                         }
                         if (dragging) {
                             val endProgress = directProgress ?: startProgress
                             val velocityX = tracker.calculateVelocity().x
+                            val velocityProgress = (-velocityX / centerGapPx).coerceIn(-28f, 28f)
                             val overscrolled = endProgress < 0f || endProgress > lastIndex.toFloat()
-                            if (overscrolled || abs(velocityX) < minFlingVelocity) {
-                                launchSettle(endProgress.roundToInt().coerceIn(0, lastIndex))
-                            } else {
+                            when {
+                                overscrolled -> launchSettle(
+                                    index = endProgress.roundToInt().coerceIn(0, lastIndex),
+                                    fromProgress = endProgress,
+                                    initialVelocity = (velocityProgress * .35f).coerceIn(-4f, 4f),
+                                )
+                                abs(velocityX) < minFlingVelocity -> launchSettle(
+                                    index = endProgress.roundToInt().coerceIn(0, lastIndex),
+                                    fromProgress = endProgress,
+                                )
                                 // 手指左滑 velocityX<0，对应进度增大，因此取反作为进度方向的甩动速度。
-                                launchFling(endProgress, -velocityX)
+                                else -> launchFling(endProgress, -velocityX)
                             }
                         } else if (hadMotion) {
-                            launchSettle(startProgress.roundToInt().coerceIn(0, lastIndex))
+                            launchSettle(
+                                index = startProgress.roundToInt().coerceIn(0, lastIndex),
+                                fromProgress = startProgress,
+                            )
                         } else {
                             directProgress = null
                         }
@@ -395,27 +431,14 @@ private fun <T> CoverflowDeck(
                     modifier = Modifier
                         .width(cardWidth)
                         .height(cardHeight)
-                        .layout { measurable, constraints ->
-                            val placeable = measurable.measure(constraints)
-                            layout(placeable.width, placeable.height) {
-                                val pos = directProgress ?: settled.value
-                                placeable.place(
-                                    x = 0,
-                                    y = 0,
-                                    zIndex = 10f - abs(index - pos),
-                                )
-                            }
-                        }
                         .graphicsLayer {
                             val pos = directProgress ?: settled.value
-                            val delta = index - pos
-                            val distance = abs(delta)
-                            val effect = distance.coerceAtMost(1f)
-                            translationX = delta * centerGapPx
-                            rotationY = -delta.coerceIn(-1f, 1f) * 46f
-                            scaleX = 1f - effect * .18f
-                            scaleY = 1f - effect * .18f
-                            alpha = 1f - effect * .18f
+                            val visual = homeCoverflowCardVisual(index - pos)
+                            translationX = visual.translationFactor * centerGapPx
+                            rotationY = visual.rotationY
+                            scaleX = visual.scale
+                            scaleY = visual.scale
+                            alpha = visual.alpha
                             cameraDistance = perspectivePx
                             transformOrigin = TransformOrigin.Center
                         }

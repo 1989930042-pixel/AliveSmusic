@@ -72,6 +72,8 @@ class PlayerCoverflowTest {
         assertTrue(right.scale in 0.66f..0.95f)
         assertTrue(farRight.scale <= right.scale)
         assertTrue(farRight.contentAlpha < right.contentAlpha)
+        assertEquals(coverflowDimAlpha(-1f), coverflowDimAlpha(1f), 0.001f)
+        assertTrue(coverflowDimAlpha(2.2f) > coverflowDimAlpha(1f))
     }
 
     @Test fun metricsAdaptCleanlyToPortraitPhoneLandscapeAndTabletLandscape() {

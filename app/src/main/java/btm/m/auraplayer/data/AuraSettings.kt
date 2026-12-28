@@ -276,6 +276,22 @@ enum class HomeBannerTarget(val imagePrefix: String) {
     NETEASE("netease-banner"),
     QQ("qq-banner"),
     KUGOU("kugou-banner"),
+    BILIBILI("bilibili-banner"),
+    SODA("soda-banner"),
+    BODIAN("bodian-banner"),
+    KUWO("kuwo-banner");
+}
+
+/** 首页音源对应的用户卡/横幅目标；B 站与扩展音源只支持「彻底隐藏首页用户卡」。 */
+internal fun homeBannerTargetFor(provider: String?): HomeBannerTarget = when (provider) {
+    "netease" -> HomeBannerTarget.NETEASE
+    PROVIDER_QQ -> HomeBannerTarget.QQ
+    PROVIDER_KUGOU -> HomeBannerTarget.KUGOU
+    PROVIDER_BILIBILI -> HomeBannerTarget.BILIBILI
+    PROVIDER_SODA -> HomeBannerTarget.SODA
+    PROVIDER_BODIAN -> HomeBannerTarget.BODIAN
+    PROVIDER_KUWO -> HomeBannerTarget.KUWO
+    else -> HomeBannerTarget.LOCAL
 }
 
 enum class HomeSectionTarget {
@@ -657,6 +673,7 @@ data class Appearance(
         HomeBannerTarget.NETEASE -> neteaseBannerConfig
         HomeBannerTarget.QQ -> qqBannerConfig
         HomeBannerTarget.KUGOU -> kugouBannerConfig
+        else -> HomeBannerConfig()
     }
 
     fun withBannerConfig(
@@ -684,6 +701,7 @@ data class Appearance(
             val next = transform(kugouBannerConfig)
             copy(kugouBannerConfig = next.copy(styleConfigs = next.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() }))
         }
+        else -> this
     }
 
     fun hidesHomeUserCard(target: HomeBannerTarget): Boolean = target in hiddenHomeUserCardTargets

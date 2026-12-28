@@ -24,6 +24,7 @@ import btm.m.auraplayer.data.ExtraHomeSongSection
 import btm.m.auraplayer.data.ExtraQr
 import btm.m.auraplayer.data.Song
 import btm.m.auraplayer.data.extraProviderLabel
+import btm.m.auraplayer.data.homeBannerTargetFor
 import btm.m.auraplayer.data.isExtraMusicProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -251,10 +252,14 @@ private fun ExtraPlaylistShelf(
 }
 
 @Composable
-private fun ExtraSongShelf(section: ExtraHomeSongSection, model: AuraViewModel) {
+private fun ExtraSongShelf(
+    section: ExtraHomeSongSection,
+    model: AuraViewModel,
+    showTitle: Boolean = true,
+) {
     if (section.songs.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
+        if (showTitle) Row(
             Modifier.fillMaxWidth().padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -317,6 +322,7 @@ internal fun ExtraHomePage(
     val loading = model.extraHomeLoading[provider] == true
     val failed = model.extraHomeFailed[provider] == true
     val label = extraProviderLabel(provider)
+    val hideHomeUserCard = model.settings.value.hidesHomeUserCard(homeBannerTargetFor(provider))
 
     LaunchedEffect(provider) {
         model.refreshExtraMusic(provider)
@@ -361,7 +367,7 @@ internal fun ExtraHomePage(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item("${provider}_account_header") {
+            if (!hideHomeUserCard) item("${provider}_account_header") {
                 ExtraAccountCard(model, provider, login)
             }
             if (home == null) {
@@ -393,14 +399,16 @@ internal fun ExtraHomePage(
                     }
                 }
                 home.songs.forEachIndexed { index, section ->
+                    val showTitle = !hideHomeUserCard || index > 0
                     item("${provider}_song_${section.id}_$index", contentType = "extra_song_shelf") {
-                        ExtraSongShelf(section, model)
+                        ExtraSongShelf(section, model, showTitle)
                     }
                 }
                 home.playlists.forEachIndexed { index, section ->
+                    val showTitle = !hideHomeUserCard || home.songs.isNotEmpty() || index > 0
                     item("${provider}_playlist_${section.id}_$index", contentType = "extra_playlist_shelf") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Column(Modifier.padding(horizontal = 2.dp)) {
+                            if (showTitle) Column(Modifier.padding(horizontal = 2.dp)) {
                                 Text(section.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                                 val subtitle = when (provider) {
                                     "soda" -> "汽水精选歌单与官方榜单"
@@ -569,6 +577,11 @@ internal fun ExtraLoginPage(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item("${provider}_login_entry") { ExtraAccountCard(model, provider) {} }
+        item("${provider}_home_user_card_pref") {
+            Group(tr("home_settings", "首页")) {
+                HideHomeUserCardPreference(model, homeBannerTargetFor(provider))
+            }
+        }
         if (account != null) {
             item("${provider}_login_account") {
                 Group("$label 账号") {

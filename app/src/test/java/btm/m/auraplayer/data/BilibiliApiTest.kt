@@ -83,6 +83,18 @@ class BilibiliApiTest {
         assertEquals(CLOUD_MUSIC_SOURCES.toSet(), DEFAULT_CLOUD_VISIBLE_SOURCES)
     }
 
+    @Test fun homeBannerTargetCoversLocalCloudAndExtraProviders() {
+        assertEquals(HomeBannerTarget.LOCAL, homeBannerTargetFor("local"))
+        assertEquals(HomeBannerTarget.NETEASE, homeBannerTargetFor("netease"))
+        assertEquals(HomeBannerTarget.QQ, homeBannerTargetFor("qq"))
+        assertEquals(HomeBannerTarget.KUGOU, homeBannerTargetFor("kugou"))
+        assertEquals(HomeBannerTarget.BILIBILI, homeBannerTargetFor("bilibili"))
+        assertEquals(HomeBannerTarget.SODA, homeBannerTargetFor("soda"))
+        assertEquals(HomeBannerTarget.BODIAN, homeBannerTargetFor("bodian"))
+        assertEquals(HomeBannerTarget.KUWO, homeBannerTargetFor("kuwo"))
+        assertEquals(HomeBannerTarget.LOCAL, homeBannerTargetFor("unknown"))
+    }
+
     @Test fun bilibiliAutoCoverOnlyOverridesBilibiliSongsAndRestoresOtherwise() {
         assertEquals(CoverTheme.BILIBILI, resolveConfiguredCoverTheme(CoverTheme.VINYL, true, true))
         assertEquals(CoverTheme.VINYL, resolveConfiguredCoverTheme(CoverTheme.VINYL, false, true))

@@ -891,9 +891,9 @@ fun CloudSettingsPage(
     padding: PaddingValues,
     open: (String) -> Unit,
 ) {
-    val kugouOnly = model.settings.value.kugouOnly
     WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        cloudGeneralItems(model, showSources = !kugouOnly)
+        // 音源选择始终展示：即使当前用酷狗，也要能勾选其它音源并在「我的」里切换。
+        cloudGeneralItems(model, showSources = true)
     }
 }
 

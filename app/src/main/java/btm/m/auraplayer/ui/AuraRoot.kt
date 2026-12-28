@@ -1031,16 +1031,19 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                         // 首页选定的横图风格对「收藏」和「我的」同样生效：这两页与首页共用同一张
                         // 背景横图与模糊，视觉上才是同一套壳；本地页保持素面。
                         val sharesHomeBackdrop = tab == 0 || tab == 1 || tab == 3 || tab == BottomNavigationTab.GUESS.ordinal
-                        val activeHomeTarget = if (!sharesHomeBackdrop) null else when {
-                            settings.cloudDisabled || settings.homeContent == "local" -> btm.m.auraplayer.data.HomeBannerTarget.LOCAL
-                            settings.homeContent == "netease" -> btm.m.auraplayer.data.HomeBannerTarget.NETEASE
-                            settings.homeContent == "qq" -> btm.m.auraplayer.data.HomeBannerTarget.QQ
-                            settings.homeContent == "kugou" -> btm.m.auraplayer.data.HomeBannerTarget.KUGOU
-                            settings.homeContent == "bilibili" -> btm.m.auraplayer.data.HomeBannerTarget.LOCAL
-                            btm.m.auraplayer.data.isExtraMusicProvider(settings.homeContent) -> btm.m.auraplayer.data.HomeBannerTarget.LOCAL
-                            else -> btm.m.auraplayer.data.HomeBannerTarget.LOCAL
+                        val activeHomeTarget = if (!sharesHomeBackdrop) null else btm.m.auraplayer.data.homeBannerTargetFor(
+                            if (settings.cloudDisabled) "local" else settings.homeContent,
+                        )
+                        // B 站与扩展音源没有独立横幅样式，继续复用「本地」页配置的横图背景，保持原有背景视觉不变。
+                        val activeBackdropTarget = when (activeHomeTarget) {
+                            btm.m.auraplayer.data.HomeBannerTarget.BILIBILI,
+                            btm.m.auraplayer.data.HomeBannerTarget.SODA,
+                            btm.m.auraplayer.data.HomeBannerTarget.BODIAN,
+                            btm.m.auraplayer.data.HomeBannerTarget.KUWO,
+                            -> btm.m.auraplayer.data.HomeBannerTarget.LOCAL
+                            else -> activeHomeTarget
                         }
-                        val activeBannerConfig = activeHomeTarget?.let { settings.bannerConfig(it) }
+                        val activeBannerConfig = activeBackdropTarget?.let { settings.bannerConfig(it) }
                         val activeStyleConfig = activeBannerConfig?.let { it.styleConfig(it.style) }
                         val activeBannerStyle = activeBannerConfig?.style
                         val homeImmersiveBanner = activeBannerStyle == btm.m.auraplayer.data.LocalBannerStyle.IMMERSIVE ||

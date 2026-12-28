@@ -61,6 +61,7 @@ import btm.m.auraplayer.ui.auraClickScale
 import btm.m.auraplayer.ui.LocalAdvancedMaterialEnabled
 import btm.m.auraplayer.ui.fitCoverAspectRatio
 import btm.m.auraplayer.ui.rememberCoverAspectRatio
+import btm.m.auraplayer.ui.sharedBlurEffect
 import btm.m.auraplayer.ui.tr
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -198,17 +199,21 @@ internal data class CoverflowCardTransform(
     val zIndex: Float,
 )
 
+internal fun coverflowDimAlpha(pageOffset: Float): Float =
+    ((abs(pageOffset) - 0.12f).coerceAtLeast(0f) * 0.20f).coerceIn(0f, 0.44f)
+
 internal fun computeCoverflowCardTransform(pageOffset: Float): CoverflowCardTransform {
     val absOffset = abs(pageOffset).coerceIn(0f, 4f)
     val sign = if (pageOffset >= 0f) 1f else -1f
-    val angle = (atan(absOffset * 2.1f) / (PI.toFloat() / 2f)) * 64f
+    // 用更缓的起转曲线：中心附近轻推不突兀，远侧卡片再逐步加深旋转。
+    val angle = (atan(absOffset * 1.8f) / (PI.toFloat() / 2f)) * 62f
     val rotationY = if (absOffset < 0.001f) 0f else -sign * angle
-    val scale = (1f - 0.16f * minOf(absOffset, 1f) - 0.045f * (absOffset - 1f).coerceAtLeast(0f))
+    val scale = (1f - 0.17f * minOf(absOffset, 1f) - 0.045f * (absOffset - 1f).coerceAtLeast(0f))
         .coerceIn(0.66f, 1f)
-    val translationXFactor = -sign * ((absOffset - 0.35f).coerceAtLeast(0f) * 0.055f).coerceAtMost(0.18f)
+    val translationXFactor = -sign * ((absOffset - 0.28f).coerceAtLeast(0f) * 0.065f).coerceAtMost(0.22f)
     val rawBlur = (absOffset - 0.14f).coerceAtLeast(0f) * 3.8f
     val blurRadiusDp = if (rawBlur < 0.35f) 0f else rawBlur.coerceAtMost(14f)
-    val dimAlpha = ((absOffset - 0.12f).coerceAtLeast(0f) * 0.20f).coerceIn(0f, 0.44f)
+    val dimAlpha = coverflowDimAlpha(pageOffset)
     val contentAlpha = (1f - (absOffset - 1.6f).coerceAtLeast(0f) * 0.26f).coerceIn(0.32f, 1f)
     val zIndex = 10f - absOffset
     return CoverflowCardTransform(
@@ -1135,6 +1140,7 @@ internal fun PlayerCoverflowStage(
     val latestTargetIndex by rememberUpdatedState(targetIndex)
     val latestStageVisible by rememberUpdatedState(params.stageVisible)
     val latestStageActive by rememberUpdatedState(params.active)
+    val coverflowSnapSpec = remember { spring<Float>(dampingRatio = .88f, stiffness = 360f) }
     var syncingExternalTarget by remember { mutableStateOf(false) }
 
     LaunchedEffect(targetIndex, tracks.size) {
@@ -1145,7 +1151,7 @@ internal fun PlayerCoverflowStage(
             try {
                 // 封面 AOD 下 active=false：直接跳页，不播封面滑动/回弹动效。
                 if (latestStageVisible && latestStageActive && abs(pagerState.currentPage - clamped) <= 3) {
-                    pagerState.animateScrollToPage(clamped)
+                    pagerState.animateScrollToPage(clamped, animationSpec = coverflowSnapSpec)
                 } else {
                     pagerState.scrollToPage(clamped)
                 }
@@ -1292,39 +1298,44 @@ internal fun PlayerCoverflowStage(
                 userScrollEnabled = interactive && tracks.size > 1,
                 flingBehavior = PagerDefaults.flingBehavior(
                     state = pagerState,
-                    pagerSnapDistance = PagerSnapDistance.atMost(3),
-                    snapAnimationSpec = spring(dampingRatio = .82f, stiffness = 300f),
-                    snapPositionalThreshold = .32f,
+                    pagerSnapDistance = PagerSnapDistance.atMost(4),
+                    snapAnimationSpec = coverflowSnapSpec,
+                    snapPositionalThreshold = .24f,
                 ),
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 val track = tracks[page]
-                val pageOffset by remember(page) {
+                val offsetState = remember(page) {
                     derivedStateOf {
                         (page - pagerState.currentPage) - pagerState.currentPageOffsetFraction
                     }
                 }
-                val transform = computeCoverflowCardTransform(pageOffset)
-                val absOffset = abs(pageOffset)
-                val isCentered = absOffset < 0.28f
-                val isActiveTrack = track.key == song.key && absOffset < 0.45f
-                val blurDp = if (advancedMaterial) transform.blurRadiusDp.dp else 0.dp
-                val translationPx = with(density) { metrics.cardSize.toPx() * transform.translationXFactor }
+                val isCenteredState = remember(page) { derivedStateOf { abs(offsetState.value) < 0.28f } }
+                val isCentered by isCenteredState
+                val isActiveTrackState = remember(page, track.key, song.key) {
+                    derivedStateOf { track.key == song.key && abs(offsetState.value) < 0.45f }
+                }
+                val isActiveTrack by isActiveTrackState
+                val pageZIndex = 10f - abs(page - pagerState.currentPage)
                 val cameraDist = 14f * density.density
                 val cardClick: (() -> Unit)? = if (!interactive) {
                     null
                 } else if (isCentered) {
                     onLyrics
                 } else {
-                    { scope.launch { pagerState.animateScrollToPage(page) } }
+                    { scope.launch { pagerState.animateScrollToPage(page, animationSpec = coverflowSnapSpec) } }
                 }
 
                 Column(
                     modifier = Modifier
                         .width(metrics.cardSize)
                         .height(stageHeight)
-                        .zIndex(transform.zIndex)
+                        .zIndex(pageZIndex)
                         .graphicsLayer {
+                            val offset = offsetState.value
+                            val absOffset = abs(offset)
+                            val transform = computeCoverflowCardTransform(offset)
+                            val translationPx = metrics.cardSize.toPx() * transform.translationXFactor
                             transformOrigin = TransformOrigin.Center
                             cameraDistance = if (appearance.coverflowParallax) 8.5f * density.density else cameraDist
                             if (appearance.coverflowParallax) {
@@ -1339,14 +1350,12 @@ internal fun PlayerCoverflowStage(
                             }
                             scaleX = transform.scale
                             scaleY = transform.scale
-                            val slotHeroAlpha = if (isActiveTrack) params.heroContentAlpha.value else 1f
+                            val slotHeroAlpha = if (isActiveTrackState.value) params.heroContentAlpha.value else 1f
                             alpha = transform.contentAlpha * slotHeroAlpha
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Spacer(Modifier.height(stageTopOffset))
-                    val centerFocus = (1f - (absOffset / 1.5f).coerceIn(0f, 1f))
-                    val gyroTiltScale = 0.65f + 0.35f * centerFocus
                     val effectiveUri = if (isActiveTrack) song.artwork.ifBlank { track.artwork } else track.artwork
                     val adaptIrregular = LocalAdaptIrregularCovers.current && effectiveUri.isNotBlank()
                     val cardRatio = rememberCoverAspectRatio(effectiveUri, enabled = adaptIrregular)
@@ -1366,21 +1375,24 @@ internal fun PlayerCoverflowStage(
                             .then(if (adaptIrregular) Modifier.fitCoverAspectRatio(cardRatio) else Modifier.fillMaxSize())
                             .graphicsLayer {
                                 transformOrigin = TransformOrigin.Center
+                                val offset = offsetState.value
                                 if (appearance.coverflowParallax) {
+                                    val centerFocus = 1f - (abs(offset) / 1.5f).coerceIn(0f, 1f)
+                                    val gyroTiltScale = 0.65f + 0.35f * centerFocus
                                     cameraDistance = 7.0f * density.density
                                     rotationY = -parallaxTilt.x * 20f * gyroTiltScale
                                     rotationX = parallaxTilt.y * 17f * gyroTiltScale
                                 }
+                                // 滚动中不逐帧重算侧卡模糊，落位后再恢复景深；减少 RenderEffect 重建卡顿。
+                                renderEffect = if (advancedMaterial && !pagerState.isScrollInProgress) {
+                                    val radiusDp = computeCoverflowCardTransform(offset).blurRadiusDp
+                                    if (radiusDp > .35f) sharedBlurEffect(radiusDp * density.density) else null
+                                } else {
+                                    null
+                                }
                                 shape = cardShape
                                 clip = true
                             }
-                            .then(
-                                if (blurDp > 0.dp) {
-                                    Modifier.blur(blurDp, BlurredEdgeTreatment(cardShape))
-                                } else {
-                                    Modifier
-                                },
-                            )
                             .clip(cardShape),
                     ) {
                         // Single persistent Cover composable keyed by card page/track so toggling isActiveTrack never drops the bitmap.
@@ -1407,13 +1419,12 @@ internal fun PlayerCoverflowStage(
                             motionOverlayAlpha = if (isActiveTrack && mixVisual == null && !spatialCoverRendering) 1f else 0f,
                         )
 
-                        if (transform.dimAlpha > 0.005f) {
-                            Box(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .background(Color.Black.copy(alpha = transform.dimAlpha)),
-                            )
-                        }
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .graphicsLayer { alpha = coverflowDimAlpha(offsetState.value) }
+                                .background(Color.Black),
+                        )
 
                         if (isCentered && useMiuixHighlight) {
                             Box(
@@ -1470,6 +1481,8 @@ internal fun PlayerCoverflowStage(
                             .padding(top = 6.dp)
                             .size(reflectionWidth, metrics.reflectionHeight)
                             .graphicsLayer {
+                                val centerFocus = 1f - (abs(offsetState.value) / 1.5f).coerceIn(0f, 1f)
+                                val gyroTiltScale = 0.65f + 0.35f * centerFocus
                                 if (appearance.coverflowParallax) {
                                     cameraDistance = 8.0f * density.density
                                     rotationY = -parallaxTilt.x * 16f * gyroTiltScale
@@ -1491,7 +1504,7 @@ internal fun PlayerCoverflowStage(
                                 }
                             },
                     ) {
-                        val reflectionBlur = if (advancedMaterial) (6f + transform.blurRadiusDp * 0.55f).dp else 4.dp
+                        val reflectionBlur = remember(advancedMaterial) { if (advancedMaterial) 6.dp else 4.dp }
                         AsyncImage(
                             model = reflectionRequest,
                             contentDescription = null,

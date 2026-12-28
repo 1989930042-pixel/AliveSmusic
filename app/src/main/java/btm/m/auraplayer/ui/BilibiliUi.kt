@@ -25,6 +25,7 @@ import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.data.CloudPlaylist
 import btm.m.auraplayer.data.Song
 import btm.m.auraplayer.data.bilibiliBvid
+import btm.m.auraplayer.data.homeBannerTargetFor
 import btm.m.auraplayer.data.isBilibili
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -389,6 +390,7 @@ internal fun BilibiliHomePage(
     val listState = rememberLazyListState()
     val tnames = model.bilibiliHomeTnames
     val filter = model.bilibiliHomeFilter
+    val hideHomeUserCard = model.settings.value.hidesHomeUserCard(homeBannerTargetFor("bilibili"))
     val allSongs = model.bilibiliHomeSongs
     val categories = remember(allSongs, tnames) {
         val counts = LinkedHashMap<String, Int>()
@@ -446,7 +448,7 @@ internal fun BilibiliHomePage(
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item("bilibili_hot_header") {
+            if (!hideHomeUserCard) item("bilibili_hot_header") {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -799,6 +801,11 @@ internal fun BilibiliLoginPage(
     ) {
         item("bilibili_login_entry") {
             BilibiliAccountCard(model) {}
+        }
+        item("bilibili_home_user_card_pref") {
+            Group(tr("home_settings", "首页")) {
+                HideHomeUserCardPreference(model, homeBannerTargetFor("bilibili"))
+            }
         }
         if (model.bilibiliLoggedIn) {
             item("bilibili_login_account") {
