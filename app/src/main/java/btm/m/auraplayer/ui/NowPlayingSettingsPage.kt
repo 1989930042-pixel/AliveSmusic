@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.layout.*
@@ -25,7 +27,7 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
     val context = LocalContext.current
     val app = context.applicationContext as AuraApplication
     val store = app.nowPlaying
-    val state by store.state.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
     val playbackPreferences = remember(context) { PlaybackPreferences(context) }
     var smartSourceSwitch by remember(context) { mutableStateOf(playbackPreferences.smartSourceSwitch) }
     var previousRestartsCurrent by remember(context) { mutableStateOf(playbackPreferences.previousRestartsCurrent) }

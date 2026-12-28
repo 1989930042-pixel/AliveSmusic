@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,8 +45,8 @@ fun FloatingLyricsSettingsPage(padding: PaddingValues, open: (String) -> Unit = 
     val app = context.applicationContext as AuraApplication
     val store = app.floatingLyrics
     val controller = app.floatingLyricsController
-    val config by store.state.collectAsState()
-    val previewColor by store.previewColor.collectAsState()
+    val config by store.state.collectAsStateWithLifecycle()
+    val previewColor by store.previewColor.collectAsStateWithLifecycle()
     val backdrop = LocalToolbarBackdrop.current
 
     var canDrawOverlays by remember { mutableStateOf(FloatingLyricsBrandAdapter.canDrawOverlays(context)) }

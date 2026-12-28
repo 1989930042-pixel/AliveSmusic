@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,7 +16,7 @@ import btm.m.auraplayer.AuraApplication
 fun ArtistAlbumSettingsPage(padding: PaddingValues) {
     val context = LocalContext.current
     val store = (context.applicationContext as AuraApplication).nowPlaying
-    val state by store.state.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
     WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,

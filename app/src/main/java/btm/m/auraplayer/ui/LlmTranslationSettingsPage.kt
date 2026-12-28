@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -66,8 +68,8 @@ fun LlmTranslationSettingsPage(model: AuraViewModel, padding: PaddingValues, ope
     val context = LocalContext.current
     val app = context.applicationContext as AuraApplication
     val store = app.llmTranslation
-    val state by store.state.collectAsState()
-    val apiKey by store.activeApiKey.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
+    val apiKey by store.activeApiKey.collectAsStateWithLifecycle()
     val backdrop = LocalToolbarBackdrop.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current

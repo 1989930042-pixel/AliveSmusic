@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
@@ -33,11 +35,11 @@ fun LyricsSettingsPage(
     val floatingStore = app.floatingLyrics
     val floatingController = app.floatingLyricsController
     val islandStore = app.hyperIslandLyrics
-    val llmState by app.llmTranslation.state.collectAsState()
-    val libraryEntries by app.lyricLibrary.entriesState.collectAsState()
-    val state by store.state.collectAsState()
-    val floatingConfig by floatingStore.state.collectAsState()
-    val islandConfig by islandStore.state.collectAsState()
+    val llmState by app.llmTranslation.state.collectAsStateWithLifecycle()
+    val libraryEntries by app.lyricLibrary.entriesState.collectAsStateWithLifecycle()
+    val state by store.state.collectAsStateWithLifecycle()
+    val floatingConfig by floatingStore.state.collectAsStateWithLifecycle()
+    val islandConfig by islandStore.state.collectAsStateWithLifecycle()
     val showHyperIslandLyricsEntry = remember { isXiaomiOrRedmiBrand() }
     var canDrawFloatingLyrics by remember { mutableStateOf(FloatingLyricsBrandAdapter.canDrawOverlays(context)) }
     var pendingFloatingLyricsEnable by remember { mutableStateOf(false) }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -56,8 +58,8 @@ fun CutoutRingSettingsPage(padding: PaddingValues) {
     val app = context.applicationContext as AuraApplication
     val store = app.cutoutRing
     val controller = app.cutoutRingController
-    val config by store.state.collectAsState()
-    val previewColor by store.previewColor.collectAsState()
+    val config by store.state.collectAsStateWithLifecycle()
+    val previewColor by store.previewColor.collectAsStateWithLifecycle()
     val backdrop = LocalToolbarBackdrop.current
     val view = LocalView.current
     val density = LocalDensity.current.density

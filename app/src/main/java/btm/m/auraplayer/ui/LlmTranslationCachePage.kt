@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
@@ -109,7 +111,7 @@ fun LlmTranslationCachePage(
     val context = LocalContext.current
     val app = context.applicationContext as AuraApplication
     val store = app.llmTranslation
-    val config by store.state.collectAsState()
+    val config by store.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
 

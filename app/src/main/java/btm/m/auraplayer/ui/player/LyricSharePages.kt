@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import btm.m.auraplayer.ui.WheelLazyColumn
 
 import android.content.ClipData
@@ -168,7 +170,7 @@ internal fun LyricShareRoute(
         onDispose { model.clearLyricShareDraft() }
     }
     var templateId by rememberSaveable { mutableStateOf(LyricShareTemplateId.AURA_MESH) }
-    val nowPlayingConfig by model.app.nowPlaying.state.collectAsState()
+    val nowPlayingConfig by model.app.nowPlaying.state.collectAsStateWithLifecycle()
     var tokyoSceneTime by rememberSaveable { mutableStateOf(nowPlayingConfig.tokyoSceneTime) }
     var tokyoSceneLandmark by rememberSaveable { mutableStateOf(nowPlayingConfig.tokyoSceneLandmark) }
     var tokyoWeather by rememberSaveable { mutableStateOf(nowPlayingConfig.weather) }

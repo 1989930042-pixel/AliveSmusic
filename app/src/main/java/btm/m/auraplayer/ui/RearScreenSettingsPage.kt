@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -50,9 +52,9 @@ fun RearScreenSettingsPage(padding: PaddingValues) {
     val store = app.rearScreen
     val privilegeManager = app.rearPrivilege
     val backdrop = LocalToolbarBackdrop.current
-    val config by store.state.collectAsState()
-    val mainConfig by app.nowPlaying.state.collectAsState()
-    val privilege by privilegeManager.state.collectAsState()
+    val config by store.state.collectAsStateWithLifecycle()
+    val mainConfig by app.nowPlaying.state.collectAsStateWithLifecycle()
+    val privilege by privilegeManager.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     var casting by remember { mutableStateOf(false) }

@@ -84,4 +84,59 @@ internal object AuraMotion {
     const val SnappyStiffness = 420f
     const val SheetDamping = 0.82f
     const val SheetStiffness = 460f
+
+    /** 一镜展开/收起/预测返回弹簧规格，统一由 AuraMotion 提供。 */
+    const val SeamlessVisibilityThreshold = .0002f
+    const val SeamlessRecoverVisibilityThreshold = .0005f
+    const val SeamlessOpenDamping = .94f
+    const val SeamlessOpenStiffness = 340f
+    const val SeamlessCloseDamping = .96f
+    const val SeamlessCloseStiffness = 390f
+    const val SeamlessRecoverDamping = .88f
+    const val SeamlessRecoverStiffness = 360f
+
+    fun seamlessOpen(speed: Float): SpringSpec<Float> = spring(
+        dampingRatio = SeamlessOpenDamping,
+        stiffness = (SeamlessOpenStiffness * speed * speed).coerceIn(90f, 1600f),
+        visibilityThreshold = SeamlessVisibilityThreshold,
+    )
+
+    fun seamlessClose(speed: Float): SpringSpec<Float> = spring(
+        dampingRatio = SeamlessCloseDamping,
+        stiffness = (SeamlessCloseStiffness * speed * speed).coerceIn(100f, 1800f),
+        visibilityThreshold = SeamlessVisibilityThreshold,
+    )
+
+    fun seamlessRecover(speed: Float): SpringSpec<Float> = spring(
+        dampingRatio = SeamlessRecoverDamping,
+        stiffness = (SeamlessRecoverStiffness * speed * speed).coerceIn(100f, 1800f),
+        visibilityThreshold = SeamlessRecoverVisibilityThreshold,
+    )
+
+    const val CoverflowDamping = .86f
+    const val CoverflowStiffness = 320f
+    const val CoverflowSnapDamping = .88f
+    const val CoverflowSnapStiffness = 360f
+
+    /** 首页 CoverFlow 甩动后的吸附弹簧。 */
+    fun <T> coverflowSettle(): SpringSpec<T> = spring(
+        dampingRatio = CoverflowDamping,
+        stiffness = CoverflowStiffness,
+    )
+
+    /** 播放器 CoverFlow 外部切页/分页吸附弹簧。 */
+    fun <T> coverflowSnap(): SpringSpec<T> = spring(
+        dampingRatio = CoverflowSnapDamping,
+        stiffness = CoverflowSnapStiffness,
+    )
+
+    /** 列表项错峰揭示：统一限制最大延迟步数，避免长列表末尾等待过久。 */
+    fun <T> staggeredReveal(index: Int, maxSteps: Int = 6, durationMs: Int = RevealMs): TweenSpec<T> =
+        scaledTween(durationMs, delayMillis = index.coerceIn(0, maxSteps) * StaggerStepMs.toInt())
+
+    /** 共享元素/一镜展开内容淡入窗口（进度区间内的平滑过渡用，单位与进度一致）。 */
+    const val HeroContentFadeStart = .04f
+    const val HeroContentFadeEnd = .30f
+    const val SourceSnapshotFadeStart = .10f
+    const val SourceSnapshotFadeEnd = .44f
 }

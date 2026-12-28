@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import btm.m.auraplayer.ui.AuraMotion
 import btm.m.auraplayer.ui.statusCapsuleMaterial
 
@@ -392,7 +394,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     var hostWindowRect by remember { mutableStateOf(Rect.Zero) }
     if (liveSong != null) retainedSong = liveSong
     val song = liveSong ?: retainedSong ?: return
-    val rawAppearance by model.app.nowPlaying.state.collectAsState()
+    val rawAppearance by model.app.nowPlaying.state.collectAsStateWithLifecycle()
     // 全局动效预算：流畅材质下统一关闭高成本连续动效（切歌翻面/转场、视差、天气粒子），
     // 保留静态色彩与布局，避免逐个页面重复判断。
     val smoothMotionBudget = !btm.m.auraplayer.ui.LocalAdvancedMaterialEnabled.current
@@ -433,7 +435,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
             setVideoFullscreen(false)
         }
     }
-    val mixVisual by model.app.auraMix.visual.collectAsState()
+    val mixVisual by model.app.auraMix.visual.collectAsStateWithLifecycle()
     var foreground by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         foreground = true
@@ -4517,7 +4519,7 @@ internal fun PlayerProgressSection(
                 modifier = Modifier.align(Alignment.CenterEnd),
             )
             val actualQuality = model.streamInfo?.level?.let { level -> StreamQuality.entries.firstOrNull { it.level == level } }
-            val usbStatus by model.app.effects.usbStatus.collectAsState()
+            val usbStatus by model.app.effects.usbStatus.collectAsStateWithLifecycle()
             val usbExclusivePrefix = if (usbStatus is UsbExclusiveStatus.Active) "${tr("player_usb_exclusive_badge", "USB 独占")} · " else ""
             if (appearance.showAudioInfo && song.cloud) {
                 // Quality is display-only now. The old dropdown both refreshed
@@ -6527,8 +6529,8 @@ internal fun stepMediaVolume(manager: AudioManager, max: Int, increase: Boolean)
 private fun VolumeControl(modifier: Modifier) {
     val context = LocalContext.current
     val effects = remember(context) { (context.applicationContext as AuraApplication).effects }
-    val usbStatus by effects.usbStatus.collectAsState()
-    val effectsState by effects.state.collectAsState()
+    val usbStatus by effects.usbStatus.collectAsStateWithLifecycle()
+    val effectsState by effects.state.collectAsStateWithLifecycle()
     val usbActive = usbStatus is UsbExclusiveStatus.Active
     val volumeController = rememberMediaVolumeController()
     var dragVolume by remember { mutableFloatStateOf(volumeController.systemFraction) }

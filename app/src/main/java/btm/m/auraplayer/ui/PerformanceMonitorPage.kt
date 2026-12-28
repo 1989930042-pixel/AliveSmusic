@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -133,9 +135,9 @@ fun PerformanceMonitorPage(
     val scope = rememberCoroutineScope()
     val backdrop = LocalToolbarBackdrop.current
     val privilegeManager = app.rearPrivilege
-    val privilege by privilegeManager.state.collectAsState()
-    val privilegeChecking by privilegeManager.checking.collectAsState()
-    val effectsState by app.effects.state.collectAsState()
+    val privilege by privilegeManager.state.collectAsStateWithLifecycle()
+    val privilegeChecking by privilegeManager.checking.collectAsStateWithLifecycle()
+    val effectsState by app.effects.state.collectAsStateWithLifecycle()
     val settings = model.settings.value
     val uiStyle = LocalAppUiStyle.current
     val advancedMaterial = LocalAdvancedMaterialEnabled.current

@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -12,7 +14,7 @@ import btm.m.auraplayer.audio.EffectsStore
 import top.yukonga.miuix.kmp.basic.*
 
 @Composable internal fun PresetDraftDialog(store: EffectsStore, show: Boolean, onDismiss: () -> Unit, onSaved: () -> Unit) {
-    val state by store.state.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var name by remember { mutableStateOf("") }
     var transfer by remember { mutableStateOf("") }
@@ -39,7 +41,7 @@ import top.yukonga.miuix.kmp.basic.*
 
 /** Owned once by AuraShell, including when an import requests a switch from another page. */
 @Composable internal fun PresetChangeGuard(store: EffectsStore) {
-    val state by store.state.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
     var naming by remember { mutableStateOf(false) }
     WindowDialog(state.pendingSelection != null && !naming, title = tr("preset_has_changes", "当前预设有修改"),
         summary = tr("save_before_switch", "是否保存当前预设后再应用其他预设？"), titleTextAlign = TextAlign.Start, summaryTextAlign = TextAlign.Start,

@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui.player
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -98,7 +100,7 @@ internal fun PlayerActionsSheet(
     val song = rememberLastNonNull(model.current) ?: return
     val appContext = LocalContext.current.applicationContext as AuraApplication
     val effects = appContext.effects
-    val effectsState by effects.state.collectAsState()
+    val effectsState by effects.state.collectAsStateWithLifecycle()
     val vocalStrength = VocalSepManager.strengthState.value
     val vocalEnabled = VocalSepManager.enabledState.value
     val vocalAvailable = VocalSepManager.availableState.value

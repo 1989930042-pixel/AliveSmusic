@@ -1344,9 +1344,11 @@ private fun homeLikedSubtitle(loggedIn: Boolean, count: Int, loading: Boolean): 
 
 @Composable
 private fun CloudFeatureCard(title: String, artwork: String, modifier: Modifier, onClick: () -> Unit) {
+    val context = LocalContext.current
     val seamlessSource = rememberSeamlessCardSource(
         cornerRadius = 18.dp,
         containerColor = MiuixTheme.colorScheme.surfaceContainer,
+        onPress = { prefetchHomeBannerTheme(context, artwork) },
     )
     Box(
         modifier.height(174.dp)
@@ -1374,9 +1376,11 @@ private fun CloudHomeItemRow(
             contentType = { _, _ -> "home_item_card" },
         ) { index, item ->
             val itemKey = "home-${item.kind}-${item.id}"
+            val context = LocalContext.current
             val seamlessSource = rememberSeamlessCardSource(
                 cornerRadius = 16.dp,
                 containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                onPress = { prefetchHomeBannerTheme(context, item.artwork) },
             )
             Column(Modifier.width(124.dp).homeStaggerReveal(staggerPlayed, itemKey, index).clickable {
                 seamlessSource.runClick { model.openCloudHomeItem(item) }
@@ -1969,11 +1973,13 @@ private fun CloudPlaylistRow(playlists: List<CloudPlaylist>, model: AuraViewMode
 
 @Composable
 private fun CloudAlbumRow(albums: List<CatalogAlbum>, model: AuraViewModel, padding: PaddingValues = PaddingValues(0.dp)) {
+    val context = LocalContext.current
     HomeEdgeFadeLazyRow(contentPadding = padding, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
         items(albums, key = { it.id }, contentType = { "catalog_album_card" }) { album ->
             val seamlessSource = rememberSeamlessCardSource(
                 cornerRadius = 16.dp,
                 containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                onPress = { prefetchHomeBannerTheme(context, album.artwork) },
             )
             Column(Modifier.width(124.dp).clickable { seamlessSource.runClick { model.openCatalogAlbum(album) } }) {
                 Artwork(album.artwork, Modifier.fillMaxWidth().aspectRatio(1f).then(seamlessSource?.modifier ?: Modifier))

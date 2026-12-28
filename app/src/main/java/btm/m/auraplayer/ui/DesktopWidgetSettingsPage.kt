@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.widget.Toast
@@ -105,9 +107,9 @@ internal fun DesktopWidgetSettingsPage(
     val context = LocalContext.current
     val app = context.applicationContext as AuraApplication
     val store = app.desktopWidget
-    val config by store.state.collectAsState()
-    val previewSeedOverride by store.previewColor.collectAsState()
-    val nowPlaying by app.nowPlaying.state.collectAsState()
+    val config by store.state.collectAsStateWithLifecycle()
+    val previewSeedOverride by store.previewColor.collectAsStateWithLifecycle()
+    val nowPlaying by app.nowPlaying.state.collectAsStateWithLifecycle()
     val appearance = model.settings.value
     val backdrop = LocalToolbarBackdrop.current
     val configuration = LocalConfiguration.current

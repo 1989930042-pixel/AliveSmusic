@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -28,7 +30,7 @@ import top.yukonga.miuix.kmp.basic.Text
 fun LlmAutoLanguageRulesPage(padding: PaddingValues) {
     val context = LocalContext.current
     val store = (context.applicationContext as AuraApplication).llmTranslation
-    val state by store.state.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
     val backdrop = LocalToolbarBackdrop.current
 
     var pendingDeleteRule by remember { mutableStateOf<LlmLanguageRule?>(null) }

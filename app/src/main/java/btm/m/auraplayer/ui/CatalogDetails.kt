@@ -1402,8 +1402,8 @@ private fun ArtistReleaseStrip(
     onAlbumClick: (CatalogAlbum) -> Unit,
 ) {
     CatalogSectionLink(title, margin, foreground, onHeaderClick)
-    LazyRow(contentPadding = PaddingValues(horizontal = margin), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(albums, key = { it.id }) { album ->
+    HomeEdgeFadeLazyRow(contentPadding = PaddingValues(horizontal = margin), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(albums, key = { it.id }, contentType = { "catalog_release_tile" }) { album ->
             CollectionTile(album.title, album.artist, album.artwork, Modifier.width(albumWidth), foreground = foreground) {
                 onAlbumClick(album)
             }

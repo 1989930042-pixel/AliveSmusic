@@ -47,6 +47,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -272,9 +273,19 @@ internal fun HomePage(
                 }
             }
             item("favorites_content") {
+                val staggerPlayed = remember { mutableSetOf<String>() }
                 HomeEdgeFadeLazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    items(library.favorites, key = { it.key }) { song ->
-                        Column(Modifier.width(LocalAuraLayout.current.homeTileWidth).clip(RoundedCornerShape(14.dp)).clickable { model.playFromListTap(library.favorites, library.favorites.indexOf(song)) }) {
+                    itemsIndexed(
+                        library.favorites,
+                        key = { _, song -> song.key },
+                        contentType = { _, _ -> "home_favorite_card" },
+                    ) { index, song ->
+                        Column(
+                            Modifier.width(LocalAuraLayout.current.homeTileWidth)
+                                .homeStaggerReveal(staggerPlayed, "favorite-${song.key}", index)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { model.playFromListTap(library.favorites, index) },
+                        ) {
                             Artwork(song.artwork, Modifier.fillMaxWidth().aspectRatio(.82f))
                             Text(song.title, Modifier.padding(12.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.body1)
                         }
@@ -1363,8 +1374,19 @@ private fun LazyListScope.homeCollections(
         }
     }
     item("${title}_content") {
+        val staggerPlayed = remember { mutableSetOf<String>() }
         HomeEdgeFadeLazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            items(collections.take(5), key = { it.key }) { collection -> HomeCollection(collection, artists) { model.openCollection(collection) } }
+            itemsIndexed(
+                collections.take(5),
+                key = { _, collection -> collection.key },
+                contentType = { _, _ -> "home_collection" },
+            ) { index, collection ->
+                HomeCollection(
+                    collection,
+                    artists,
+                    modifier = Modifier.homeStaggerReveal(staggerPlayed, "collection-$title-${collection.key}", index),
+                ) { model.openCollection(collection) }
+            }
         }
     }
 }
@@ -1405,10 +1427,26 @@ private fun HomeSectionHeader(title: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun HomeCollection(collection: MusicCollection, artists: Boolean, onClick: () -> Unit) {
+private fun HomeCollection(
+    collection: MusicCollection,
+    artists: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val tile = LocalAuraLayout.current.homeTileWidth
-    Column(Modifier.width(tile).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)) {
-        Artwork(collection.artwork, Modifier.size(tile), circular = artists)
+    val context = LocalContext.current
+    // 按下即预取封面主色与共享元素来源，进入合集详情的一镜展开可直接命中缓存。
+    val seamlessSource = rememberSeamlessCardSource(
+        cornerRadius = 14.dp,
+        containerColor = MiuixTheme.colorScheme.surfaceContainer,
+        onPress = { prefetchHomeBannerTheme(context, collection.artwork) },
+    )
+    Column(modifier.width(tile).clip(RoundedCornerShape(14.dp)).clickable { seamlessSource.runClick(onClick) }) {
+        Artwork(
+            collection.artwork,
+            Modifier.size(tile).then(seamlessSource?.modifier ?: Modifier),
+            circular = artists,
+        )
             Text(collection.title, Modifier.fillMaxWidth().padding(top = 9.dp, start = if (artists) 0.dp else 9.dp, end = if (artists) 0.dp else 9.dp, bottom = 6.dp),
             maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = if (artists) TextAlign.Center else TextAlign.Start, style = MiuixTheme.textStyles.body1)
     }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -168,7 +170,7 @@ internal fun LyricBookmarksPage(
     DisposableEffect(snippetPlayer) {
         onDispose { snippetPlayer.release() }
     }
-    val nowPlayingConfig by model.app.nowPlaying.state.collectAsState()
+    val nowPlayingConfig by model.app.nowPlaying.state.collectAsStateWithLifecycle()
     val revision = model.lyricBookmarks.revision
     val allBookmarks = remember(revision) { model.lyricBookmarks.all() }
     val folders = remember(revision) { model.lyricBookmarks.folders() }

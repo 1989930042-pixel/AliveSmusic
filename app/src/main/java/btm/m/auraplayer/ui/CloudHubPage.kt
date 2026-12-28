@@ -1313,12 +1313,12 @@ private fun CloudQuickAccessRow(
     cards: List<CloudQuickCardData>,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
-    LazyRow(
+    HomeEdgeFadeLazyRow(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(cards, key = { it.key }) { card ->
+        items(cards, key = { it.key }, contentType = { "cloud_quick_access_card" }) { card ->
             Box(Modifier.animateItem()) { CloudQuickAccessCard(card) }
         }
     }

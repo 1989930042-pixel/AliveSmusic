@@ -290,7 +290,7 @@ private fun <T> CoverflowDeck(
             directProgress = null
             settled.animateTo(
                 targetValue = target.toFloat(),
-                animationSpec = spring(dampingRatio = .86f, stiffness = 320f),
+                animationSpec = AuraMotion.coverflowSettle(),
                 initialVelocity = initialVelocity,
             )
         }

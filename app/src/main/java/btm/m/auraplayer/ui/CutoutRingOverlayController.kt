@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.app.Activity
 import android.app.Application
 import android.content.BroadcastReceiver
@@ -711,11 +713,11 @@ private class CutoutRingOverlayView(context: Context) : View(context) {
 internal fun InAppCutoutRingOverlay() {
     val context = LocalContext.current
     val app = context.applicationContext as AuraApplication
-    val config by app.cutoutRing.state.collectAsState()
-    val systemActive by app.cutoutRingController.systemOverlayActive.collectAsState()
+    val config by app.cutoutRing.state.collectAsStateWithLifecycle()
+    val systemActive by app.cutoutRingController.systemOverlayActive.collectAsStateWithLifecycle()
     if (!config.enabled || systemActive) return
 
-    val target by app.cutoutRingController.renderState.collectAsState()
+    val target by app.cutoutRingController.renderState.collectAsStateWithLifecycle()
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current.density
     val drawer = remember { CutoutRingDrawer() }

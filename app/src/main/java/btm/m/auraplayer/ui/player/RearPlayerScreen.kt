@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import btm.m.auraplayer.ui.AuraMotion
 
 import android.graphics.Color as AndroidColor
@@ -128,8 +130,8 @@ fun RearPlayerScreen(
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as AuraApplication
-    val mainConfig by app.nowPlaying.state.collectAsState()
-    val rearConfig by app.rearScreen.state.collectAsState()
+    val mainConfig by app.nowPlaying.state.collectAsStateWithLifecycle()
+    val rearConfig by app.rearScreen.state.collectAsStateWithLifecycle()
     val appSettings = app.settings.value
 
     val resolvedAppearance = remember(rearConfig, mainConfig) {

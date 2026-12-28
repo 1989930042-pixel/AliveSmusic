@@ -58,33 +58,17 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 // Open/close curves follow HyperChanger's seamless container expansion (also used by YJappV6):
-// 0.94/340 open, 0.96/390 close. Slightly softer than 0.99/620 so the card-to-page handoff
-// reads as one continuous surface instead of a quick snap.
-private const val SEAMLESS_OPEN_STIFFNESS = 340f
-private const val SEAMLESS_CLOSE_STIFFNESS = 390f
-// Progress maps to a screen-sized rect. The default 0.01 threshold can snap tens of pixels.
-private const val SEAMLESS_VISIBILITY_THRESHOLD = .0002f
+// 0.94/340 open, 0.96/390 close; parameters are centralized in AuraMotion.
+private const val SEAMLESS_VISIBILITY_THRESHOLD = AuraMotion.SeamlessVisibilityThreshold
 private const val SEAMLESS_TILT_MAX_X = 5.0f
 private const val SEAMLESS_TILT_MAX_Y = 7.5f
 private const val SEAMLESS_TILT_MAX_Z = 1.2f
 private const val SEAMLESS_CAMERA_DISTANCE = 8.5f
 
-/** 自定义速率：倍率越大弹簧刚度按平方放大，整体时长近似按 1/speed 缩放。 */
-private fun seamlessOpenSpec(speed: Float) = spring<Float>(
-    dampingRatio = .94f,
-    stiffness = (SEAMLESS_OPEN_STIFFNESS * speed * speed).coerceIn(90f, 1600f),
-    visibilityThreshold = SEAMLESS_VISIBILITY_THRESHOLD,
-)
-private fun seamlessCloseSpec(speed: Float) = spring<Float>(
-    dampingRatio = .96f,
-    stiffness = (SEAMLESS_CLOSE_STIFFNESS * speed * speed).coerceIn(100f, 1800f),
-    visibilityThreshold = SEAMLESS_VISIBILITY_THRESHOLD,
-)
-private fun seamlessRecoverSpec(speed: Float) = spring<Float>(
-    dampingRatio = .88f,
-    stiffness = (360f * speed * speed).coerceIn(100f, 1800f),
-    visibilityThreshold = .0005f,
-)
+/** 自定义速率：倍率越大弹簧刚度按平方放大，整体时长近似按 1/speed 缩放（统一走 AuraMotion token）。 */
+private fun seamlessOpenSpec(speed: Float) = AuraMotion.seamlessOpen(speed)
+private fun seamlessCloseSpec(speed: Float) = AuraMotion.seamlessClose(speed)
+private fun seamlessRecoverSpec(speed: Float) = AuraMotion.seamlessRecover(speed)
 
 /** One source and one animation owner per navigation entry, within the existing Activity. */
 internal class SeamlessSource(
@@ -200,7 +184,7 @@ internal class SeamlessEntry(val source: SeamlessSource, val initialBounds: Rect
         closing = true
         progress.stop()
         // A critically damped spring can still cross its target with excessive initial velocity.
-        val stiffness = (SEAMLESS_CLOSE_STIFFNESS * speed * speed).coerceIn(100f, 1800f)
+        val stiffness = (AuraMotion.SeamlessCloseStiffness * speed * speed).coerceIn(100f, 1800f)
         val closingVelocity = initialVelocity.coerceIn(-sqrt(stiffness) * progress.value.coerceAtLeast(0f), 0f)
         try {
             progress.animateTo(0f, seamlessCloseSpec(speed), initialVelocity = closingVelocity)
@@ -448,10 +432,10 @@ internal fun SeamlessFrozenPage(
 }
 
 /** Container-transform expansion: the full destination page grows uniformly from the card rect. */
-private const val SEAMLESS_DETAIL_ALPHA_START = .04f
-private const val SEAMLESS_DETAIL_ALPHA_END = .30f
-private const val SEAMLESS_SOURCE_FADE_START = .10f
-private const val SEAMLESS_SOURCE_FADE_END = .44f
+private const val SEAMLESS_DETAIL_ALPHA_START = AuraMotion.HeroContentFadeStart
+private const val SEAMLESS_DETAIL_ALPHA_END = AuraMotion.HeroContentFadeEnd
+private const val SEAMLESS_SOURCE_FADE_START = AuraMotion.SourceSnapshotFadeStart
+private const val SEAMLESS_SOURCE_FADE_END = AuraMotion.SourceSnapshotFadeEnd
 
 /** 落地后继续画已录制离屏纹理的帧数，之后才切回完整材质并释放纹理。 */
 private const val SEAMLESS_SETTLE_HOLD_FRAMES = 2
@@ -489,12 +473,9 @@ internal fun SeamlessPageFrame(
     // Plain holder written in the layout pass; no composition state means the page can draw
     // its source rect on the very first frame without an empty frame while bounds are posted.
     val frameOrigin = remember { FloatArray(2) }
-    // 展开弹簧落地前走轻量渲染；非 lightTransition 路由尾段到 90% 才提前切回完整材质预热。
-    // 歌单等 lightTransition 路由恢复 v41 的行为：整个展开过程保持轻量顶栏/材质，落地后才挂完整玻璃，
-    // 否则尾段 90% 同时触发布局重组和整页重录，会明显掉帧。
-    // 收起时已落地的页面本来就保持全量内容；未落地就中途返回时，录制层仍会继续显示旧纹理。
-    // 落地后再多画两帧已录制的纹理才切回完整材质：弹簧收尾那一帧不再同时承担
-    // 「重组 + 挂材质录制器 + 整页实时重绘」，代价是玻璃材质恢复晚 2 帧（约 16ms）。
+    // 整个展开过程保持轻量顶栏/材质，弹簧落地后再挂完整玻璃并在离屏纹理上多停留 2 帧。
+    // 不再在 90% 尾段提前触发完整材质切换与整页离屏重录，避免收尾帧同时叠加
+    // 「弹簧收尾 + 布局重组 + 整页重录」；玻璃材质恢复晚 2 帧（约 16ms）换取更稳的尾帧。
     val settledReady = remember(entry) { mutableStateOf(false) }
     LaunchedEffect(entry.settled) {
         if (entry.settled) {
@@ -504,8 +485,8 @@ internal fun SeamlessPageFrame(
             settledReady.value = false
         }
     }
-    val contentFull by remember(entry, lightTransition) {
-        derivedStateOf { settledReady.value || (!lightTransition && entry.progress.value >= .90f) }
+    val contentFull by remember(entry) {
+        derivedStateOf { settledReady.value }
     }
     // 展开阶段与收起阶段都把目标页内容录进一张离屏纹理，后续帧只画纹理 + 遮罩变换，
     // 避免每个弹簧帧重绘整页列表/文字/玻璃；落地后和收起结束后 rememberGraphicsLayer
@@ -717,7 +698,7 @@ internal fun SeamlessPageFrame(
                 // 内容完全透明时不要先录一张占位纹理：hero 封面就绪后还要整页重录一次，
                 // 会和展开首帧抢 GPU/主线程。等内容真正开始显现时再录，通常只录一次。
                 if (entry.closing || clampedAlpha > .002f) {
-                    // contentFull 切换 (0.90) 也会带上完整材质，需要重录一次，保证落地帧与尾段纹理一致。
+                    // 落地并挂载完整材质后只补录一次，随后直接释放离屏纹理切回实时绘制。
                     val recordKey = contentRevision.intValue * 2 + if (contentFull) 1 else 0
                     if (cachedLayer != null && (recordedLayer[0] !== cachedLayer || recordedKey[0] != recordKey)) {
                         // 首次录制 + 封面/主题/材质变化后的单次补录；普通帧继续直接画已录制纹理。

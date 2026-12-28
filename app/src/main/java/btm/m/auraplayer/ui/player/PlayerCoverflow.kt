@@ -61,6 +61,8 @@ import btm.m.auraplayer.ui.auraClickScale
 import btm.m.auraplayer.ui.LocalAdvancedMaterialEnabled
 import btm.m.auraplayer.ui.fitCoverAspectRatio
 import btm.m.auraplayer.ui.rememberCoverAspectRatio
+import btm.m.auraplayer.ui.AuraMotion
+import btm.m.auraplayer.ui.LocalAuraBlurScale
 import btm.m.auraplayer.ui.sharedBlurEffect
 import btm.m.auraplayer.ui.tr
 import coil3.compose.AsyncImage
@@ -1140,7 +1142,8 @@ internal fun PlayerCoverflowStage(
     val latestTargetIndex by rememberUpdatedState(targetIndex)
     val latestStageVisible by rememberUpdatedState(params.stageVisible)
     val latestStageActive by rememberUpdatedState(params.active)
-    val coverflowSnapSpec = remember { spring<Float>(dampingRatio = .88f, stiffness = 360f) }
+    val coverflowSnapSpec = remember { AuraMotion.coverflowSnap<Float>() }
+    val blurScale = LocalAuraBlurScale.current
     var syncingExternalTarget by remember { mutableStateOf(false) }
 
     LaunchedEffect(targetIndex, tracks.size) {
@@ -1385,7 +1388,7 @@ internal fun PlayerCoverflowStage(
                                 }
                                 // 滚动中不逐帧重算侧卡模糊，落位后再恢复景深；减少 RenderEffect 重建卡顿。
                                 renderEffect = if (advancedMaterial && !pagerState.isScrollInProgress) {
-                                    val radiusDp = computeCoverflowCardTransform(offset).blurRadiusDp
+                                    val radiusDp = computeCoverflowCardTransform(offset).blurRadiusDp * blurScale()
                                     if (radiusDp > .35f) sharedBlurEffect(radiusDp * density.density) else null
                                 } else {
                                     null

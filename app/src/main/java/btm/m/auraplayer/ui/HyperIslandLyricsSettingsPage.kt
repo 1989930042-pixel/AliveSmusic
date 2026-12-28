@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -63,12 +65,12 @@ fun HyperIslandLyricsSettingsPage(padding: PaddingValues) {
     val store = app.hyperIslandLyrics
     val controller = app.hyperIslandLyricsController
     val privilegeManager = app.rearPrivilege
-    val config by store.state.collectAsState()
-    val previewColor by store.previewColor.collectAsState()
-    val privilegeState by privilegeManager.state.collectAsState()
-    val bypassActive by HyperIslandXmsfBypass.active.collectAsState()
-    val lyriconConnection by app.lyriconProviderController.connection.collectAsState()
-    val islandPosted by controller.islandPosted.collectAsState()
+    val config by store.state.collectAsStateWithLifecycle()
+    val previewColor by store.previewColor.collectAsStateWithLifecycle()
+    val privilegeState by privilegeManager.state.collectAsStateWithLifecycle()
+    val bypassActive by HyperIslandXmsfBypass.active.collectAsStateWithLifecycle()
+    val lyriconConnection by app.lyriconProviderController.connection.collectAsStateWithLifecycle()
+    val islandPosted by controller.islandPosted.collectAsStateWithLifecycle()
     val backdrop = LocalToolbarBackdrop.current
     val scope = rememberCoroutineScope()
 

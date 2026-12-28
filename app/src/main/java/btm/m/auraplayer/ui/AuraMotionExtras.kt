@@ -91,7 +91,9 @@ internal fun PlayingEqualizerBars(
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
-    val animate = playing && !LocalStaticAod.current && !LocalReduceMotion.current && !AuraMotion.reduced
+    val resumed by rememberLifecycleResumed()
+    val powerSave = LocalAuraPowerState.current.powerSave
+    val animate = playing && resumed && !powerSave && !LocalStaticAod.current && !LocalReduceMotion.current && !AuraMotion.reduced
     val phase = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(animate) {
         phase.floatValue = 0f

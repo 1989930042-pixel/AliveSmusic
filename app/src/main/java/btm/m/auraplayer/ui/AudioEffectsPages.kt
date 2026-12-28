@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -215,7 +217,7 @@ internal fun presetSummary(p: DspPreset): String = when (p.id) {
 @Composable fun AudioEffectsPage(model: AuraViewModel, padding: PaddingValues, isActive: Boolean, open: (String) -> Unit) {
     val context = LocalContext.current
     val store = (context.applicationContext as AuraApplication).effects
-    val state by store.state.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
     // Keep row positions stable while selecting. Re-rank only on entry or explicit refresh;
     // resolve IDs against live data so the check mark and edited parameters still update.
     var featuredIds by remember { mutableStateOf(store.state.value.featured.map { it.id }) }
@@ -281,7 +283,7 @@ internal fun presetSummary(p: DspPreset): String = when (p.id) {
 @Composable fun PresetLibraryPage(padding: PaddingValues, selectedTab: Int, open: (String) -> Unit) {
     val context = LocalContext.current
     val store = (context.applicationContext as AuraApplication).effects
-    val state by store.state.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
     var transfer by remember { mutableStateOf("") }
     var actionPreset by remember { mutableStateOf<DspPreset?>(null) }
     var exportPreset by remember { mutableStateOf<DspPreset?>(null) }
@@ -497,7 +499,7 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
 
 @Composable fun CustomEffectsPage(padding: PaddingValues) {
     val store = (LocalContext.current.applicationContext as AuraApplication).effects
-    val state by store.state.collectAsState()
+    val state by store.state.collectAsStateWithLifecycle()
     val isSmart = state.selected == BuiltInPresets.SMART_ID
     val customEnabled = !isSmart
     val c = state.editableConfig
@@ -560,9 +562,9 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
     val context = LocalContext.current
     val app = context.applicationContext as AuraApplication
     val store = app.effects
-    val auraMix by app.auraMix.state.collectAsState()
-    val state by store.state.collectAsState()
-    val usbStatus by store.usbStatus.collectAsState()
+    val auraMix by app.auraMix.state.collectAsStateWithLifecycle()
+    val state by store.state.collectAsStateWithLifecycle()
+    val usbStatus by store.usbStatus.collectAsStateWithLifecycle()
     val vocalSepAvailable = VocalSepManager.availableState.value
     val vocalSepEnabled = VocalSepManager.enabledState.value
     val vocalSepStrength = VocalSepManager.strengthState.value

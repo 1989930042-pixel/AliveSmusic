@@ -67,7 +67,9 @@ internal fun AuraTopBlurBand(
     // 一镜展开/收起期间继续实时模糊采样：源页先被整页快照录下来，若在转场开始就关掉模糊，
     // 顶部模糊带会跟着快照退化成静态染色，看起来就是“一镜展开时顶部模糊消失”。
     val advanced = LocalAdvancedMaterialEnabled.current && isRuntimeShaderSupported() && backdrop != null
-    val blurRadiusPx = with(LocalDensity.current) { aliveMaterial.blur.toPx() }
+    val blurScale = LocalAuraBlurScale.current
+    // 模糊半径统一受省电/热状态/一镜展开分档控制；底部 Alive 栏的实时玻璃采样不在此处降级。
+    val blurRadiusPx = with(LocalDensity.current) { (aliveMaterial.blur * blurScale()).toPx() }
     val bandActive by remember(strength) { derivedStateOf { strength() > 0.01f } }
     val gradient = remember(tint) { Brush.verticalGradient(*auraTopBlurGradient(tint)) }
     Box(

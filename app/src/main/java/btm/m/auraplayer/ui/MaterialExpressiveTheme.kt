@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -510,7 +512,7 @@ internal fun ProvideAuraAppTheme(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val app = context.applicationContext as AuraApplication
-    val navigationMaterials by app.navigationMaterial.state.collectAsState()
+    val navigationMaterials by app.navigationMaterial.state.collectAsStateWithLifecycle()
     val softGlassRecipe = navigationMaterials[NavigationStyle.HYPER_OS]
         ?: NavigationMaterialSettings.defaults(NavigationStyle.HYPER_OS)
     val systemSeed = MonetTones.seedOf(context).takeIf { it != 0 }

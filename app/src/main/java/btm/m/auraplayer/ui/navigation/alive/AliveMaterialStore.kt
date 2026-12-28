@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.navigation.alive
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -70,7 +72,7 @@ internal object AliveMaterialCodec {
 @Composable
 internal fun rememberAliveMaterialSettings(): AliveMaterialSettings {
     val store = (LocalContext.current.applicationContext as AuraApplication).aliveMaterial
-    val settings by store.state.collectAsState()
+    val settings by store.state.collectAsStateWithLifecycle()
     return settings
 }
 

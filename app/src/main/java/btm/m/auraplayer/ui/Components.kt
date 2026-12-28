@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -64,7 +66,7 @@ val LocalAppInterfaceStyle = staticCompositionLocalOf { AppInterfaceStyle.MIUIX 
 @Composable
 internal fun rememberModuleNavigationMaterial(style: String): btm.m.auraplayer.ui.navigation.NavigationMaterial {
     val store = (LocalContext.current.applicationContext as btm.m.auraplayer.AuraApplication).navigationMaterial
-    val materials by store.state.collectAsState()
+    val materials by store.state.collectAsStateWithLifecycle()
     val selected = NavigationStyle.fromPreference(style)
     return materials[selected] ?: NavigationMaterialSettings.defaults(selected)
 }

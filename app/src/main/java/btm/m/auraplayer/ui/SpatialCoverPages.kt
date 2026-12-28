@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -740,7 +742,7 @@ fun SpatialCoverCachePage(padding: PaddingValues, open: (String) -> Unit) {
 @Composable
 fun SpatialCoverPreviewPage(cacheKey: String, back: () -> Unit) {
     val context = LocalContext.current
-    val nowPlayingConfig by (context.applicationContext as AuraApplication).nowPlaying.state.collectAsState()
+    val nowPlayingConfig by (context.applicationContext as AuraApplication).nowPlaying.state.collectAsStateWithLifecycle()
     var assets by remember { mutableStateOf<SpatialCoverAssets?>(null) }
     var failed by remember { mutableStateOf(false) }
     var hintVisible by remember { mutableStateOf(true) }

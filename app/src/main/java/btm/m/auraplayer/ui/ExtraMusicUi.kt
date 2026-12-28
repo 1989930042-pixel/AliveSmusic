@@ -302,7 +302,7 @@ private fun ExtraSongShelf(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(horizontal = 0.dp),
             ) {
-                items(section.songs.size, key = { "${section.id}_${section.songs[it].key}" }) { index ->
+                items(section.songs.size, key = { "${section.id}_${section.songs[it].key}" }, contentType = { "extra_song_card" }) { index ->
                     val song = section.songs[index]
                     ExtraSongCard(song, { model.playFromListTap(section.songs, index) })
                 }

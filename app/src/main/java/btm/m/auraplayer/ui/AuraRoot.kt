@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -498,7 +500,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
     }
     LaunchedEffect(model.current) { if (model.current == null) playerOpen = false }
     val playerDark = MiuixTheme.colorScheme.surface.luminance() < .5f
-    val nowPlayingConfig by (context.applicationContext as btm.m.auraplayer.AuraApplication).nowPlaying.state.collectAsState()
+    val nowPlayingConfig by (context.applicationContext as btm.m.auraplayer.AuraApplication).nowPlaying.state.collectAsStateWithLifecycle()
     val playerHasLightSurface = !nowPlayingConfig.resolveDarkTheme(appDark = playerDark)
     val topRoute = pages.lastOrNull()
     val visibleCollection = topRoute?.takeIf {
@@ -845,7 +847,13 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
         }
     }
     val railPlayerHostVisible = remember { derivedStateOf { playerExpansion < .995f } }
+    val auraPowerState = rememberAuraPowerState()
+    val auraBlurScaleProvider = remember(auraPowerState, seamless) {
+        { auraBlurScale(auraPowerState.powerSave, auraPowerState.thermalStatus, seamless.animationActive.value) }
+    }
     CompositionLocalProvider(LocalSeamlessNavigation provides seamless, LocalDialogBackdrop provides backdrop,
+        LocalAuraPowerState provides auraPowerState,
+        LocalAuraBlurScale provides auraBlurScaleProvider,
         LocalReduceMotion provides reduceMotion,
         LocalPhotoMorphOverlay provides photoMorphState,
         LocalSeamlessAnimationActive provides seamless.animationActive,
@@ -906,7 +914,10 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                         val sidebarBlur = if (settings.homeSidebar.backdropBlur) homeSidebarProgress * fullScreenBlurDp else 0f
                         // 一镜展开/收起时恢复底层页面的渐变模糊；可在设置中关闭以降低绘制负载。
                         // 半径随 playerExpansion 从 0 平滑增至迷你播放器材质的 80%，完全覆盖后停下。
-                        val expansionBlur = if (settings.seamlessBackdropBlur) {
+                        // 一镜展开/收起期间目标页已有离屏纹理与独立变换；页面栈不再叠加第二层全屏
+                        // RenderEffect 模糊，底栏仍从原 layerBackdrop 实时采样。展开结束自动恢复。
+                        val seamlessTransitioning = seamless.animationActive.value
+                        val expansionBlur = if (settings.seamlessBackdropBlur && !seamlessTransitioning) {
                             playerTransitionBlurRadius(miniBlurRadius, playerExpansion)
                         } else {
                             0.dp
@@ -1203,7 +1214,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                 model.current != null -> 184
                                 else -> 112
                             }
-                            val contentPadding = auraContentPadding(padding, chromeSpace + settings.navigationOffsetDp.coerceAtLeast(0))
+                            val contentPadding = auraDetailContentPadding(padding, chromeSpace + settings.navigationOffsetDp.coerceAtLeast(0))
                             // 首页各横幅样式统一使用全宽列表容器，由各分区自己的 itemHorizontalPadding / rowContentPadding
                             // 控制左右内距，避免沉浸玻璃与玻璃海报及其他样式里外双重边距不一致；
                             // 非沉浸样式仍沿用原来的顶部内距，不能因为统一左右边界把首页整体上移。
@@ -1799,14 +1810,6 @@ private fun AnimatedMainTabs(
 }
 
 @Composable
-private fun auraContentPadding(padding: PaddingValues, bottom: Int, extraStart: Dp = 0.dp): PaddingValues {
-    // 左避让默认由 AppPage 容器统一给出；详情页把容器放开（背景铺满）时，
-    // 由这里补回 rail 宽度，内容和背景各管一半。
-    return PaddingValues(LocalAuraLayout.current.pageMargin + extraStart, padding.calculateTopPadding() + 4.dp,
-        LocalAuraLayout.current.pageMargin, padding.calculateBottomPadding() + bottom.dp)
-}
-
-@Composable
 private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, open: (String) -> Unit, isActive: Boolean, onEnterOobe: () -> Unit = {}) {
     var presetTab by rememberSaveable { mutableIntStateOf(0) }
     var floatingLyricsMaterialTab by rememberSaveable {
@@ -1843,7 +1846,7 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
     val collection = destination?.collection ?: albumInfoDestination?.collection
     val catalog = collection?.isCatalog() == true
     val app = LocalContext.current.applicationContext as AuraApplication
-    val nowPlayingConfig by app.nowPlaying.state.collectAsState()
+    val nowPlayingConfig by app.nowPlaying.state.collectAsStateWithLifecycle()
     val activeCatalogDestination = destination ?: albumInfoDestination
     val activeCatalogTracks = activeCatalogDestination?.cloud?.songs ?: collection?.songs.orEmpty()
     val catalogMotionPath = rememberCatalogMotionCoverPath(
@@ -2468,7 +2471,7 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
         val chromeSpace = if (model.current != null && page !in CHROME_HIDDEN_ROUTES) {
             104 + model.settings.value.navigationOffsetDp.coerceAtLeast(0)
         } else 28
-        val contentPadding = auraContentPadding(padding, chromeSpace)
+        val contentPadding = auraDetailContentPadding(padding, chromeSpace)
         when (page) {
             "settings" -> SettingsPage(
                 model = model,

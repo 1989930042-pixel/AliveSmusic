@@ -809,9 +809,9 @@ private fun PosterGlassPanel(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(17.dp))
+            .clip(RoundedCornerShape(AuraRadius.Poster))
             .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.125f), Color.White.copy(alpha = 0.055f))))
-            .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(17.dp))
+            .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(AuraRadius.Poster))
             .padding(horizontal = 10.dp, vertical = 9.dp),
         content = content,
     )

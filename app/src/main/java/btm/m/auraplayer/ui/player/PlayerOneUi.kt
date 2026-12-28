@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import btm.m.auraplayer.ui.AuraMotion
 
 import btm.m.auraplayer.ui.iconSwapTransition
@@ -418,8 +420,8 @@ internal fun OneUiPlayerVolumeSlider(
 ) {
     val context = LocalContext.current
     val effects = remember(context) { (context.applicationContext as btm.m.auraplayer.AuraApplication).effects }
-    val usbStatus by effects.usbStatus.collectAsState()
-    val effectsState by effects.state.collectAsState()
+    val usbStatus by effects.usbStatus.collectAsStateWithLifecycle()
+    val effectsState by effects.state.collectAsStateWithLifecycle()
     val usbActive = usbStatus is btm.m.auraplayer.audio.usb.UsbExclusiveStatus.Active
     val volumeController = rememberMediaVolumeController()
     var dragValue by remember { mutableFloatStateOf(volumeController.systemFraction) }

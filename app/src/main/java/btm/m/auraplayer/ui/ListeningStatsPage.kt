@@ -358,23 +358,19 @@ internal fun ListeningStatsPage(
     }
 }
 
-/** 与其他页面一致的玻璃卡片：surfaceContainer 半透明材质 + 统一 22.5dp 圆角。 */
+/** 与其他页面一致的玻璃卡片：统一走全局玻璃层级 token 与 22.5dp 圆角。 */
 @Composable
 private fun StatsCard(
     modifier: Modifier = Modifier,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
-    val colors = MiuixTheme.colorScheme
-    val dark = colors.surface.luminance() < 0.5f
-    val container = colors.surfaceContainer.copy(alpha = if (dark) 0.68f else 0.82f)
-    SeamlessCard(
-        modifier = modifier.fillMaxWidth(),
-        cornerRadius = 22.5.dp,
-        insideMargin = PaddingValues(0.dp),
-        colors = CardDefaults.defaultColors(color = container),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), content = content)
-    }
+    AuraGlassCard(
+        modifier = modifier,
+        cornerRadius = AuraRadius.Card,
+        level = AuraGlassLevel.Card,
+        contentPadding = PaddingValues(horizontal = AuraSpacing.CardPaddingH, vertical = AuraSpacing.CardPaddingV),
+        content = content,
+    )
 }
 
 @Composable
@@ -383,13 +379,12 @@ private fun StatsPeriodBar(
     onSelect: (ArchivePeriod) -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
-    val dark = colors.surface.luminance() < 0.5f
     val shape = RoundedCornerShape(18.dp)
     Row(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.surfaceContainer.copy(alpha = if (dark) 0.66f else 0.80f))
+            .background(auraGlassFill(AuraGlassLevel.Subtle))
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -432,7 +427,7 @@ private fun StatsPersonaHeroCard(
 ) {
     val copy = remember(snapshot) { statsPosterCopy(snapshot) }
     val white = Color.White
-    val shape = RoundedCornerShape(28.dp)
+    val shape = RoundedCornerShape(AuraRadius.Sheet)
     val (figure, unit) = remember(snapshot.totalDurationSec) { durationFigure(snapshot.totalDurationSec) }
     val topSong = snapshot.topSongs.firstOrNull()
     val topArtist = snapshot.topArtists.firstOrNull()
@@ -923,8 +918,7 @@ private fun StatsTopSongsCard(
     val copy = remember(snapshot) { statsPosterCopy(snapshot) }
     val topSongs = snapshot.topSongs.take(3)
     StatsCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("最常听单曲", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariantSummary, modifier = Modifier.weight(1f))
+        AuraSectionHeader("最常听单曲") {
             Text(
                 copy.badge + " TOP 3",
                 fontSize = 9.5.sp,
@@ -1074,7 +1068,7 @@ private fun StatsRhythmCard(snapshot: ListeningArchiveSnapshot, modifier: Modifi
     val peakWeekday = snapshot.peakWeekday
     val activeTime = remember(snapshot) { statsActiveTimeLabel(snapshot) }
     StatsCard(modifier) {
-        Text("收听节律", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariantSummary)
+        AuraSectionHeader("收听节律")
         Spacer(Modifier.height(10.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             levels.chunked(10).forEach { row ->
@@ -1137,8 +1131,7 @@ private fun StatsRhythmCard(snapshot: ListeningArchiveSnapshot, modifier: Modifi
 private fun StatsMbtiDetailCard(result: ListeningMbtiResult) {
     val colors = MiuixTheme.colorScheme
     StatsCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("人格解析", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariantSummary, modifier = Modifier.weight(1f))
+        AuraSectionHeader("人格解析") {
             if (result.keywords.isNotEmpty()) {
                 Text(
                     result.keywords.take(3).joinToString(" · "),

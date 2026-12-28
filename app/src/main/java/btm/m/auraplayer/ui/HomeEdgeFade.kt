@@ -25,12 +25,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Arrangement
 
-/** 横滑列表两侧羽化宽度：更宽的过渡区配合缓入曲线，让两侧边缘比原来更透明。 */
-internal const val HOME_EDGE_FADE_WIDTH_DP = 44
+/** 横滑列表两侧羽化宽度：收窄到 32dp，只柔和裁掉贴边部分，避免大片卡片被浅色背景洗白。 */
+internal const val HOME_EDGE_FADE_WIDTH_DP = 32
 
-/** 羽化蒙版四段 alpha：0 为最外侧全透明，1 为内侧不裁剪。 */
-private val HomeEdgeFadeStopAlphas = floatArrayOf(0f, 0.30f, 0.68f, 1f)
-private val HomeEdgeFadeStopPositions = floatArrayOf(0f, 0.34f, 0.68f, 1f)
+/** 羽化蒙版四段 alpha：0 为最外侧全透明，1 为内侧不裁剪；过渡集中在外侧，内侧尽快恢复原图。 */
+private val HomeEdgeFadeStopAlphas = floatArrayOf(0f, 0.44f, 0.80f, 1f)
+private val HomeEdgeFadeStopPositions = floatArrayOf(0f, 0.30f, 0.62f, 1f)
 
 internal fun homeEdgeFadeStops(
     fade: Float,
@@ -42,12 +42,18 @@ internal fun homeEdgeFadeStops(
         val alpha = (1f - progress) + progress * HomeEdgeFadeStopAlphas[index]
         position to Color.Black.copy(alpha = alpha.coerceIn(0f, 1f))
     }
-    return (if (reverse) stops.reversed() else stops).toTypedArray()
+    if (!reverse) return stops.toTypedArray()
+    // 右侧蒙版从内侧（alpha=1）过渡到外侧（alpha=0）。
+    // Brush.horizontalGradient 要求 colorStops 位置按升序排列；原实现直接把位置倒序
+    // （1, .68, .34, 0）传给 Shader，右侧渐变实际失效，导致左边羽化、右边硬切的明显不对称。
+    return stops.reversed()
+        .map { (position, color) -> (1f - position) to color }
+        .toTypedArray()
 }
 
 /**
  * 首页普通横滑列表的左右边缘渐隐：
- * 仅在某一侧确实还有可滚动内容时，把内容层在屏幕边缘 44dp 内羽化到透明；
+ * 仅在某一侧确实还有可滚动内容时，把内容层在屏幕边缘 32dp 内羽化到透明；
  * 位于列表起点/终点时不裁掉首尾卡片，不会在静止状态把第一张卡片的左缘淡掉。
  */
 @Composable

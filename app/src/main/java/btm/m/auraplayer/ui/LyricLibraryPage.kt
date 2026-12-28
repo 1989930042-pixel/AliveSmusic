@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -72,7 +74,7 @@ fun LyricLibraryPage(
     val context = LocalContext.current
     val app = context.applicationContext as AuraApplication
     val store = app.lyricLibrary
-    val entries by store.entriesState.collectAsState()
+    val entries by store.entriesState.collectAsStateWithLifecycle()
     var showEditor by remember { mutableStateOf(false) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var title by remember { mutableStateOf("") }

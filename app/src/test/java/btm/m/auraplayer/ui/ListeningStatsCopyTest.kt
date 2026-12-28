@@ -77,14 +77,26 @@ class ListeningStatsCopyTest {
         assertEquals(0f, start.first().second.alpha, 0.0001f)
         assertEquals(1f, start.last().first, 0.0001f)
         assertEquals(1f, start.last().second.alpha, 0.0001f)
-        assertTrue(start[1].second.alpha < start[1].first)
+        assertTrue(start[1].second.alpha > 0f && start[1].second.alpha < 1f)
+        assertTrue(start.toList().zipWithNext().all { pair -> pair.first.second.alpha <= pair.second.second.alpha })
 
         val end = homeEdgeFadeStops(1f, reverse = true)
         assertEquals(1f, end.first().second.alpha, 0.0001f)
         assertEquals(0f, end.last().second.alpha, 0.0001f)
 
+        // 两侧停靠点必须都按升序排列，且左右完全镜像、alpha 分布一致。
+        assertTrue(start.toList().zipWithNext().all { pair -> pair.first.first < pair.second.first })
+        assertTrue(end.toList().zipWithNext().all { pair -> pair.first.first < pair.second.first })
+        assertEquals(start.size, end.size)
+        val last = start.lastIndex
+        for (index in start.indices) {
+            val mirrored = start[last - index]
+            assertEquals(1f - mirrored.first, end[index].first, 0.0001f)
+            assertEquals(mirrored.second.alpha, end[index].second.alpha, 0.0001f)
+        }
+
         val inactive = homeEdgeFadeStops(0f)
         assertTrue(inactive.all { it.second.alpha == 1f })
-        assertEquals(44, HOME_EDGE_FADE_WIDTH_DP)
+        assertEquals(32, HOME_EDGE_FADE_WIDTH_DP)
     }
 }

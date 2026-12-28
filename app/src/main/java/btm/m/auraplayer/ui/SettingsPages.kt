@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -88,9 +90,9 @@ fun SettingsPage(
     onDismissSearch: () -> Unit = {},
 ) {
     val value = model.settings.value
-    val widgetState by model.app.desktopWidget.state.collectAsState()
-    val llmState by model.app.llmTranslation.state.collectAsState()
-    val cutoutRingState by model.app.cutoutRing.state.collectAsState()
+    val widgetState by model.app.desktopWidget.state.collectAsStateWithLifecycle()
+    val llmState by model.app.llmTranslation.state.collectAsStateWithLifecycle()
+    val cutoutRingState by model.app.cutoutRing.state.collectAsStateWithLifecycle()
     val rearScreenSupported = remember { btm.m.auraplayer.rear.RearScreenDevice.isSupported() }
     val filtering = searchQuery.isNotBlank()
     val searchActive = filtering || searchExpanded

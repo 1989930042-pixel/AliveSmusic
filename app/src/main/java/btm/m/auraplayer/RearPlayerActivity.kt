@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -138,7 +140,7 @@ class RearPlayerActivity : ComponentActivity() {
         setContent {
             val app = applicationContext as AuraApplication
             val settings = app.settings.value
-            val rearConfig by app.rearScreen.state.collectAsState()
+            val rearConfig by app.rearScreen.state.collectAsStateWithLifecycle()
             val baseDark = when (rearConfig.colorMode) {
                 RearColorMode.DARK -> true
                 RearColorMode.LIGHT -> false

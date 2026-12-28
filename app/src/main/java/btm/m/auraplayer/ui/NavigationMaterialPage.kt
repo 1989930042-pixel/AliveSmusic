@@ -2,6 +2,8 @@
 // Adapted from HyperChanger NavigationMaterialPage; Aura owns its local settings and preview.
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -55,7 +57,7 @@ internal fun NavigationMaterialPage(model: AuraViewModel, padding: PaddingValues
     val style = NavigationStyle.fromPreference(model.settings.value.navigation)
     if (style !in NavigationMaterialSettings.styles) return
     val store = model.app.navigationMaterial
-    val materials by store.state.collectAsState()
+    val materials by store.state.collectAsStateWithLifecycle()
     val material = materials[style] ?: NavigationMaterialSettings.defaults(style)
     val defaults = NavigationMaterialSettings.defaults(style)
     val cover = rememberRandomLocalCover(model)

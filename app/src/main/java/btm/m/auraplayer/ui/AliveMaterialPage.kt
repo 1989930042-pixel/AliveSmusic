@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,7 +53,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun AliveMaterialPage(model: AuraViewModel, padding: PaddingValues) {
     val store = (LocalContext.current.applicationContext as AuraApplication).aliveMaterial
-    val settings by store.state.collectAsState()
+    val settings by store.state.collectAsStateWithLifecycle()
     var confirmReset by remember { mutableStateOf(false) }
     DisposableEffect(store) { onDispose { store.save() } }
 

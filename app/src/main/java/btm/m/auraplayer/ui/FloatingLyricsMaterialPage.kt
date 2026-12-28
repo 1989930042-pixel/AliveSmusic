@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -68,8 +70,8 @@ internal fun FloatingLyricsMaterialPage(
     val app = context.applicationContext as AuraApplication
     val store = app.floatingLyrics
     val controller = app.floatingLyricsController
-    val config by store.state.collectAsState()
-    val previewSurfaceColor by store.previewSurfaceColor.collectAsState()
+    val config by store.state.collectAsStateWithLifecycle()
+    val previewSurfaceColor by store.previewSurfaceColor.collectAsStateWithLifecycle()
     val backdrop = LocalToolbarBackdrop.current
     var confirmReset by remember { mutableStateOf(false) }
 

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -68,9 +70,9 @@ internal fun IosUsbVolumeHud(
     onMountedChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val hudEvent by effects.usbVolumeHudEvent.collectAsState()
-    val state by effects.state.collectAsState()
-    val usbStatus by effects.usbStatus.collectAsState()
+    val hudEvent by effects.usbVolumeHudEvent.collectAsStateWithLifecycle()
+    val state by effects.state.collectAsStateWithLifecycle()
+    val usbStatus by effects.usbStatus.collectAsStateWithLifecycle()
     val usbActive = usbStatus is UsbExclusiveStatus.Active
 
     var mounted by remember { mutableStateOf(false) }

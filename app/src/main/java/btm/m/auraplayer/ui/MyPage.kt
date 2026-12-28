@@ -121,8 +121,7 @@ private fun MyGlassCard(
     style: MyCardStyle = LocalMyCardStyle.current,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val dark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
-    val container = MiuixTheme.colorScheme.surfaceContainer.copy(alpha = if (dark) 0.58f else 0.76f)
+    val container = auraGlassFill(AuraGlassLevel.Card)
     Column(
         modifier
             .clip(RoundedCornerShape(style.radius))

@@ -110,7 +110,9 @@ internal fun HomeBannerBackdrop(
     val seamlessBusy = LocalSeamlessAnimationActive.current.value
     val homeCovered = LocalHomeCovered.current.value
     val playerOverlay = LocalPlayerOverlayActive.current.value
-    val mediaActive = isResumed && !seamlessBusy && !homeCovered && !playerOverlay
+    val powerSave = LocalAuraPowerState.current.powerSave
+    // 省电模式下保留静态封面，暂停动态横幅/动态照片解码；正常模式按前后台、覆盖层与转场状态暂停。
+    val mediaActive = isResumed && !seamlessBusy && !homeCovered && !playerOverlay && !powerSave
     val stillRequest = remember(bannerUri, context) {
         ImageRequest.Builder(context)
             .data(bannerUri)
