@@ -277,6 +277,9 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
     LaunchedEffect(show) { if (show) { busy = false; failed = false } }
     var name by remember { mutableStateOf("") }
     var createOpen by remember { mutableStateOf(false) }
+    var aggregateCreateOpen by remember { mutableStateOf(false) }
+    val aggregateRevision = model.aggregate.revision
+    val aggregatePlaylists = remember(aggregateRevision) { model.aggregate.createdPlaylists() }
     val currentSource = model.settings.value.cloudSource
     // 先看歌曲自己的音源：全局默认音源（如仍是酷狗）不能把 QQ/网易云的歌带进酷狗歌单分支，
     // 否则会提示「请先登录酷狗概念版」并拒绝添加。
@@ -295,6 +298,27 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
         backgroundColor = androidx.compose.ui.graphics.Color.Transparent, insideMargin = DpSize(0.dp, 0.dp), allowDismiss = !busy,
         dragHandleColor = foreground.copy(alpha = .45f)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
+            // 聚合页本地自建歌单：无论歌曲来自哪个音源都可以加入，并保存在本地不跟随云端。
+            Text(
+                tr("aggregate_local_playlists", "聚合页本地歌单（任意音源）"),
+                Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                color = foreground.copy(alpha = .68f),
+            )
+            aggregatePlaylists.forEach { playlist ->
+                BasicComponent(
+                    title = playlist.name,
+                    summary = tr("aggregate_local_playlist_summary", "本地自建歌单 · %d 首").format(playlist.songs.size),
+                    onClick = {
+                        model.aggregate.addSongsToCreatedPlaylist(playlist.id, listOf(song))
+                        dismiss()
+                    },
+                )
+            }
+            BasicComponent(
+                title = tr("aggregate_new_local_playlist", "新建聚合页本地歌单"),
+                onClick = { aggregateCreateOpen = true },
+            )
+            HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), color = foreground.copy(alpha = .12f))
             when {
                 !song.cloud -> {
                     model.history.playlists().forEach { playlist ->
@@ -384,6 +408,19 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                 )
             }
         }
+    }
+    WindowDialog(aggregateCreateOpen, title = tr("aggregate_new_local_playlist", "新建聚合页本地歌单"), titleTextAlign = androidx.compose.ui.text.style.TextAlign.Start,
+        onDismissRequest = { aggregateCreateOpen = false }) {
+        AuraTextField(name, { name = it }, singleLine = true, label = tr("playlist_name", "歌单名称"), modifier = Modifier.fillMaxWidth())
+        GlassDialogButton({
+            if (name.isNotBlank()) {
+                val created = model.aggregate.createPlaylist(name.trim())
+                model.aggregate.addSongsToCreatedPlaylist(created.id, listOf(song))
+                name = ""
+                aggregateCreateOpen = false
+                dismiss()
+            }
+        }, Modifier.fillMaxWidth().padding(top = 12.dp), enabled = name.isNotBlank()) { Text(tr("create", "创建")) }
     }
     WindowDialog(createOpen, title = tr("new_playlist", "新建歌单"), titleTextAlign = androidx.compose.ui.text.style.TextAlign.Start,
         onDismissRequest = { createOpen = false }) {

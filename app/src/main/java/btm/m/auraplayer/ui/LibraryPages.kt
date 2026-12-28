@@ -126,7 +126,24 @@ internal fun auraTabImageVector(index: Int) = when (index) {
     1 -> appleMusicTabIcon(1)
     3 -> AuraMyTabIcon
     4 -> appleMusicTabIcon(2)
+    5 -> AuraAggregateTabIcon
     else -> appleMusicTabIcon(3)
+}
+
+/** 「聚合」页签图标：叠放的音乐库轮廓（Material library_music），与其他 Apple Music 风格页签一致。 */
+private val AuraAggregateTabIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "AuraAggregateTab",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 5h-3v5.5c0 1.38-1.12 2.5-2.5 2.5S10 13.88 10 12.5s1.12-2.5 2.5-2.5c.57 0 1.08.19 1.5.51V5h4v2zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6z",
+        ).toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
 }
 
 /** 「我的」页签图标：Material person 轮廓，保持与 Apple Music 页签图标一致的填充风格。 */
@@ -1735,9 +1752,33 @@ internal fun CollectionPage(
         it.provider == PROVIDER_KUGOU && model.isKugouOwnPlaylist(it)
     } == true
     val isOwnedQqPlaylist = model.isOwnedQqPlaylist(cloud)
-    // 酷狗的他人歌单才给「收藏歌单」按钮；自己的和「我喜欢」都不需要。
+    // 酷狗的他人歌单沿用云端收藏并镜像到聚合页；其他音源的他人歌单在聚合页本地收藏，
+    // 不向官方发收藏请求（官方不支持或会改变收藏页语义）。
     val kugouCollectable = cloud?.playlist?.takeIf {
         it.provider == PROVIDER_KUGOU && it.specialType != 5 && !model.isKugouOwned(it) && it.remoteId.count { c -> c == '_' } >= 3
+    }
+    val aggregateCollectPlaylist = cloud?.playlist?.takeIf { playlist ->
+        cloud.source == "playlist" && playlist.specialType != 5 &&
+            !isOwnedCloudPlaylist && !isOwnedKugouPlaylist && !isOwnedQqPlaylist
+    }
+    val aggregatePlaylistKey = aggregateCollectPlaylist?.let { model.collectionKeyOf(it) }.orEmpty()
+    val localCollectable = aggregateCollectPlaylist?.takeIf { kugouCollectable == null }
+    val playlistCollectedState: Boolean? = when {
+        kugouCollectable != null -> model.isKugouCollected(kugouCollectable.remoteId)
+        localCollectable != null -> model.isAggregatePlaylistCollected(aggregatePlaylistKey)
+        else -> null
+    }
+    val onPlaylistCollectToggle: () -> Unit = {
+        if (kugouCollectable != null) {
+            val target = !model.isKugouCollected(kugouCollectable.remoteId)
+            model.toggleKugouCollect(kugouCollectable) { ok ->
+                if (ok && model.settings.value.aggregateAutoCollectPlaylists) {
+                    model.setAggregatePlaylistCollected(aggregatePlaylistKey, kugouCollectable, tracks, target)
+                }
+            }
+        } else if (localCollectable != null) {
+            model.toggleAggregatePlaylistCollect(aggregatePlaylistKey, localCollectable, tracks)
+        }
     }
     val canReorder = !filtering && sortOrder == SongSort.DEFAULT && (isLocalUserPlaylist || isOwnedCloudPlaylist)
 
@@ -2090,8 +2131,8 @@ internal fun CollectionPage(
                     heroTopWindow = heroTopWindow,
                     onPlay = { model.playCollection(displayTracks, content = if (filtering) null else cloud) },
                     onShuffle = { model.playCollection(displayTracks, content = if (filtering) null else cloud, shuffle = true) },
-                    collected = kugouCollectable?.let { model.isKugouCollected(it.remoteId) },
-                    onToggleCollect = { kugouCollectable?.let { model.toggleKugouCollect(it) } },
+                    collected = playlistCollectedState,
+                    onToggleCollect = onPlaylistCollectToggle,
                 )
                 }
             }

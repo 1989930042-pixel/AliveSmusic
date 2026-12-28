@@ -404,6 +404,7 @@ internal fun LikedMusicHeroCard(
     isKugou: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    title: String = tr("liked_songs", "我喜欢的音乐"),
 ) {
     val settings = model.settings.value
     val dark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
@@ -446,7 +447,7 @@ internal fun LikedMusicHeroCard(
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    tr("liked_songs", "我喜欢的音乐"),
+                    title,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -491,7 +492,7 @@ internal fun LikedMusicHeroCard(
     }
 }
 
-private data class FavoriteGridEntry(
+internal data class FavoriteGridEntry(
     val key: String,
     val title: String,
     val subtitle: String,
@@ -718,7 +719,7 @@ private fun UnifiedFavoritesContent(
             }
         }
 
-        FavoriteFilterSlider(tab, navigationStyle) { tab = it }
+        FavoriteFilterSlider(selected = tab, navigationStyle = navigationStyle, onSelect = { tab = it })
 
         when {
             !loggedIn -> FavoriteStateCard(loginPrompt, cardShape, container, showBorder, borderColor, navigationStyle, onClick = login)
@@ -945,16 +946,16 @@ internal fun Modifier.heroHighlightSurface(
     }
 
 @Composable
-private fun FavoriteFilterSlider(
+internal fun FavoriteFilterSlider(
     selected: Int,
     navigationStyle: String,
-    onSelect: (Int) -> Unit,
-) {
-    val labels = listOf(
+    labels: List<String> = listOf(
         tr("created_playlists", "自建歌单"),
         tr("collected_playlists", "收藏歌单"),
         tr("saved_albums", "收藏专辑"),
-    )
+    ),
+    onSelect: (Int) -> Unit,
+) {
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
     val shape = RoundedCornerShape(22.dp)
@@ -1010,7 +1011,7 @@ private fun FavoriteFilterSlider(
 }
 
 @Composable
-private fun FavoriteStateCard(
+internal fun FavoriteStateCard(
     text: String,
     shape: Shape,
     container: Color,
@@ -1038,7 +1039,7 @@ private fun FavoriteStateCard(
 }
 
 @Composable
-private fun FavoriteGrid(
+internal fun FavoriteGrid(
     entries: List<FavoriteGridEntry>,
     shape: Shape,
     cornerRadius: androidx.compose.ui.unit.Dp,

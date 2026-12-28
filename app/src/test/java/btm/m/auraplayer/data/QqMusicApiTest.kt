@@ -96,6 +96,32 @@ class QqMusicApiTest {
     }
 
     @Test
+    fun kugouRecommendedPlaylistTitlePrefersNameOverRemarkTranslation() {
+        // /playlist/track/all 的推荐歌单行只有 name 和 remark；remark 是中文译名或备注。
+        assertTrue(KugouApi.songTitleKeys.indexOf("name") < KugouApi.songTitleKeys.indexOf("remark"))
+        val english = JSONObject()
+            .put("name", "Ne-Yo - So Sick")
+            .put("remark", "受不了")
+            .put("singerinfo", JSONArray().put(JSONObject().put("name", "Ne-Yo")))
+        val rawTitle = pickKugouTitle(english).orEmpty()
+        assertEquals("Ne-Yo - So Sick", rawTitle)
+        assertEquals("So Sick", stripTranslatedTitleSuffix(rawTitle.removePrefix("Ne-Yo - ")))
+
+        val chinese = JSONObject()
+            .put("name", "刘润洁 - 如昨")
+            .put("remark", "《亲爱的活祖宗》网络剧插曲")
+        assertEquals("刘润洁 - 如昨", pickKugouTitle(chinese))
+
+        val withAlias = JSONObject()
+            .put("name", "双叶 - Never let you go (绝不放手)")
+            .put("remark", "Never let you go")
+        assertEquals(
+            "Never let you go",
+            stripTranslatedTitleSuffix(pickKugouTitle(withAlias).orEmpty().substringAfter("双叶 - ")),
+        )
+    }
+
+    @Test
     fun customSearchAndResolveMapSongsToQqProvider() = runBlocking {
         reply("""{"result":100,"data":{"list":[{"songid":77,"songmid":"001Mid","songname":"七里香","singer":[{"name":"周杰伦"}],"albummid":"002Alb","albumname":"七里香","interval":299}],"total":1}}""")
         val page = customApi.search("七里香")

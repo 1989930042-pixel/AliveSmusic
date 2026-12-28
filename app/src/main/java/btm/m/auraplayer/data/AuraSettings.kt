@@ -515,10 +515,11 @@ enum class BottomNavigationTab(val key: String) {
     CLOUD("cloud"),
     LOCAL("local"),
     MY("my"),
-    GUESS("guess");
+    GUESS("guess"),
+    AGGREGATE("aggregate");
 
     companion object {
-        val defaults = setOf(HOME, CLOUD, MY, GUESS)
+        val defaults = setOf(HOME, CLOUD, MY, GUESS, AGGREGATE)
 
         /** 1.0.2 之前的默认页签，用于给未自定义过的旧配置补上新增页签。 */
         internal val legacyDefaultKeys = setOf(HOME.key, CLOUD.key, LOCAL.key)
@@ -615,6 +616,12 @@ data class Appearance(
     val bottomNavigationTabs: Set<BottomNavigationTab> = BottomNavigationTab.defaults,
     /** 用户拖动排序后的页签顺序；为空时按枚举默认顺序。 */
     val bottomNavigationOrder: List<BottomNavigationTab> = emptyList(),
+    /** 聚合页：点击歌曲星标时自动加入本地收藏，不依赖云端收藏是否同步成功。 */
+    val aggregateAutoCollectSongs: Boolean = true,
+    /** 聚合页：收藏/取消收藏歌单时同步维护本地收藏歌单。 */
+    val aggregateAutoCollectPlaylists: Boolean = true,
+    /** 聚合页：收藏/取消收藏专辑时同步维护本地收藏专辑。 */
+    val aggregateAutoCollectAlbums: Boolean = true,
     /** 媒体通知左右两个自定义按钮动作；默认左=悬浮歌词（与旧行为一致），右=无。 */
     val notificationLeftButton: NotificationButtonAction = NotificationButtonAction.FLOATING_LYRICS,
     val notificationRightButton: NotificationButtonAction = NotificationButtonAction.NONE,
@@ -850,6 +857,9 @@ class AuraSettings(context: Context) {
             bottomNavigationOrder = prefs.getString("bottomNavigationOrder", null).orEmpty()
                 .split(',').mapNotNull { key -> BottomNavigationTab.entries.firstOrNull { it.key == key } },
             bottomNavigationTabs = resolveBottomNavigationTabs(prefs, navigationTabKeys),
+            aggregateAutoCollectSongs = prefs.getBoolean("aggregateAutoCollectSongs", true),
+            aggregateAutoCollectPlaylists = prefs.getBoolean("aggregateAutoCollectPlaylists", true),
+            aggregateAutoCollectAlbums = prefs.getBoolean("aggregateAutoCollectAlbums", true),
             notificationLeftButton = NotificationButtonAction.fromPreference(
                 prefs.getString("notificationLeftButton", null),
                 NotificationButtonAction.FLOATING_LYRICS,
@@ -885,16 +895,25 @@ class AuraSettings(context: Context) {
         val storedKeys = stored.mapTo(mutableSetOf()) { it.key }
         val migrated = prefs.getBoolean("bottomNavigationLegacyMigrated", false)
         val reordered = !prefs.getString("bottomNavigationOrder", null).isNullOrBlank()
+        var result = stored
         if (!migrated && !reordered && storedKeys == BottomNavigationTab.legacyDefaultKeys) {
             // 只迁一次并把结果写回，避免第二次启动又读回旧值把默认页签顶掉。
-            val defaults = BottomNavigationTab.defaults
+            result = BottomNavigationTab.defaults
             prefs.edit()
-                .putStringSet("bottomNavigationTabs", defaults.mapTo(mutableSetOf()) { it.key })
+                .putStringSet("bottomNavigationTabs", result.mapTo(mutableSetOf()) { it.key })
                 .putBoolean("bottomNavigationLegacyMigrated", true)
                 .apply()
-            return defaults
         }
-        return stored
+        // 新增的「聚合」页签只补一次；之后用户仍可在设置里自由隐藏或排序。
+        val aggregateMigrated = prefs.getBoolean("bottomNavigationAggregateMigrated", false)
+        if (!aggregateMigrated) {
+            result = if (BottomNavigationTab.AGGREGATE in result) result else result + BottomNavigationTab.AGGREGATE
+            prefs.edit()
+                .putStringSet("bottomNavigationTabs", result.mapTo(mutableSetOf()) { it.key })
+                .putBoolean("bottomNavigationAggregateMigrated", true)
+                .apply()
+        }
+        return result
     }
 
     fun update(transform: (Appearance) -> Appearance) {
@@ -944,6 +963,10 @@ class AuraSettings(context: Context) {
             .putStringSet("bottomNavigationTabs", v.bottomNavigationTabs.mapTo(mutableSetOf()) { it.key })
             .putString("bottomNavigationOrder", v.bottomNavigationOrder.joinToString(",") { it.key })
             .putBoolean("bottomNavigationLegacyMigrated", true)
+            .putBoolean("bottomNavigationAggregateMigrated", true)
+            .putBoolean("aggregateAutoCollectSongs", v.aggregateAutoCollectSongs)
+            .putBoolean("aggregateAutoCollectPlaylists", v.aggregateAutoCollectPlaylists)
+            .putBoolean("aggregateAutoCollectAlbums", v.aggregateAutoCollectAlbums)
             .putBoolean("predictive", v.predictive).putFloat("backMaximum", v.maxBackProgress)
             .putBoolean("seamlessAnimationEnabled", v.seamlessAnimationEnabled)
             .putFloat("seamlessSpeed", v.seamlessSpeed).putFloat("seamlessDim", v.seamlessDim)

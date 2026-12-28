@@ -568,8 +568,8 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
     var localPlaylistSheetMounted by remember { mutableStateOf(false) }
     LaunchedEffect(selected) {
         snapshotFlow { selected.intValue }.collect { tab ->
-            if (tab != 0 && homeSidebarOpen) homeSidebarOpen = false
-            if (tab != 2 && localSelectionMode) {
+            if (tab != BottomNavigationTab.HOME.ordinal && homeSidebarOpen) homeSidebarOpen = false
+            if (tab != BottomNavigationTab.LOCAL.ordinal && localSelectionMode) {
                 localSelectionMode = false
                 localSelectedKeys = emptySet()
             }
@@ -1040,9 +1040,15 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                     SeamlessFreezeLayerBinder(homeFrozenState, homeFreezeHolder)
                     AnimatedMainTabs(activeTab, remember(navigationTabs) { navigationTabs.map { it.ordinal } },
                         verticalTransition = railChrome, transitionBlurEnabled = !smoothMaterial) { tab ->
-                        // 首页选定的横图风格对「收藏」和「我的」同样生效：这两页与首页共用同一张
+                        val homeTab = BottomNavigationTab.HOME.ordinal
+                        val cloudTab = BottomNavigationTab.CLOUD.ordinal
+                        val aggregateTab = BottomNavigationTab.AGGREGATE.ordinal
+                        val localTab = BottomNavigationTab.LOCAL.ordinal
+                        val myTab = BottomNavigationTab.MY.ordinal
+                        val guessTab = BottomNavigationTab.GUESS.ordinal
+                        // 首页选定的横图风格对「收藏」「聚合」和「我的」同样生效：这些页与首页共用同一张
                         // 背景横图与模糊，视觉上才是同一套壳；本地页保持素面。
-                        val sharesHomeBackdrop = tab == 0 || tab == 1 || tab == 3 || tab == BottomNavigationTab.GUESS.ordinal
+                        val sharesHomeBackdrop = tab == homeTab || tab == cloudTab || tab == aggregateTab || tab == myTab || tab == guessTab
                         val activeHomeTarget = if (!sharesHomeBackdrop) null else btm.m.auraplayer.data.homeBannerTargetFor(
                             if (settings.cloudDisabled) "local" else settings.homeContent,
                         )
@@ -1064,8 +1070,8 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                         val hidesHomeUserCard = activeHomeTarget != null && settings.hidesHomeUserCard(activeHomeTarget)
                         // 沉浸式布局（隐藏大标题、内容顶到状态栏）只在首页生效；
                         // 收藏页/我的页只共享背景层，标题与内边距保持常规。
-                        val immersiveHomeBanner = tab == 0 && homeImmersiveBanner && !hidesHomeUserCard
-                        val coloredHomeBg = homeImmersiveBanner && !(tab == 0 && hidesHomeUserCard) && activeStyleConfig != null &&
+                        val immersiveHomeBanner = tab == homeTab && homeImmersiveBanner && !hidesHomeUserCard
+                        val coloredHomeBg = homeImmersiveBanner && !(tab == homeTab && hidesHomeUserCard) && activeStyleConfig != null &&
                             activeStyleConfig.backgroundStyle != btm.m.auraplayer.data.HomeBackgroundStyle.DEFAULT
                         val homeBannerTheme = if (coloredHomeBg && activeBannerConfig != null) {
                             rememberHomeBannerTheme(activeBannerConfig.imagePath)
@@ -1093,14 +1099,14 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                         )
                         // 首页、收藏、心动、我的都带设置入口；本地页保留自己的菜单。
                         val showTabSettings = !railChrome && (
-                            tab == 0 || tab == 1 || tab == 3 || tab == BottomNavigationTab.GUESS.ordinal ||
+                            tab == homeTab || tab == cloudTab || tab == aggregateTab || tab == myTab || tab == guessTab ||
                                 BottomNavigationTab.HOME !in navigationTabs
                             )
-                        val showSidebarButton = !railChrome && tab == 0 &&
+                        val showSidebarButton = !railChrome && tab == homeTab &&
                             settings.homeSidebar.enabled && settings.homeSidebar.showHeaderButton
                         AppPage(
-                            title = if (immersiveHomeBanner) "" else if (tab == 0) "AliveSmusic"
-                                else bottomNavigationTabLabel(BottomNavigationTab.entries[tab]),
+                            title = if (immersiveHomeBanner) "" else if (tab == homeTab) "AliveSmusic"
+                                else BottomNavigationTab.entries.firstOrNull { it.ordinal == tab }?.let(::bottomNavigationTabLabel).orEmpty(),
                             navigationIcon = if (showSidebarButton) {
                                 {
                                     GlassToolbarIconButton(SidebarMenuIcon, tr("listening_archive", "听歌档案")) {
@@ -1111,9 +1117,9 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                             showLargeTitle = !immersiveHomeBanner,
                             titleMode = settings.navigationTitleMode,
                             // 标题隐藏时各导航页统一保留一行按钮高度，内容上方留空与首页一致。
-                            topBarControls = showSidebarButton || showTabSettings || tab == 2,
+                            topBarControls = showSidebarButton || showTabSettings || tab == localTab,
                             // 顶栏染色只服务于首页的沉浸式横幅，收藏/我的沿用常规配色。
-                            topBarTint = if (tab == 0) homeBannerTheme?.topBarTint else null,
+                            topBarTint = if (tab == homeTab) homeBannerTheme?.topBarTint else null,
                             useLegacyTopBarBackdrop = false,
                             rasterizeBackdropContent = tab == BottomNavigationTab.HOME.ordinal && usesMochiGlass(),
                             bleedRailContent = railChrome && tab == BottomNavigationTab.HOME.ordinal,
@@ -1149,14 +1155,14 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                         onClick = { settingsSeamlessTrigger.runClick { open("settings") } },
                                     )
                                 }
-                                if (tab == 2) SongsToolbarMenu(model) {
+                                if (tab == localTab) SongsToolbarMenu(model) {
                                     localSelectionMode = true
                                     localSelectedKeys = emptySet()
                                 }
                             },
                             floatingToolbarPosition = ToolbarPosition.BottomCenter,
                             floatingToolbar = {
-                                if (tab == 2) {
+                                if (tab == localTab) {
                                     val localSongs = model.sortedSongs
                                     val selectedLocalSongs = remember(localSongs, localSelectedKeys) {
                                         if (localSelectedKeys.isEmpty()) emptyList()
@@ -1233,7 +1239,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                 0.dp
                             }
                             when (tab) {
-                                0 -> when (homeContent) {
+                                homeTab -> when (homeContent) {
                                     "netease" -> CloudHomePage(
                                         model = model,
                                         padding = homeContentPadding,
@@ -1274,7 +1280,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                         immersiveTopPadding = immersiveTop,
                                     )
                                 }
-                                1 -> CloudHubPage(
+                                cloudTab -> CloudHubPage(
                                     model = model,
                                     padding = contentPadding,
                                     login = { open("login") },
@@ -1291,7 +1297,12 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                     openPage = open,
                                     favoritesOnly = true,
                                 )
-                                2 -> SongsPage(
+                                aggregateTab -> AggregatePage(
+                                    model = model,
+                                    padding = contentPadding,
+                                    openPage = open,
+                                )
+                                localTab -> SongsPage(
                                     model = model,
                                     padding = contentPadding,
                                     requestPermission = requestPermission,
@@ -1318,7 +1329,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                         },
                                     )
                                 }
-                                3 -> MyPage(model, contentPadding, open)
+                                myTab -> MyPage(model, contentPadding, open)
                                 else -> HeartbeatPage(model, contentPadding, open)
                             }
                         }
@@ -1893,6 +1904,7 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
         "appearance_settings" -> tr("appearance", "外观")
         "cloud_settings" -> tr("cloud", "云端")
         "local_settings" -> tr("local", "本地")
+        "aggregate_settings" -> tr("aggregate_page", "聚合页")
         "search_settings" -> tr("category_search_title", "搜索")
         "home_sidebar_settings" -> tr("home_sidebar", "首页侧边栏")
         "desktop_widget_settings" -> tr("desktop_widgets", "桌面小部件")
@@ -2489,6 +2501,7 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
                 CloudSettingsPage(model, contentPadding, open)
             }
             "local_settings" -> LocalSettingsPage(model, contentPadding)
+            "aggregate_settings" -> AggregateSettingsPage(model, contentPadding)
             "search_settings" -> SearchSettingsPage(model, contentPadding)
             "home_sidebar_settings" -> HomeSidebarSettingsPage(model, contentPadding)
             "desktop_widget_settings" -> DesktopWidgetSettingsPage(model, contentPadding, widgetTierTab)
@@ -2672,6 +2685,7 @@ internal fun bottomNavigationTabLabel(tab: BottomNavigationTab): String = when (
     BottomNavigationTab.LOCAL -> tr("local", "本地")
     BottomNavigationTab.MY -> tr("my", "我的")
     BottomNavigationTab.GUESS -> tr("heartbeat", "心动")
+    BottomNavigationTab.AGGREGATE -> tr("aggregate", "聚合")
 }
 
 @Composable

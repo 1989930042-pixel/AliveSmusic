@@ -227,6 +227,10 @@ fun SettingsPage(
                     startAction = iconSlot(MiuixIcons.Symbol.MyDevice.toImageVector(), hyperGreen),
                 ) { open("local_settings") }
                 Preference(
+                    title = tr("aggregate_page", "聚合页"),
+                    startAction = iconSlot(MiuixIcons.Symbol.Audio.toImageVector(), hyperPurple),
+                ) { open("aggregate_settings") }
+                Preference(
                     title = tr("category_search_title", "搜索"),
                     startAction = iconSlot(MiuixIcons.Symbol.Search.toImageVector(), hyperYellow),
                 ) { open("search_settings") }

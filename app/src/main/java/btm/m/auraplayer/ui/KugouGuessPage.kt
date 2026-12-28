@@ -60,8 +60,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 心动：酷狗个性化推荐歌曲，支持全部播放、随机播放与换一批。 */
 @Composable
-internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues) {
+internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues, onLogin: () -> Unit = {}) {
     LaunchedEffect(model.cloudEnabled) { model.refreshKugouGuess() }
+    LaunchedEffect(model.account?.userId, model.cloudEnabled) {
+        if (model.cloudEnabled && model.account != null) model.refreshRoamingPreview()
+    }
     // 和收藏页一样把列表滚动交给页面级 ScrollBehavior，大标题才会跟着收成顶栏小标题。
     val pageScroll = LocalPageScroll.current
     val haptics = LocalHapticFeedback.current
@@ -161,6 +164,14 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues) {
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        item("heartbeat_personal_fm_kugou") {
+            PersonalFmHomeCardSection(
+                model = model,
+                horizontalPadding = 18.dp,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp),
+                onLoginNeeded = onLogin,
+            )
+        }
         item("guess_header") {
             Column(
                 Modifier

@@ -177,9 +177,7 @@ internal fun CloudHomePage(
     }
     val spotlightCards = rememberSpotlightCards(model, user != null, feature, radar)
     // 私人FM：单独的提取色玻璃卡分区（排序页可隐藏/移动）；未登录时不显示。
-    // 预览曲的封面与取色预热完成（visualReady）后才挂真实卡片，避免卡片先用默认主题/占位图合成、
-    // 揭罩后再补图或整卡变色；预热期间显示同尺寸占位骨架，由冷启动遮罩盖住。
-    val personalFmSong = if (user != null && model.roamingPreviewVisualReady) model.roamingPreviewSong else null
+    // 卡片本体抽到 PersonalFmHomeCardSection，心动页顶部复用同一份样式与播放状态。
     // 随手播放：从本地歌库随机抽 5 首，点击任意一张即把整组作为队列播放；换一批只换随机种子。
     var shuffleSeed by remember { mutableIntStateOf(kotlin.random.Random.nextInt()) }
     val shuffleSongs = remember(model.songs, shuffleSeed) { pickShuffleSongs(model.songs, 5, shuffleSeed) }
@@ -260,37 +258,11 @@ internal fun CloudHomePage(
                     )
                 }
                 "personal_fm" -> item("personal_fm", contentType = "home_personal_fm") {
-                    // 漫游(FM)进行中时卡片跟随当前播放歌曲，否则展示预览曲。任一音源的私人FM在播都算进行中，
-                    // 避免跨音源首页/恢复会话后误判为未开始而重建队列从头播。
-                    val fmActive = model.roamingActiveProvider != null
-                    val fmSong: Song? = if (fmActive) model.current ?: personalFmSong else personalFmSong
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (showTitle) {
-                            Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
-                                CloudHomeHeader(tr("personal_fm", "私人FM"))
-                            }
-                        }
-                        Crossfade(
-                            targetState = fmSong != null,
-                            animationSpec = tween(100, easing = FastOutSlowInEasing),
-                            label = "fmCardReady",
-                            modifier = Modifier.padding(horizontal = itemHorizontalPadding),
-                        ) { ready ->
-                            val song = fmSong
-                            if (ready && song != null) {
-                                PersonalFmGlassCard(
-                                    model = model,
-                                    song = song,
-                                    fmActive = fmActive,
-                                    artworkUriOverride = model.roamingPreviewArtworkLocalUri
-                                        .takeIf { song.key == model.roamingPreviewSong?.key },
-                                    onStart = { model.startRoamingMode() },
-                                )
-                            } else {
-                                PersonalFmGlassCardPlaceholder(onClick = { model.startRoamingMode() })
-                            }
-                        }
-                    }
+                    PersonalFmHomeCardSection(
+                        model = model,
+                        horizontalPadding = itemHorizontalPadding,
+                        showTitle = showTitle,
+                    )
                 }
                 "shuffle_pick" -> item("shuffle_pick", contentType = "home_shuffle_pick") {
                     ShufflePickSection(
@@ -2695,6 +2667,50 @@ private fun PersonalFmGlassCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** 首页私人 FM 提取色玻璃卡分区；心动页顶部直接复用同一份实现，保持样式与播放状态一致。 */
+@Composable
+internal fun PersonalFmHomeCardSection(
+    model: AuraViewModel,
+    horizontalPadding: Dp,
+    modifier: Modifier = Modifier,
+    showTitle: Boolean = false,
+    onLoginNeeded: (() -> Unit)? = null,
+) {
+    val fmActive = model.roamingActiveProvider != null
+    val previewSong = if (model.account != null && model.roamingPreviewVisualReady) model.roamingPreviewSong else null
+    val fmSong: Song? = if (fmActive) model.current ?: previewSong else previewSong
+    val start: () -> Unit = {
+        if (model.account == null && onLoginNeeded != null) onLoginNeeded() else model.startRoamingMode()
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (showTitle) {
+            Box(Modifier.padding(horizontal = horizontalPadding)) {
+                CloudHomeHeader(tr("personal_fm", "私人FM"))
+            }
+        }
+        Crossfade(
+            targetState = fmSong != null,
+            animationSpec = tween(100, easing = FastOutSlowInEasing),
+            label = "fmCardReady",
+            modifier = Modifier.padding(horizontal = horizontalPadding),
+        ) { ready ->
+            val song = fmSong
+            if (ready && song != null) {
+                PersonalFmGlassCard(
+                    model = model,
+                    song = song,
+                    fmActive = fmActive,
+                    artworkUriOverride = model.roamingPreviewArtworkLocalUri
+                        .takeIf { song.key == model.roamingPreviewSong?.key },
+                    onStart = start,
+                )
+            } else {
+                PersonalFmGlassCardPlaceholder(onClick = start)
             }
         }
     }

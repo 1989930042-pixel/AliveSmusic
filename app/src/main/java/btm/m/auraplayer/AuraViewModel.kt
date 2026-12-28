@@ -80,6 +80,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val app = application as AuraApplication
+    val aggregate get() = app.aggregate
     val settings get() = app.settings
     val history get() = app.history
     val lyricBookmarks get() = app.lyricBookmarks
@@ -1608,7 +1609,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         notifyNotificationControlsChanged()
         kugouLikedSongs = if (liked) listOf(song) + kugouLikedSongs.filterNot { it.kugouHash == hash }
         else kugouLikedSongs.filterNot { it.kugouHash == hash }
-        // 已打开（或缓存在内存里）的「我喜欢」歌单页同步这条变更，避免要退出重进才看到新歌。
+        if (settings.value.aggregateAutoCollectSongs) aggregate.setFavoriteSong(song, liked)
+        // 已打开（或缓存在内存里的）「我喜欢」歌单页同步这条变更，避免要退出重进才看到新歌。
         syncKugouLikedContent(song, hash, liked)
         // 重新收藏会生成新的歌单记录，旧 fileid 随之作废（沿用会静默删不掉）。
         // 取消收藏正相反：手里这个 fileid 还生效，直接带上就能删，省掉一次全量反查。
@@ -5983,7 +5985,13 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun toggleFavorite(song: Song) {
         if (song.isKugou) { setKugouLiked(song, song.kugouHash !in kugouLikedHashes); return }
-        if (!song.netease) { history.toggle(song); notifyNotificationControlsChanged(); return }
+        if (!song.netease) {
+            val like = song.key !in history.favorites()
+            history.toggle(song)
+            if (settings.value.aggregateAutoCollectSongs) aggregate.setFavoriteSong(song, like)
+            notifyNotificationControlsChanged()
+            return
+        }
         val user = account ?: run { error = tr("login_required", "请先登录网易云音乐"); return }
         if (!liking.add(song.id)) return
         val generation = cloudGeneration
@@ -5994,6 +6002,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 if (!cloudLikesReady) { cloudLikedIds = app.api.likedSongIds(user.userId); cloudLikesReady = true }
                 if (generation != cloudGeneration || account?.userId != user.userId) return@launch
                 val like = song.id !in cloudLikedIds
+                if (settings.value.aggregateAutoCollectSongs) aggregate.setFavoriteSong(song, like)
                 app.api.likeSong(song.id, like)
                 if (generation != cloudGeneration || account?.userId != user.userId) return@launch
                 cloudLikedIds = if (like) cloudLikedIds + song.id else cloudLikedIds - song.id
@@ -7670,6 +7679,32 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val key = collection.key
         val target = !isAlbumFavorite(key, albumId, isQq, isKugou)
+        if (settings.value.aggregateAutoCollectAlbums) {
+            // 聚合页的收藏专辑是本地快照：点星标即收录/移除，不等云端接口结果，
+            // 这样即使是官方不支持收藏同步的音源或账号，也能保留在聚合页。
+            val provider = when {
+                isKugou -> PROVIDER_KUGOU
+                isQq -> PROVIDER_QQ
+                else -> tracks.firstOrNull()?.provider.orEmpty()
+            }
+            val remote = collectionDestinations.values.firstOrNull { it.collection.key == key }?.cloud?.remoteId
+                ?.takeIf(String::isNotBlank)
+                ?: tracks.firstOrNull()?.albumRemoteId.orEmpty()
+            val artist = tracks.firstOrNull()?.artist?.takeIf(String::isNotBlank)
+                ?: collection.subtitle.substringBefore(" · ").takeIf { it != collection.title }.orEmpty()
+            val snapshot = CatalogAlbum(
+                id = albumId,
+                title = collection.title,
+                artwork = collection.artwork.ifBlank { tracks.firstOrNull()?.artwork.orEmpty() },
+                artistId = tracks.firstOrNull()?.artistId ?: 0L,
+                artist = artist,
+                count = tracks.size,
+                tracks = tracks,
+                provider = provider,
+                remoteId = remote,
+            )
+            app.aggregate.setCollectedAlbum(key, snapshot, tracks, target)
+        }
         if (!isQq && !isKugou && albumId > 0L && account != null && cloudEnabled) {
             if (!subscribingAlbums.add(key)) return
             val generation = cloudGeneration
@@ -9027,6 +9062,340 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             qqSessionExpired = false
         }
     }
+    // ── 聚合页：本地跨音源收藏 / 自建歌单 / 一键导入 ──────────────────────────────
+    var aggregateImportRunning by mutableStateOf(false); private set
+    var aggregateImportStatus by mutableStateOf(""); private set
+
+    /** 聚合页本地收藏歌单的来源键；直接复用收藏页的 collectionKey，便于星标状态对应。 */
+    fun aggregatePlaylistEntry(
+        key: String,
+        playlist: CloudPlaylist,
+        tracks: List<Song>,
+        createdAt: Long = System.currentTimeMillis(),
+    ): AggregatePlaylist {
+        val distinct = tracks.distinctBy { it.key }
+        return AggregatePlaylist(
+            id = key,
+            name = playlist.name,
+            artwork = playlist.artwork.ifBlank { distinct.firstOrNull()?.artwork.orEmpty() },
+            songs = distinct,
+            provider = playlist.provider,
+            cloudId = playlist.id,
+            remoteId = playlist.remoteId,
+            sourceKey = key,
+            playableCount = playlist.count,
+            createdAt = createdAt,
+        )
+    }
+
+    fun isAggregatePlaylistCollected(key: String): Boolean =
+        aggregate.isPlaylistCollected(key)
+
+    fun toggleAggregatePlaylistCollect(key: String, playlist: CloudPlaylist, tracks: List<Song>) {
+        val collected = aggregate.isPlaylistCollected(key)
+        aggregate.setCollectedPlaylist(aggregatePlaylistEntry(key, playlist, tracks), !collected)
+    }
+
+    fun setAggregatePlaylistCollected(key: String, playlist: CloudPlaylist, tracks: List<Song>, collected: Boolean) {
+        aggregate.setCollectedPlaylist(aggregatePlaylistEntry(key, playlist, tracks), collected)
+    }
+
+    fun openAggregateFavoriteSongs() {
+        val tracks = aggregate.favoriteSongs()
+        registerSongs(tracks)
+        openCollection(MusicCollection("aggregate:favorites", tr("aggregate_local_favorites", "本地收藏"), "", tracks, tracks.firstOrNull()?.artwork.orEmpty()))
+    }
+
+    fun openAggregatePlaylist(entry: AggregatePlaylist, created: Boolean = false) {
+        val tracks = entry.songs
+        if (created || tracks.isNotEmpty() || entry.cloudId <= 0L || !cloudEnabled) {
+            registerSongs(tracks)
+            openCollection(
+                MusicCollection(
+                    "aggregate:${if (created) "created" else "collected"}:${entry.id}",
+                    entry.name,
+                    "",
+                    tracks,
+                    entry.artwork.ifBlank { tracks.firstOrNull()?.artwork.orEmpty() },
+                ),
+            )
+        } else {
+            openCloudPlaylist(
+                CloudPlaylist(
+                    id = entry.cloudId,
+                    name = entry.name,
+                    count = entry.playableCount,
+                    artwork = entry.artwork,
+                    provider = entry.provider,
+                    remoteId = entry.remoteId,
+                ),
+            )
+        }
+    }
+
+    fun openAggregateAlbum(entry: AggregateAlbum) {
+        val tracks = entry.songs.ifEmpty { entry.album.tracks }
+        if (tracks.isNotEmpty()) {
+            registerSongs(tracks)
+            openCollection(
+                MusicCollection(
+                    "aggregate:album:${entry.key}",
+                    entry.album.title,
+                    entry.album.artist,
+                    tracks,
+                    entry.album.artwork.ifBlank { tracks.firstOrNull()?.artwork.orEmpty() },
+                ),
+            )
+        } else {
+            openCatalogAlbum(entry.album)
+        }
+    }
+
+    private fun resolveSongForAggregate(key: String): Song? {
+        knownSongs[key]?.let { return it }
+        songs.firstOrNull { it.key == key }?.let { return it }
+        kugouLikedSongs.firstOrNull { it.key == key }?.let { return it }
+        neteaseLikedCache.firstOrNull { it.key == key }?.let { return it }
+        cloudContents.values.forEach { content -> content.songs.firstOrNull { it.key == key }?.let { return it } }
+        collectionDestinations.values.forEach { dest ->
+            dest.collection.songs.firstOrNull { it.key == key }?.let { return it }
+            dest.cloud?.songs?.firstOrNull { it.key == key }?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun fetchAllPlaylistSongsForAggregate(playlist: CloudPlaylist): List<Song> {
+        val content = CloudPlaylistContent(playlist, source = "playlist").apply {
+            offset = 0
+            hasMore = true
+            pagingPrepared = true
+            reversedPaging = false
+        }
+        val out = LinkedHashMap<String, Song>()
+        var pages = 0
+        while (pages < 40) {
+            currentCoroutineContext().ensureActive()
+            val page = fetchCloudPlaylistSongsPage(content, refresh = false)
+            if (page.items.isEmpty()) break
+            page.items.forEach { out.putIfAbsent(it.key, it) }
+            pages++
+            if (!page.hasMore) break
+            val next = page.nextOffset
+            if (next <= content.offset) break
+            content.offset = next
+        }
+        return out.values.toList()
+    }
+
+    private suspend fun fetchAlbumTracksForAggregate(album: CatalogAlbum): List<Song> = try {
+        when (album.provider) {
+            PROVIDER_QQ -> app.qq.albumTracks(album.remoteId.ifBlank { album.id.toString() })
+            PROVIDER_KUGOU -> app.kugou.albumSongs(album.remoteId.ifBlank { album.id.toString() }, 1, 50).items.map { it.toSong() }
+            "", "netease" -> if (album.id > 0L) app.api.albumTracks(album.id) else album.tracks
+            else -> album.tracks
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        album.tracks
+    }
+
+    /** 聚合导入的超时保护：吞掉普通异常与单次超时，但外部协程取消仍继续向上传播。 */
+    private suspend fun <T> withAggregateTimeoutOrNull(timeoutMs: Long, block: suspend () -> T): T? = try {
+        withTimeoutOrNull(timeoutMs) { block() }
+    } catch (e: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        null
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun isAggregateCreatedCloudPlaylist(playlist: CloudPlaylist): Boolean = when (playlist.provider) {
+        PROVIDER_KUGOU -> isKugouOwnPlaylist(playlist)
+        PROVIDER_QQ -> qqAccount?.let { it.userId > 0L && playlist.creatorId == it.userId } == true ||
+            app.qq.userUin().toLongOrNull()?.let { it > 0L && playlist.creatorId == it } == true ||
+            isQqOwnPlaylist(playlist)
+        "", "netease" -> account?.let { it.userId > 0L && playlist.creatorId == it.userId } == true
+        PROVIDER_BILIBILI -> false
+        else -> isExtraMusicProvider(playlist.provider)
+    }
+
+    private fun aggregateAlbumKey(album: CatalogAlbum): String {
+        val idPart = album.id.takeIf { it > 0L }?.toString()?.ifBlank { null } ?: album.remoteId
+        return when (album.provider) {
+            PROVIDER_QQ -> "cloud:album:qq:$idPart"
+            PROVIDER_KUGOU -> "cloud:album:kugou:$idPart"
+            "", "netease" -> "cloud:album:$idPart"
+            else -> "cloud:${album.provider}:album:$idPart"
+        }.ifBlank { "aggregate:album:${album.title.hashCode()}" }
+    }
+
+    /** 把收藏页可见的各音源收藏歌曲、歌单与专辑一键汇入聚合页本地资料库。 */
+    fun importFavoritesIntoAggregate() {
+        if (aggregateImportRunning) return
+        aggregateImportRunning = true
+        aggregateImportStatus = tr("aggregate_importing", "正在整理各音源收藏…")
+        viewModelScope.launch {
+            var songAdded = 0
+            var createdAdded = 0
+            var collectedAdded = 0
+            var albumAdded = 0
+            try {
+                val likedSongs = LinkedHashMap<String, Song>()
+                fun addLiked(song: Song?) {
+                    if (song != null && song.key.isNotBlank()) likedSongs.putIfAbsent(song.key, song)
+                }
+                // 1. 本地星标（QQ / B 站 / 汽水 / 波点 / 酷我 / 本地歌曲等）
+                history.favorites().forEach { addLiked(resolveSongForAggregate(it)) }
+
+                // 2. 酷狗「我喜欢」
+                if (cloudEnabled && app.kugouCookie.isNotBlank()) {
+                    if (kugouPlaylists.isEmpty()) {
+                        refreshKugou(force = false)
+                        withTimeoutOrNull(7000L) { kugouJob?.join() }
+                    }
+                    refreshKugouLiked(force = true)
+                    withTimeoutOrNull(7000L) { kugouLikedJob?.join() }
+                    kugouLikedSongs.forEach(::addLiked)
+                    if (kugouLikedHashes.isNotEmpty()) {
+                        knownSongs.values.filter { it.isKugou && it.kugouHash in kugouLikedHashes }.forEach(::addLiked)
+                    }
+                }
+
+                // 3. 网易云「我喜欢的音乐」
+                var neteaseLiked: CloudPlaylist? = null
+                if (cloudEnabled && account != null) {
+                    val user = account ?: return@launch
+                    if (cloudPlaylists.isEmpty()) {
+                        loadCloudPlaylists(reset = true)
+                        withTimeoutOrNull(7000L) { cloudPlaylistJob?.join() }
+                    }
+                    neteaseLiked = cloudPlaylists.firstOrNull { it.specialType == 5 && it.creatorId == user.userId }
+                        ?: cloudPlaylists.firstOrNull { it.specialType == 5 }
+                        ?: withAggregateTimeoutOrNull(7000L) { app.api.playlists(user.userId) }
+                            ?.items?.firstOrNull { it.specialType == 5 && it.creatorId == user.userId }
+                    neteaseLikedCache.forEach(::addLiked)
+                }
+
+                // 4. QQ 音乐「我喜欢」
+                var qqLiked: CloudPlaylist? = null
+                if (cloudEnabled && (qqAccount != null || app.qqCookie.isNotBlank() || app.qq.userUin().isNotBlank())) {
+                    if (qqPlaylists.isEmpty()) {
+                        refreshQq()
+                        withTimeoutOrNull(7000L) { qqJob?.join() }
+                    }
+                    qqLiked = qqPlaylists.firstOrNull { it.specialType == 5 }
+                }
+
+                val semaphore = Semaphore(3)
+                suspend fun fetchLiked(playlist: CloudPlaylist?): List<Song> {
+                    if (playlist == null) return emptyList()
+                    return withAggregateTimeoutOrNull(9000L) { fetchAllPlaylistSongsForAggregate(playlist) }.orEmpty()
+                }
+                val neteaseSongsDeferred = async { fetchLiked(neteaseLiked) }
+                val qqSongsDeferred = async { fetchLiked(qqLiked) }
+                neteaseSongsDeferred.await().forEach(::addLiked)
+                qqSongsDeferred.await().forEach(::addLiked)
+
+                songAdded = aggregate.addFavoriteSongs(likedSongs.values.toList())
+
+                // 5. 歌单：各已登录/已加载音源的歌单都纳入；自建归入自建，收藏归入收藏。
+                val createdSources = mutableListOf<CloudPlaylist>()
+                val collectedSources = mutableListOf<CloudPlaylist>()
+                fun takePlaylists(list: List<CloudPlaylist>) {
+                    list.filter { it.specialType != 5 }.distinctBy { collectionKeyOf(it) }.forEach { playlist ->
+                        if (isAggregateCreatedCloudPlaylist(playlist)) createdSources += playlist else collectedSources += playlist
+                    }
+                }
+                if (cloudEnabled) {
+                    if (account != null) takePlaylists(cloudPlaylists)
+                    if (qqAccount != null || app.qqCookie.isNotBlank() || app.qq.userUin().isNotBlank()) takePlaylists(qqPlaylists)
+                    if (app.kugouCookie.isNotBlank()) takePlaylists(kugouPlaylists)
+                    if (bilibiliAccount != null || app.bilibiliCookie.isNotBlank()) {
+                        if (bilibiliPlaylists.isEmpty()) {
+                            refreshBilibiliFavorites()
+                            withTimeoutOrNull(7000L) { bilibiliPlaylistsJob?.join() }
+                        }
+                        takePlaylists(bilibiliPlaylists)
+                    }
+                    for (provider in EXTRA_MUSIC_PROVIDERS) {
+                        if (extraPlaylists[provider].isNullOrEmpty() && (extraAccounts[provider] != null || extraCatalogs[provider].isNullOrEmpty())) {
+                            refreshExtraPlaylists(provider)
+                            withTimeoutOrNull(7000L) { extraPlaylistsJobs[provider]?.join() }
+                        }
+                        takePlaylists(extraPlaylists[provider].orEmpty())
+                    }
+                }
+
+                val buildPlaylistEntries: suspend (List<CloudPlaylist>, Boolean) -> List<AggregatePlaylist> = { sources, created ->
+                    coroutineScope {
+                        sources.map { playlist ->
+                            async {
+                                semaphore.withPermit {
+                                    val key = collectionKeyOf(playlist)
+                                    val cached = cloudContents[contentKey(playlist)]?.songs.orEmpty()
+                                    val fetched = withAggregateTimeoutOrNull(9000L) {
+                                        fetchAllPlaylistSongsForAggregate(playlist)
+                                    }.orEmpty().ifEmpty { cached }
+                                    val base = aggregatePlaylistEntry(key, playlist, fetched)
+                                    if (created) base.copy(id = "imported:$key") else base
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                }
+
+                val createdEntries = buildPlaylistEntries(createdSources, true)
+                val collectedEntries = buildPlaylistEntries(collectedSources, false)
+                createdAdded = aggregate.importCreatedPlaylists(createdEntries)
+                collectedAdded = aggregate.importCollectedPlaylists(collectedEntries)
+
+                // 6. 收藏专辑：网易云/QQ/酷狗订阅与历史本地收藏一起汇入。
+                val albumMap = LinkedHashMap<String, CatalogAlbum>()
+                fun addAlbum(album: CatalogAlbum?) {
+                    if (album == null || album.title.isBlank()) return
+                    val key = aggregateAlbumKey(album)
+                    val previous = albumMap[key]
+                    albumMap[key] = if (previous == null) album else album.copy(
+                        tracks = album.tracks.ifEmpty { previous.tracks },
+                        artwork = album.artwork.ifBlank { previous.artwork },
+                    )
+                }
+                if (cloudEnabled) {
+                    if (account != null) subscribedAlbums.forEach(::addAlbum)
+                    if (qqAccount != null || app.qqCookie.isNotBlank() || app.qq.userUin().isNotBlank()) qqSubscribedAlbums.forEach(::addAlbum)
+                    if (app.kugouCookie.isNotBlank()) kugouSubscribedAlbums.forEach(::addAlbum)
+                }
+                localFavoriteAlbums.forEach(::addAlbum)
+
+                val albumEntries = albumMap.map { (key, album) ->
+                    async {
+                        semaphore.withPermit {
+                            val tracks = if (album.tracks.isNotEmpty()) album.tracks else withAggregateTimeoutOrNull(8000L) {
+                                fetchAlbumTracksForAggregate(album)
+                            }.orEmpty()
+                            registerSongs(tracks)
+                            AggregateAlbum(key, album.copy(tracks = tracks, count = album.count.takeIf { it > 0 } ?: tracks.size), tracks)
+                        }
+                    }
+                }.awaitAll()
+                albumAdded = aggregate.importCollectedAlbums(albumEntries)
+
+                aggregateImportStatus = tr(
+                    "aggregate_import_done",
+                    "导入完成：新增 %d 首歌曲、%d 个歌单、%d 张专辑",
+                ).format(songAdded, createdAdded + collectedAdded, albumAdded)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                aggregateImportStatus = tr("aggregate_import_failed", "导入失败，请检查网络后重试")
+                error = tr("aggregate_import_failed", "导入失败，请检查网络后重试")
+            } finally {
+                aggregateImportRunning = false
+            }
+        }
+    }
+
     private fun clearCloudQueue() {
         roamingSessionStore.clearAll()
         roamingPreviewJob?.cancel(); roamingPreviewJob = null

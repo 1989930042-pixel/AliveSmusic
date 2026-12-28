@@ -195,7 +195,10 @@ class KugouApi(
             "SongName", "songname", "song_name", "songName", "title", "originalNameCn",
             "FileName", "filename", "audio_name", "audioName",
             "song_title", "songTitle", "songtitle", "audio_title", "title_name",
-            "remark", "name",
+            // `/playlist/track/all` 的推荐歌单行只给 name（"歌手 - 原始歌名"）和 remark
+            // （中文译名/备注，如 name=Ne-Yo - So Sick、remark=受不了），remark 必须靠后，
+            // 否则会把 remark 里的中文译名当成歌名。
+            "name", "remark",
         )
 
         /**

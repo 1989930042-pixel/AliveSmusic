@@ -70,7 +70,7 @@ internal fun heartbeatSource(model: AuraViewModel): String {
 @Composable
 internal fun HeartbeatPage(model: AuraViewModel, padding: PaddingValues, open: (String) -> Unit) {
     when (heartbeatSource(model)) {
-        "kugou" -> KugouGuessPage(model, padding)
+        "kugou" -> KugouGuessPage(model, padding, onLogin = { open("login") })
         "qq" -> SourceHeartbeatPage(model, padding, source = "qq", onLogin = { open("qq_login") })
         else -> SourceHeartbeatPage(model, padding, source = "netease", onLogin = { open("login") })
     }
@@ -135,6 +135,9 @@ private fun SourceHeartbeatPage(
         model.qqAccount?.userId ?: if (model.app.qqCookie.isNotBlank()) 1L else 0L
     } else {
         model.account?.userId ?: 0L
+    }
+    LaunchedEffect(model.account?.userId, model.cloudEnabled) {
+        if (model.cloudEnabled && model.account != null) model.refreshRoamingPreview()
     }
     LaunchedEffect(source, sessionKey, state.batch) {
         if (!loggedIn) {
@@ -267,6 +270,14 @@ private fun SourceHeartbeatPage(
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        item("heartbeat_personal_fm_$source") {
+            PersonalFmHomeCardSection(
+                model = model,
+                horizontalPadding = 18.dp,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp),
+                onLoginNeeded = onLogin,
+            )
+        }
         item("heartbeat_header_$source") {
             Column(
                 Modifier
