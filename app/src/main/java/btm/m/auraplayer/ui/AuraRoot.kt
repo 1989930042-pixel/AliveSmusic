@@ -115,6 +115,7 @@ import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Image as ImageSymbol
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.icon.symbol.UploadCloud
@@ -1203,11 +1204,9 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                 else -> 112
                             }
                             val contentPadding = auraContentPadding(padding, chromeSpace + settings.navigationOffsetDp.coerceAtLeast(0))
-                            val homeContentPadding = if (immersiveHomeBanner) {
-                                PaddingValues(bottom = contentPadding.calculateBottomPadding())
-                            } else {
-                                contentPadding
-                            }
+                            // 首页各横幅样式统一使用全宽列表容器，由各分区自己的 itemHorizontalPadding / rowContentPadding
+                            // 控制左右内距，避免沉浸玻璃与玻璃海报及其他样式里外双重边距不一致。
+                            val homeContentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding())
                             // 首页内容整体上提一点，搜索框与卡片不要压着状态栏。
                             val immersiveTop = if (immersiveHomeBanner) {
                                 (padding.calculateTopPadding() - 20.dp).coerceAtLeast(0.dp)
@@ -1808,6 +1807,7 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
     var widgetTierTab by rememberSaveable { mutableIntStateOf(3) }
     var reportTab by rememberSaveable { mutableIntStateOf(0) }
     var reportRefreshNonce by rememberSaveable { mutableIntStateOf(0) }
+    var listeningStatsPosterRequest by rememberSaveable { mutableIntStateOf(0) }
     var chartsTab by rememberSaveable { mutableIntStateOf(0) }
     var qqChartsTab by rememberSaveable { mutableIntStateOf(0) }
     var purchasedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -2165,6 +2165,10 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
                 GlassToolbarIconButton(MiuixIcons.Symbol.Refresh.toImageVector(), tr("refresh", "刷新")) { model.refreshQq() }
             } else if (page == "kugou_purchased") {
                 GlassToolbarIconButton(MiuixIcons.Symbol.Refresh.toImageVector(), tr("refresh", "刷新")) { model.refreshKugou() }
+            } else if (page == "listening_stats") {
+                GlassToolbarIconButton(MiuixIcons.Symbol.ImageSymbol.toImageVector(), tr("stats_poster_action", "生成海报")) {
+                    listeningStatsPosterRequest++
+                }
             } else if (playlistPage && effectiveCollection != null) {
                 if (selectCloudUploadFiles != null && model.cloudEnabled &&
                     model.account != null && model.neteaseCloudUploadProgress == null
@@ -2508,7 +2512,12 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
             "kugou_charts" -> CloudChartsPage(model, contentPadding, kugouChartsTab, isKugou = true)
             "cloud_follows" -> CloudFollowsPage(model, contentPadding)
             "cloud_report" -> NeteaseListenReportPage(model, contentPadding, reportTab, reportRefreshNonce) { open("login") }
-            "listening_stats" -> ListeningStatsPage(model, contentPadding)
+            "listening_stats" -> ListeningStatsPage(
+                model = model,
+                padding = contentPadding,
+                posterRequest = listeningStatsPosterRequest,
+                onPosterRequestConsumed = { listeningStatsPosterRequest = 0 },
+            )
             "cloud_purchased" -> CloudPurchasedPage(model, contentPadding, purchasedTab, isQq = false)
             "qq_purchased" -> CloudPurchasedPage(model, contentPadding, qqPurchasedTab, isQq = true)
             "kugou_purchased" -> CloudPurchasedPage(model, contentPadding, kugouPurchasedTab, isKugou = true)

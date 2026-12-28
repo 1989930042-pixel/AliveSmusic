@@ -385,20 +385,21 @@ internal fun HomeProfileHeader(
         isTablet = layout.tablet,
         immersiveTopPaddingDp = immersiveTopPadding.value,
     )
+    val headerStartPad = if (contentStartInset > 0.dp) contentStartInset else pageMargin
     when (bannerStyle) {
         LocalBannerStyle.NONE -> HomeProfileRow(
                     listening = listening,
             avatarUri = avatarUri,
             displayName = displayName,
             signature = signature,
-            modifier = Modifier.fillMaxWidth().padding(start = contentStartInset).padding(top = 16.dp, bottom = 8.dp).then(clickModifier).then(seamlessModifier),
+            modifier = Modifier.fillMaxWidth().padding(start = headerStartPad, end = pageMargin).padding(top = 16.dp, bottom = 8.dp).then(clickModifier).then(seamlessModifier),
         )
         LocalBannerStyle.ROUNDED_CARD -> {
             val darkBanner = bannerUri.isNotBlank()
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = contentStartInset)
+                    .padding(start = headerStartPad, end = pageMargin)
                     .padding(top = 8.dp, bottom = 4.dp)
                     .heightIn(min = adaptiveHeight)
                     .clip(RoundedCornerShape(22.5.dp))
@@ -536,7 +537,7 @@ internal fun HomeProfileHeader(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = contentStartInset)
+                    .padding(start = headerStartPad, end = pageMargin)
                     .padding(top = 8.dp, bottom = 4.dp)
                     .heightIn(min = adaptiveHeight)
                     .clip(RoundedCornerShape(24.dp))
@@ -592,7 +593,7 @@ internal fun HomeProfileHeader(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = contentStartInset)
+                    .padding(start = headerStartPad, end = pageMargin)
                     .padding(top = 8.dp, bottom = 4.dp)
                     .heightIn(min = adaptiveHeight)
                     .clip(RoundedCornerShape(22.5.dp))

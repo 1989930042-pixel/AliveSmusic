@@ -370,7 +370,19 @@ private fun ProviderRow(
 
 @Composable
 private fun AccountCard(state: MyProviderState, open: (String) -> Unit) {
-    MyGlassCard(Modifier.fillMaxWidth().clickable { open(state.loginRoute) }) {
+    val cardStyle = LocalMyCardStyle.current
+    val seamless = rememberSeamlessCardSource(
+        cornerRadius = cardStyle.radius,
+        containerColor = MiuixTheme.colorScheme.surfaceContainer.copy(
+            alpha = if (MiuixTheme.colorScheme.surface.luminance() < 0.5f) 0.58f else 0.76f,
+        ),
+    )
+    MyGlassCard(
+        Modifier
+            .fillMaxWidth()
+            .then(seamless?.modifier ?: Modifier)
+            .clickable { seamless.runClick { open(state.loginRoute) } },
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,

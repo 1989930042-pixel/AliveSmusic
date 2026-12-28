@@ -137,7 +137,7 @@ private fun defaultPosterSections(config: HomeSidebarConfig): Set<SidebarPosterS
 }
 
 @Composable
-private fun sidebarPosterQualityLabel(quality: SidebarPosterQuality): String = when (quality) {
+internal fun sidebarPosterQualityLabel(quality: SidebarPosterQuality): String = when (quality) {
     SidebarPosterQuality.VERY_LOW -> tr("share_quality_very_low", "极低")
     SidebarPosterQuality.LOW -> tr("share_quality_low", "低")
     SidebarPosterQuality.STANDARD -> tr("sidebar_poster_quality_standard", "标准")
@@ -304,7 +304,7 @@ private fun rememberSidebarPosterPalette(
     }
 }
 
-private fun sanitizePosterUserName(rawName: String): String {
+internal fun sanitizePosterUserName(rawName: String): String {
     val trimmed = rawName.trim()
     if (trimmed.isBlank()) return ""
     if (trimmed.contains("aura player", ignoreCase = true) || trimmed.equals("aura", ignoreCase = true)) {
@@ -598,7 +598,7 @@ internal fun HomeSidebarPosterSheet(
  * native resolution into [posterLayer], and scales it visually to fit the sheet preview container.
  */
 @Composable
-private fun PosterVirtualPreviewHost(
+internal fun PosterVirtualPreviewHost(
     posterLayer: GraphicsLayer,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
@@ -1345,7 +1345,7 @@ private fun PosterEmptyCard(
     }
 }
 
-private suspend fun saveSidebarPosterToGallery(context: Context, bitmap: Bitmap): Boolean =
+internal suspend fun saveSidebarPosterToGallery(context: Context, bitmap: Bitmap): Boolean =
     withContext(Dispatchers.IO) {
         val fileName = "ListeningArchive_${System.currentTimeMillis()}.png"
         val values = ContentValues().apply {
@@ -1370,7 +1370,7 @@ private suspend fun saveSidebarPosterToGallery(context: Context, bitmap: Bitmap)
         }
     }
 
-private suspend fun shareSidebarPosterBitmap(context: Context, bitmap: Bitmap) {
+internal suspend fun shareSidebarPosterBitmap(context: Context, bitmap: Bitmap) {
     val file = withContext(Dispatchers.IO) {
         val dir = context.cacheDir.resolve("poster-share").apply { mkdirs() }
         dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 7L * 86400000 }?.forEach { it.delete() }
