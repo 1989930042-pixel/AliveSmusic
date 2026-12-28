@@ -256,6 +256,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     var smsRemaining by mutableIntStateOf(0); private set
     var current by mutableStateOf<Song?>(null); private set
     var playing by mutableStateOf(false); private set
+    /** 播放器真正进入 PLAYING（有声音输出）时为真；仅 playWhenReady 缓冲中仍为 false。 */
+    var audiblePlaying by mutableStateOf(false); private set
     var playbackRequested by mutableStateOf(false); private set
     val playbackPreferences = btm.m.auraplayer.playback.PlaybackPreferences(application)
     var neteaseQuality by mutableStateOf(playbackPreferences.neteaseQuality); private set
@@ -2228,6 +2230,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             playing = player.playWhenReady &&
                 player.playbackState != Player.STATE_ENDED &&
                 player.playbackState != Player.STATE_IDLE
+            audiblePlaying = player.isPlaying
             playbackRequested = player.playWhenReady && player.playbackState != Player.STATE_ENDED
             buffering = player.playbackState == Player.STATE_BUFFERING
             playbackSpeed = player.playbackParameters.speed
@@ -3843,10 +3846,22 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         bilibiliPlaylistsError = ""
         bilibiliPlaylistsJob = viewModelScope.launch {
             try {
-                val list = withContext(Dispatchers.IO) { app.bilibili.favoriteFolders(mid) }
+                // 不再请求容易失效的收藏夹列表接口，直接读取 B 站默认收藏夹（media_id = 用户 mid）。
+                val firstPage = withContext(Dispatchers.IO) { app.bilibili.favoriteItems(mid, 1, 1) }
                 ensureActive()
                 if (requestId != bilibiliPlaylistsRequestSeq) return@launch
-                bilibiliPlaylists = list
+                val count = firstPage.total.takeIf { it > 0 } ?: firstPage.items.size
+                bilibiliPlaylists = listOf(
+                    CloudPlaylist(
+                        id = mid,
+                        name = tr("bilibili_my_favorites", "我的收藏"),
+                        count = count,
+                        artwork = firstPage.items.firstOrNull()?.artwork.orEmpty(),
+                        creatorId = mid,
+                        provider = btm.m.auraplayer.data.PROVIDER_BILIBILI,
+                        remoteId = mid.toString(),
+                    ),
+                )
                 bilibiliPlaylistsFailed = false
                 bilibiliPlaylistsError = ""
             } catch (e: CancellationException) { throw e }
@@ -4185,6 +4200,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         // 否则要等 Media3 派发 onEvents 才变，暂停键看起来有延迟。
         if (player.playWhenReady) {
             playing = false
+            audiblePlaying = false
             playbackRequested = false
             player.pause()
         } else {
@@ -4205,6 +4221,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val player = controller ?: return
         if (player.playWhenReady || player.isPlaying) {
             playing = false
+            audiblePlaying = false
             playbackRequested = false
             player.pause()
         }

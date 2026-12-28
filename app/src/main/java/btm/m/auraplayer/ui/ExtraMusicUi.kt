@@ -276,7 +276,7 @@ private fun ExtraSongShelf(section: ExtraHomeSongSection, model: AuraViewModel) 
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
-        if (model.settings.value.homeCoverflowEnabled && section.songs.size > 1) {
+        if (section.songs.size > 1) {
             val preview = section.songs.take(20)
             HomeCoverflowStrip(
                 songs = preview,
@@ -410,7 +410,7 @@ internal fun ExtraHomePage(
                                 Text(subtitle, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             }
                             val rec = section.items.take(12)
-                            if (model.settings.value.homeCoverflowEnabled && rec.size > 1) {
+                            if (rec.size > 1) {
                                 HomeCoverflowPlaylistStrip(
                                     playlists = rec,
                                     model = model,

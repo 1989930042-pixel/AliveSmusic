@@ -82,6 +82,7 @@ import btm.m.auraplayer.data.CloudHomeItem
 import btm.m.auraplayer.data.HomeBackgroundStyle
 import btm.m.auraplayer.data.HomeBannerTarget
 import btm.m.auraplayer.data.HomeSectionTarget
+import btm.m.auraplayer.data.homeCoverflowKey
 import btm.m.auraplayer.data.LocalBannerStyle
 import btm.m.auraplayer.data.MusicCollection
 import btm.m.auraplayer.data.Song
@@ -321,6 +322,7 @@ internal fun CloudHomePage(
                         horizontalPadding = itemHorizontalPadding,
                         accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
                         showTitle = showTitle,
+                        coverflowEnabled = homeCoverflowKey(HomeSectionTarget.NETEASE, "singles") in model.settings.value.homeCoverflowSections,
                     )
                 }
                 "recent" -> item("recent", contentType = "home_recent") {
@@ -364,7 +366,7 @@ internal fun CloudHomePage(
                     }
                     item("recommend", contentType = "home_item_row") {
                         val rec = playlists.take(6)
-                        val coverflowEnabled = model.settings.value.homeCoverflowEnabled
+                        val coverflowEnabled = homeCoverflowKey(HomeSectionTarget.NETEASE, "recommend") in model.settings.value.homeCoverflowSections
                         if (coverflowEnabled && rec.size > 1) {
                             HomeCoverflowCloudItemStrip(
                                 items = rec,
@@ -522,6 +524,7 @@ private fun CloudSinglesSection(
     horizontalPadding: Dp = 0.dp,
     accentOverride: Color? = null,
     showTitle: Boolean = true,
+    coverflowEnabled: Boolean = true,
 ) {
     val tracks = state.tracks
     val loading = state.loading
@@ -584,7 +587,7 @@ private fun CloudSinglesSection(
                     accent = refreshTint,
                     subtitle = { it.artist },
                     resetKey = state.refresh,
-                    enabled = model.settings.value.homeCoverflowEnabled,
+                    enabled = coverflowEnabled,
                 ) { model.playFromListTap(tracks, it) }
             }
         }
@@ -728,11 +731,12 @@ internal fun QqHomePage(
                         horizontalPadding = itemHorizontalPadding,
                         accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
                         showTitle = showTitle,
+                        coverflowEnabled = homeCoverflowKey(HomeSectionTarget.QQ, "singles") in model.settings.value.homeCoverflowSections,
                     )
                 }
                 "playlists" -> if (recommended.isNotEmpty()) item("qq_playlists", contentType = "home_qq_playlists") {
                     val staggerPlayed = remember { mutableSetOf<String>() }
-                    val coverflowEnabled = model.settings.value.homeCoverflowEnabled
+                    val coverflowEnabled = homeCoverflowKey(HomeSectionTarget.QQ, "playlists") in model.settings.value.homeCoverflowSections
                     val rec = recommended.take(12)
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (showTitle) {
@@ -2173,7 +2177,7 @@ internal fun KugouHomePage(
                         }
                         if (daily.isNotEmpty()) {
                             val preview = daily.take(20)
-                            if (model.settings.value.homeCoverflowEnabled && preview.size > 1) {
+                            if (homeCoverflowKey(HomeSectionTarget.KUGOU, "daily_radar") in model.settings.value.homeCoverflowSections && preview.size > 1) {
                                 HomeCoverflowStrip(
                                     songs = preview,
                                     model = model,
@@ -2211,7 +2215,7 @@ internal fun KugouHomePage(
                         }
                         if (fresh.isNotEmpty()) {
                             val preview = fresh.take(20)
-                            if (model.settings.value.homeCoverflowEnabled && preview.size > 1) {
+                            if (homeCoverflowKey(HomeSectionTarget.KUGOU, "singles") in model.settings.value.homeCoverflowSections && preview.size > 1) {
                                 HomeCoverflowStrip(
                                     songs = preview,
                                     model = model,
@@ -2247,7 +2251,7 @@ internal fun KugouHomePage(
                         }
                         if (recommended.isNotEmpty()) {
                             val rec = recommended.take(12)
-                            if (model.settings.value.homeCoverflowEnabled && rec.size > 1) {
+                            if (homeCoverflowKey(HomeSectionTarget.KUGOU, "playlists") in model.settings.value.homeCoverflowSections && rec.size > 1) {
                                 HomeCoverflowPlaylistStrip(
                                     playlists = rec,
                                     model = model,

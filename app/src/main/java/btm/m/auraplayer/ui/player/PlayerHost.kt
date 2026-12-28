@@ -2,6 +2,7 @@
 package btm.m.auraplayer.ui.player
 
 import btm.m.auraplayer.ui.AuraMotion
+import btm.m.auraplayer.ui.statusCapsuleMaterial
 
 import btm.m.auraplayer.ui.WheelLazyColumn
 
@@ -409,12 +410,28 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     val setVideoFullscreen: (Boolean) -> Unit = remember(mainActivity) {
         { enabled -> mainActivity?.setVideoFullscreen(enabled) }
     }
-    BackHandler(enabled = videoFullscreen) { setVideoFullscreen(false) }
+    // 16:9 全屏共享元素转场：记录小封面在窗口里的真实矩形作为起点，全屏层内联覆盖并用进度驱动旋转放大。
+    val latestCoverWindowRect = remember { object { var value: Rect = Rect.Zero } }
+    var fullscreenSourceWindowRect by remember { mutableStateOf(Rect.Zero) }
+    var fullscreenHostWindowRect by remember { mutableStateOf(Rect.Zero) }
+    val fullscreenProgress = remember { Animatable(0f) }
+    var fullscreenClosing by remember { mutableStateOf(false) }
     DisposableEffect(mainActivity) {
         onDispose { mainActivity?.setVideoFullscreen(false) }
     }
     LaunchedEffect(open, videoFullscreen) {
-        if (!open && videoFullscreen) setVideoFullscreen(false)
+        if (!open && videoFullscreen) {
+            fullscreenProgress.snapTo(0f)
+            fullscreenClosing = false
+            setVideoFullscreen(false)
+        }
+    }
+    LaunchedEffect(videoFullscreen, song.isBilibili) {
+        if (videoFullscreen && !song.isBilibili) {
+            fullscreenProgress.snapTo(0f)
+            fullscreenClosing = false
+            setVideoFullscreen(false)
+        }
     }
     val mixVisual by model.app.auraMix.visual.collectAsState()
     var foreground by remember { mutableStateOf(false) }
@@ -423,6 +440,40 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         onPauseOrDispose { foreground = false }
     }
     val scope = rememberCoroutineScope()
+    val openVideoFullscreen: () -> Unit = {
+        if (!videoFullscreen) {
+            fullscreenSourceWindowRect = latestCoverWindowRect.value
+            fullscreenHostWindowRect = hostWindowRect
+            fullscreenClosing = false
+            setVideoFullscreen(true)
+        }
+    }
+    val closeVideoFullscreen: () -> Unit = {
+        if (videoFullscreen && !fullscreenClosing) {
+            // 退出前同步一遍当前封面矩形：全屏期间若设备方向变化，返回也能准确缩回当前封面。
+            if (latestCoverWindowRect.value.width > 1f) {
+                fullscreenSourceWindowRect = latestCoverWindowRect.value
+                fullscreenHostWindowRect = hostWindowRect
+            }
+            fullscreenClosing = true
+        }
+    }
+    LaunchedEffect(videoFullscreen, fullscreenClosing) {
+        if (!videoFullscreen) {
+            fullscreenClosing = false
+            fullscreenProgress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        if (fullscreenClosing) {
+            fullscreenProgress.animateTo(0f, AuraMotion.scaledTween(270, easing = FastOutSlowInEasing))
+            setVideoFullscreen(false)
+            fullscreenClosing = false
+        } else {
+            fullscreenProgress.snapTo(0f)
+            fullscreenProgress.animateTo(1f, AuraMotion.scaledTween(420, easing = FastOutSlowInEasing))
+        }
+    }
+    BackHandler(enabled = videoFullscreen) { closeVideoFullscreen() }
     val expansion = remember { Animatable(if (open) 1f else 0f) }
     // 默认不展开歌词；平板/横屏由下面的 railMorph 分支在每次展开时置 true，手机保持原状。
     var lyricsOpen by rememberSaveable { mutableStateOf(false) }
@@ -553,8 +604,8 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         else if (compactOpen) { lyricsOpen = false; queueOpen = false }
         else onOpenChange(false)
     }
-    BackHandler(open && !model.settings.value.predictive && !lyricMenuOpen && !actionsBusy && !shareOpening) { back() }
-    PredictiveBackHandler(enabled = open && model.settings.value.predictive && !lyricMenuOpen && !actionsBusy && !shareOpening && swipeDistance == 0f && !settlingSwipe) { events ->
+    BackHandler(open && !videoFullscreen && !model.settings.value.predictive && !lyricMenuOpen && !actionsBusy && !shareOpening) { back() }
+    PredictiveBackHandler(enabled = open && !videoFullscreen && model.settings.value.predictive && !lyricMenuOpen && !actionsBusy && !shareOpening && swipeDistance == 0f && !settlingSwipe) { events ->
         val secondary = compactOpen && !railMorph
         val target = if (secondary) lyricProgress else expansion
         val start = target.value
@@ -1213,7 +1264,8 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                         motionVideoPath = amMotionPath,
                         bilibiliCoverVideoUrl = bilibiliMotionUrl,
                         videoFullscreen = videoFullscreen,
-                        onToggleFullscreen = { setVideoFullscreen(!videoFullscreen) },
+                        onToggleFullscreen = openVideoFullscreen,
+                        onCoverRectChanged = { latestCoverWindowRect.value = it },
                         motionVideoAllowed = foreground && !shareActive,
                         prepareStage = prepareBackground && foreground && miniVisible,
                         hideWhenCollapsed = hideWhenCollapsed,
@@ -1357,11 +1409,16 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         }
     }
     if (videoFullscreen && song.isBilibili) {
-        FullscreenVideoOverlay(
+        BilibiliFullscreenVideoLayer(
             model = model,
+            song = song,
             videoUrl = bilibiliMotionUrl,
             loading = bilibiliMotionResolving,
-            onClose = { setVideoFullscreen(false) },
+            sourceWindowRect = fullscreenSourceWindowRect,
+            hostWindowRect = fullscreenHostWindowRect,
+            progress = fullscreenProgress.value,
+            onClose = closeVideoFullscreen,
+            modifier = Modifier.zIndex(80f),
         )
     }
     if (activeOneUi != null) {
@@ -1482,6 +1539,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                        bilibiliCoverVideoUrl: String? = null,
                        videoFullscreen: Boolean = false,
                        onToggleFullscreen: () -> Unit = {},
+                       onCoverRectChanged: (Rect) -> Unit = {},
                        motionVideoAllowed: Boolean = false,
                        prepareStage: Boolean = false,
                        onQueue: () -> Unit, openSharePage: (Int, Rect?, Rect?) -> Unit,
@@ -1516,12 +1574,32 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
     val stageVisible by remember(expansion) { derivedStateOf { expansion.value > .05f } }
     val expansionSettled by remember(expansion) { derivedStateOf { expansion.value >= .999f } }
     val safeDrawing = WindowInsets.safeDrawing.asPaddingValues()
-    val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val effectiveStatus = maxOf(status, safeDrawing.calculateTopPadding(), if (isMultiWindow) 24.dp else 0.dp)
-    val effectiveLeftInset = safeDrawing.calculateLeftPadding(layoutDirection)
-    val effectiveRightInset = safeDrawing.calculateRightPadding(layoutDirection)
-    val effectiveBottomInset = maxOf(nav, safeDrawing.calculateBottomPadding())
+    val rawStatus = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val rawNav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val rawStatusEffective = maxOf(rawStatus, safeDrawing.calculateTopPadding(), if (isMultiWindow) 24.dp else 0.dp)
+    val rawLeftInset = safeDrawing.calculateLeftPadding(layoutDirection)
+    val rawRightInset = safeDrawing.calculateRightPadding(layoutDirection)
+    val rawBottomInset = maxOf(rawNav, safeDrawing.calculateBottomPadding())
+    // 16:9 全屏隐藏系统栏后 WindowInsets 会归零；若布局跟着重排，共享元素的起点/终点就会在转场中途跳位。
+    // 全屏期间沿用进入前的内边距快照，退出等系统栏恢复后再解冻，保证封面矩形全程稳定。
+    val insetsCarry = remember { FullscreenInsetsCarry() }
+    val currentOrientation = LocalConfiguration.current.orientation
+    val carryActive = videoFullscreen || (
+        insetsCarry.initialized && rawStatusEffective < insetsCarry.status - 0.5.dp
+        )
+    val useCarry = carryActive && insetsCarry.initialized
+    val effectiveStatus = if (useCarry) insetsCarry.status else rawStatusEffective
+    val effectiveLeftInset = if (useCarry) insetsCarry.left else rawLeftInset
+    val effectiveRightInset = if (useCarry) insetsCarry.right else rawRightInset
+    val effectiveBottomInset = if (useCarry) insetsCarry.bottom else rawBottomInset
+    if (!carryActive) {
+        insetsCarry.status = rawStatusEffective
+        insetsCarry.left = rawLeftInset
+        insetsCarry.right = rawRightInset
+        insetsCarry.bottom = rawBottomInset
+        insetsCarry.orientation = currentOrientation
+        insetsCarry.initialized = true
+    }
     val headerBottom = with(density) { (effectiveStatus + 48.dp * PlayerPaddingScale + 84.dp).toPx() }
     var lastInteraction by remember { mutableLongStateOf(android.os.SystemClock.uptimeMillis()) }
     var lastTouchEventAt by remember { mutableLongStateOf(android.os.SystemClock.uptimeMillis()) }
@@ -1853,6 +1931,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                 motionVideoUrl = bilibiliCoverVideoUrl,
                 videoFullscreen = videoFullscreen,
                 onToggleFullscreen = onToggleFullscreen,
+                onCoverRectChanged = onCoverRectChanged,
                 motionVideoAllowed = motionVideoAllowed && !lowPowerLyrics,
                 model = model,
                 lowPower = lowPowerLyrics,
@@ -1950,7 +2029,9 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                 onToggleSpatialCover = onToggleSpatialCover,
                 onMore = onMore,
                 onLyricMenuExpanded = onLyricMenuExpanded,
-                statusCapsulesVisible = coverMode && !simulatedAod && active,
+                statusCapsulesVisible = coverMode && !simulatedAod && active && !videoFullscreen,
+                videoFullscreen = videoFullscreen,
+                onToggleFullscreen = onToggleFullscreen,
                 backdrop = backdrop,
             )
         }
@@ -1959,11 +2040,21 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
     }
 }
 
+private class FullscreenInsetsCarry {
+    var initialized = false
+    var status: Dp = 0.dp
+    var left: Dp = 0.dp
+    var right: Dp = 0.dp
+    var bottom: Dp = 0.dp
+    var orientation = 0
+}
+
 private class FullPlayerMetrics(
     val w: Dp,
     val h: Dp,
     val density: Density,
     val fullscreen: Boolean,
+    val bilibiliCoverTheme: Boolean,
     val landscape: Boolean,
     val activeCoverTheme: CoverTheme,
     val coverflowActive: Boolean,
@@ -2149,7 +2240,10 @@ private fun rememberFullPlayerMetrics(
     val seekCeiling = h - portraitNav - baseControlsHeight - 10.dp
     val baseTitleGap = if (compactWindow) 12.dp else 20.dp * PlayerPaddingScale
     val baseTitleToSeek = if (compactWindow) 48.dp else 63.dp * PlayerPaddingScale
-    val titleGap = baseTitleGap * 0.92f
+    // 16:9 竖屏封面与歌名之间留出全屏胶囊位（按钮放在歌名上方、水平居中）。
+    val bilibiliCapsuleSlot = 42.dp
+    val biliPortraitCapsule = isBilibiliSong && activeCoverTheme == CoverTheme.BILIBILI && !fullscreen && landscapeGeom == null
+    val titleGap = baseTitleGap * 0.92f + if (biliPortraitCapsule) bilibiliCapsuleSlot else 0.dp
     val titleToSeek = baseTitleToSeek * 0.92f
     val squareCoverSize = if (landscapeGeom != null) {
         landscapeGeom.heroCoverSize
@@ -2352,6 +2446,7 @@ private fun rememberFullPlayerMetrics(
         h = h,
         density = density,
         fullscreen = fullscreen,
+        bilibiliCoverTheme = bilibiliCoverTheme,
         landscape = landscape,
         activeCoverTheme = activeCoverTheme,
         coverflowActive = coverflowActive,
@@ -2516,6 +2611,7 @@ private fun FullPlayerArtworkLayer(
     motionVideoUrl: String? = null,
     videoFullscreen: Boolean = false,
     onToggleFullscreen: () -> Unit = {},
+    onCoverRectChanged: (Rect) -> Unit = {},
     motionVideoAllowed: Boolean,
     model: AuraViewModel,
     lowPower: Boolean = false,
@@ -2720,7 +2816,7 @@ private fun FullPlayerArtworkLayer(
         val hasMotionVideo = !motionVideoPath.isNullOrBlank() || !motionVideoUrl.isNullOrBlank()
         val motionPlaying by remember(m, hasMotionVideo, motionVideoAllowed, mixVisual, aodStatic) {
             derivedStateOf {
-                hasMotionVideo && motionVideoAllowed && model.playing && m.motionOverlayAlpha > 0.01f &&
+                hasMotionVideo && motionVideoAllowed && model.audiblePlaying && !videoFullscreen && m.motionOverlayAlpha > 0.01f &&
                     m.coverflowSharedVis > 0.05f && mixVisual == null
             }
         }
@@ -2729,12 +2825,6 @@ private fun FullPlayerArtworkLayer(
         }
         val trackSwipeEnabled by remember(m, active, appearance.swipeTracks) {
             derivedStateOf { appearance.swipeTracks && active && m.p < .01f && !m.fullscreen && !m.coverflowActive }
-        }
-        val showVideoFullscreenButton by remember(m, active) {
-            derivedStateOf {
-                active && !m.shareActive && !m.fullscreen && m.activeCoverTheme == CoverTheme.BILIBILI &&
-                    m.p < .01f && m.e > .82f
-            }
         }
         val portraitSlideDistancePx = if (m.landscapeGeom == null) {
             with(m.density) { (m.w - m.coverX).toPx() }
@@ -2778,6 +2868,7 @@ private fun FullPlayerArtworkLayer(
                     scaleY = pausedScale * if (aodStatic) 1f else miniArtScale.value
                 }
                 .then(if (m.shareChromeBlur > 0.dp) Modifier.graphicsLayer { setCachedBlurUnbounded(m.shareChromeBlur) } else Modifier)
+                .onGloballyPositioned { onCoverRectChanged(it.boundsInWindow()) }
                 .playerTrackSwipe(trackSwipeEnabled, model::next, model::previous),
             radius = stageCoverHeroRadius,
             coverShapeProvider = sharedShapeProvider,
@@ -2799,15 +2890,6 @@ private fun FullPlayerArtworkLayer(
             motionPositionProvider = { model.position },
             motionPlaying = motionPlaying,
             motionOverlayAlpha = motionAlpha,
-            overlay = if (showVideoFullscreenButton) {
-                {
-                    CoverFullscreenButton(
-                        fullscreen = videoFullscreen,
-                        onClick = onToggleFullscreen,
-                        modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-                    )
-                }
-            } else null,
         )
     }
 
@@ -3643,6 +3725,8 @@ private fun FullPlayerMetadataAndActionsLayer(
     onMore: () -> Unit,
     onLyricMenuExpanded: (Boolean) -> Unit,
     statusCapsulesVisible: Boolean,
+    videoFullscreen: Boolean = false,
+    onToggleFullscreen: () -> Unit = {},
     backdrop: Backdrop,
 ) {
     val landscapeGeom = m.landscapeGeom
@@ -4092,6 +4176,30 @@ private fun FullPlayerMetadataAndActionsLayer(
                         setPlayerLayerBlur(m.shareChromeBlur)
                     },
             )
+        }
+        // 16:9 样式专属：全屏胶囊放在歌名上方、水平居中，使用与倍速/定时胶囊同款固定玻璃材质。
+        val showBilibiliFullscreenCapsule = song.isBilibili && m.bilibiliCoverTheme && statusCapsulesVisible && !videoFullscreen &&
+            m.p < .01f && m.e > .82f && m.alpha > .05f && !m.shareActive
+        if (showBilibiliFullscreenCapsule) {
+            val geom = morphGeometry()
+            val capsuleHeight = 34.dp
+            val topY = (geom.y - 10.dp - capsuleHeight).coerceAtLeast(m.effectiveStatus + 4.dp)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(capsuleHeight)
+                    .offset { IntOffset(0, topY.roundToPx()) }
+                    .graphicsLayer { alpha = m.miniAlpha * m.alpha * m.shareChromeAlpha },
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                PlayerFullscreenCapsule(
+                    model = model,
+                    foreground = miniColor,
+                    backdrop = backdrop,
+                    miuixBackdrop = miuixBackdrop,
+                    onClick = onToggleFullscreen,
+                )
+            }
         }
         if (moreVisible) {
             PlayerMoreActionButton(
@@ -5345,6 +5453,54 @@ private tailrec fun android.content.Context.findMainActivityOrNull(): MainActivi
     is MainActivity -> this
     is android.content.ContextWrapper -> baseContext.findMainActivityOrNull()
     else -> null
+}
+
+@Composable
+private fun PlayerFullscreenCapsule(
+    model: AuraViewModel,
+    foreground: Color,
+    backdrop: Backdrop,
+    miuixBackdrop: top.yukonga.miuix.kmp.blur.Backdrop,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .height(34.dp)
+            .clip(shape)
+            .then(
+                statusCapsuleMaterial(
+                    navigationStyle = model.settings.value.navigation,
+                    shape = shape,
+                    fallbackBackground = MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = .92f),
+                    dark = dark,
+                    aliveMaterial = true,
+                    backdrop = backdrop,
+                    miuixBackdrop = miuixBackdrop,
+                ),
+            )
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_player_fullscreen),
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            colorFilter = ColorFilter.tint(foreground),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = tr("fullscreen", "全屏"),
+            color = foreground,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
 }
 
 @Composable

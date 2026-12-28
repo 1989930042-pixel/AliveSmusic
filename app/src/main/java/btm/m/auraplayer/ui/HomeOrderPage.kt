@@ -17,6 +17,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -53,6 +54,8 @@ import androidx.compose.ui.zIndex
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.data.HomeSectionLayoutConfig
 import btm.m.auraplayer.data.HomeSectionTarget
+import btm.m.auraplayer.data.homeCoverflowKey
+import btm.m.auraplayer.data.homeSectionSupportsCoverflow
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.effects.blur as backdropBlur
@@ -151,7 +154,7 @@ internal fun HomeOrderPage(
         val visibleItems = listState.layoutInfo.visibleItemsInfo
         val draggedInfo = visibleItems.firstOrNull { it.key == "section:$id" } ?: return
         // Wait for Compose layout to catch up with the latest swap before checking the next boundary.
-        val layoutSynced = draggedInfo.index == currentIndex + 1 &&
+        val layoutSynced = draggedInfo.index == currentIndex &&
             activeEntries.getOrNull(currentIndex)?.key == "section:$id"
         if (!layoutSynced) return
 
@@ -259,22 +262,6 @@ internal fun HomeOrderPage(
             verticalArrangement = Arrangement.spacedBy(itemSpacing),
             userScrollEnabled = draggingId == null,
         ) {
-            item(key = "home_coverflow_switch") {
-                val coverflowEnabled = model.settings.value.homeCoverflowEnabled
-                SeamlessCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 22.5.dp,
-                    insideMargin = PaddingValues(0.dp),
-                ) {
-                    SwitchPreference(
-                        title = tr("home_coverflow_switch", "3D CoverFlow 推荐效果"),
-                        summary = tr("home_coverflow_switch_summary", "推荐单曲与推荐歌单使用 3D 旋转卡片横滑；关闭后恢复普通横滑列表"),
-                        checked = coverflowEnabled,
-                    ) { checked ->
-                        model.updateSettings { it.copy(homeCoverflowEnabled = checked) }
-                    }
-                }
-            }
             items(entries, key = { it.key }) { entry ->
                 when (entry) {
                     HomeOrderEntry.Divider -> {
@@ -373,11 +360,29 @@ internal fun HomeOrderPage(
                             cornerRadius = 22.5.dp,
                             insideMargin = PaddingValues(0.dp),
                         ) {
+                            val coverflowSupported = homeSectionSupportsCoverflow(target, entry.id)
+                            val coverflowKey = homeCoverflowKey(target, entry.id)
                             HomeOrderCardRow(
                                 title = homeSectionTitle(target, entry.id),
                                 hidden = entry.hidden,
                                 contentAlpha = contentAlpha,
                                 hideIconColor = hideIconColor,
+                                coverflowChecked = if (coverflowSupported) {
+                                    coverflowKey in model.settings.value.homeCoverflowSections
+                                } else null,
+                                onCoverflowChange = if (coverflowSupported) {
+                                    { checked ->
+                                        model.updateSettings { current ->
+                                            current.copy(
+                                                homeCoverflowSections = if (checked) {
+                                                    current.homeCoverflowSections + coverflowKey
+                                                } else {
+                                                    current.homeCoverflowSections - coverflowKey
+                                                },
+                                            )
+                                        }
+                                    }
+                                } else null,
                                 handleModifier = Modifier
                                     .onGloballyPositioned { handleCoords = it }
                                     .pointerInput(entry.id) {
@@ -509,6 +514,8 @@ private fun HomeOrderCardRow(
     hidden: Boolean,
     contentAlpha: Float,
     hideIconColor: Color,
+    coverflowChecked: Boolean? = null,
+    onCoverflowChange: ((Boolean) -> Unit)? = null,
     handleModifier: Modifier,
     onHide: () -> Unit,
 ) {
@@ -572,6 +579,65 @@ private fun HomeOrderCardRow(
                 }
             }
         }
+        if (coverflowChecked != null && onCoverflowChange != null) {
+            Spacer(Modifier.width(4.dp))
+            HomeCoverflowMiniSwitch(
+                checked = coverflowChecked,
+                onCheckedChange = onCoverflowChange,
+                modifier = Modifier.graphicsLayer { alpha = contentAlpha },
+            )
+        }
+    }
+}
+
+/** 排序卡片条目末尾的 3D CoverFlow 独立开关：小型胶囊开关，点击只切换本分区样式，不触发拖拽。 */
+@Composable
+private fun HomeCoverflowMiniSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    val scheme = MiuixTheme.colorScheme
+    val trackColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (checked) scheme.primary else scheme.surfaceContainerHigh,
+        animationSpec = tween(200),
+        label = "coverflow_mini_switch_track",
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 18.dp else 0.dp,
+        animationSpec = spring(dampingRatio = .78f, stiffness = 420f),
+        label = "coverflow_mini_switch_thumb",
+    )
+    val thumbColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (checked) Color.White else scheme.onSurfaceVariantSummary,
+        animationSpec = tween(200),
+        label = "coverflow_mini_switch_thumb_color",
+    )
+    Box(
+        modifier
+            .size(width = 48.dp, height = 30.dp)
+            .clip(shape)
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+            ) { onCheckedChange(!checked) }
+            .padding(4.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .clip(shape)
+                .background(trackColor),
+        )
+        Box(
+            Modifier
+                .offset(x = thumbOffset)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(thumbColor),
+        )
     }
 }
 

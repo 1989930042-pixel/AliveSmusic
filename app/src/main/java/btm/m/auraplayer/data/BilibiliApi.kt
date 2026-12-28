@@ -172,11 +172,17 @@ class BilibiliApi(
     @Volatile private var buvidFetchedAt: Long = 0L
 
     private val playCache = ConcurrentHashMap<String, Pair<Long, BilibiliPlayStream>>()
+    private val playLocks = ConcurrentHashMap<String, Any>()
+    private val cidCache = ConcurrentHashMap<String, Long>()
+    private val cidLocks = ConcurrentHashMap<String, Any>()
     private val detailCache = ConcurrentHashMap<String, Pair<Long, BilibiliVideo>>()
     private val lyricCache = ConcurrentHashMap<String, Pair<Long, List<LyricLine>>>()
 
     fun clearCaches() {
         playCache.clear()
+        playLocks.clear()
+        cidCache.clear()
+        cidLocks.clear()
         detailCache.clear()
         lyricCache.clear()
         mixinKeyCache = ""
@@ -820,8 +826,21 @@ class BilibiliApi(
 
     fun resolveCid(bvid: String, cid: Long): Long {
         if (cid > 0L) return cid
-        val detail = videoDetail(bvid)
-        return detail.pages.firstOrNull()?.cid?.takeIf { it > 0L } ?: detail.cid
+        if (bvid.isBlank()) return 0L
+        cidCache[bvid]?.takeIf { it > 0L }?.let { return it }
+        // 同一 BV 的音频与封面视频会并发解析 cid，合并成一次 view 请求。
+        val lock = cidLocks.computeIfAbsent(bvid) { Any() }
+        try {
+            synchronized(lock) {
+                cidCache[bvid]?.takeIf { it > 0L }?.let { return it }
+                val detail = videoDetail(bvid)
+                val resolved = detail.pages.firstOrNull()?.cid?.takeIf { it > 0L } ?: detail.cid
+                if (resolved > 0L) cidCache[bvid] = resolved
+                return resolved
+            }
+        } finally {
+            cidLocks.remove(bvid, lock)
+        }
     }
 
     fun resolveAudioBlocking(bvid: String, cid: Long): String {
@@ -841,10 +860,26 @@ class BilibiliApi(
     fun playInfo(bvid: String, cid: Long, forceRefresh: Boolean = false): BilibiliPlayStream {
         if (bvid.isBlank() || cid <= 0L) throw IOException("BILIBILI_BAD_PLAY_PARAMS")
         val cacheKey = "$bvid:$cid"
-        val now = nowMs()
         if (!forceRefresh) {
-            playCache[cacheKey]?.takeIf { now - it.first < PLAY_URL_TTL_MS }?.let { return it.second }
+            playCache[cacheKey]?.takeIf { nowMs() - it.first < PLAY_URL_TTL_MS }?.let { return it.second }
         }
+        if (forceRefresh) {
+            return fetchPlayInfo(bvid, cid, cacheKey)
+        }
+        // 音频取源与封面视频取源并发命中同一 BV/CID 时只发一次 playurl，
+        // 后到的请求等待首个请求结果，避免重复签名、重复网络往返与相互挤占带宽。
+        val lock = playLocks.computeIfAbsent(cacheKey) { Any() }
+        try {
+            synchronized(lock) {
+                playCache[cacheKey]?.takeIf { nowMs() - it.first < PLAY_URL_TTL_MS }?.let { return it.second }
+                return fetchPlayInfo(bvid, cid, cacheKey)
+            }
+        } finally {
+            playLocks.remove(cacheKey, lock)
+        }
+    }
+
+    private fun fetchPlayInfo(bvid: String, cid: Long, cacheKey: String): BilibiliPlayStream {
         val dmImgStr = Base64.getEncoder().encodeToString(ByteArray(16) { 0x41 })
         val dmCoverStr = Base64.getEncoder().encodeToString(ByteArray(32) { 0x42 })
         val params = signed(
@@ -876,7 +911,7 @@ class BilibiliApi(
         }
         val data = requireOk(json, "bili_playurl")
         val stream = parsePlayStream(data)
-        playCache[cacheKey] = now to stream
+        playCache[cacheKey] = nowMs() to stream
         trimCache(playCache, 64)
         return stream
     }
@@ -890,15 +925,18 @@ class BilibiliApi(
             val standardAudio = dash.optJSONArray("audio")
             val dolbyAudio = dash.optJSONObject("dolby")?.optJSONArray("audio")
             val chosenAudio: Pair<String, JSONObject>? = run {
-                flac?.let { streamPair(it) }?.let { return@run it }
                 val candidates = ArrayList<Pair<String, JSONObject>>()
                 if (standardAudio != null) {
                     for (i in 0 until standardAudio.length()) {
                         standardAudio.optJSONObject(i)?.let { streamPair(it) }?.let { candidates += it }
                     }
                 }
+                // 优先 AAC：FLAC 码率与首包体积大，冷启动/切歌时要更久才出声；
+                // AAC 30280 起播快且兼容性好，无 AAC 时再退回 FLAC / 其它标准轨 / 杜比。
                 val aac = candidates.filter { it.second.optString("codecs").startsWith("mp4a", ignoreCase = true) }
-                (aac.ifEmpty { candidates }).maxByOrNull { it.second.optLong("bandwidth", 0L) }
+                aac.maxByOrNull { it.second.optLong("bandwidth", 0L) }
+                    ?: flac?.let(::streamPair)
+                    ?: candidates.maxByOrNull { it.second.optLong("bandwidth", 0L) }
                     ?: if (dolbyAudio != null) {
                         (0 until dolbyAudio.length()).asSequence()
                             .mapNotNull { dolbyAudio.optJSONObject(it)?.let(::streamPair) }
@@ -913,10 +951,14 @@ class BilibiliApi(
                     arr.optJSONObject(i)?.let(::streamPair)?.let { videos += it }
                 }
             }
-            val avc = videos.filter { it.second.optString("codecs").startsWith("avc1", ignoreCase = true) }
-            val chosenVideo = (avc.ifEmpty { videos }).maxWithOrNull(
-                compareBy<Pair<String, JSONObject>> { it.second.optInt("id", 0) }
-                    .thenBy { it.second.optInt("height", 0) }
+            // 封面动态视频只是静音氛围层，不需要拉 4K/8K 占满带宽拖慢音频起播；
+            // 限制在 1080p 以内，优先 AVC 兼容硬解，既快出首帧也不和音频抢流量。
+            val cappedVideos = videos.filter { it.second.optInt("height", 0) in 1..1080 }
+                .ifEmpty { videos }
+            val avc = cappedVideos.filter { it.second.optString("codecs").startsWith("avc1", ignoreCase = true) }
+            val chosenVideo = (avc.ifEmpty { cappedVideos }).maxWithOrNull(
+                compareBy<Pair<String, JSONObject>> { it.second.optInt("height", 0) }
+                    .thenBy { it.second.optInt("id", 0) }
                     .thenBy { it.second.optLong("bandwidth", 0L) },
             )
             if (audioUrl.isNotBlank()) {

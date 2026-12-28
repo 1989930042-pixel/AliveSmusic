@@ -576,8 +576,6 @@ internal fun BilibiliHubPage(
     openPage: (String) -> Unit,
 ) {
     val pageMargin = LocalAuraLayout.current.pageMargin
-    var createOpen by remember { mutableStateOf(false) }
-    var importOpen by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (model.bilibiliLoggedIn) model.refreshBilibiliFavorites()
     }
@@ -598,26 +596,20 @@ internal fun BilibiliHubPage(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        tr("bilibili_favorites", "我的收藏夹"),
+                        tr("bilibili_my_favorites", "我的收藏"),
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
                         if (model.bilibiliLoggedIn) {
-                            tr("bilibili_folder_total", "%d 个收藏夹 · 与 B 站账号同步")
-                                .format(model.bilibiliPlaylists.size)
+                            val count = model.bilibiliPlaylists.firstOrNull()?.count ?: 0
+                            tr("bilibili_favorite_total", "默认收藏夹 · 共 %d 个视频").format(count)
                         } else {
-                            tr("bilibili_login_for_favorites", "登录 B 站同步收藏夹")
+                            tr("bilibili_login_for_favorites", "登录 B 站同步收藏")
                         },
                         fontSize = 12.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
-                }
-                if (model.bilibiliLoggedIn) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LibraryChip(tr("new_folder", "新建")) { createOpen = true }
-                        LibraryChip(tr("import", "导入")) { importOpen = true }
-                    }
                 }
             }
         }
@@ -664,10 +656,9 @@ internal fun BilibiliHubPage(
             model.bilibiliPlaylists.isEmpty() -> item("bilibili_hub_empty") {
                 SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
                     Preference(
-                        tr("bilibili_no_favorites", "暂无收藏夹"),
-                        tr("bilibili_no_favorites_summary", "可以新建收藏夹，或从 B 站收藏夹链接 / BV 号导入"),
-                    ) { createOpen = true }
-                    Preference(tr("bilibili_import_folder", "导入收藏夹")) { importOpen = true }
+                        tr("bilibili_no_favorites", "暂无收藏视频"),
+                        tr("bilibili_no_favorites_summary", "在 B 站 App 收藏视频后，下拉刷新即可同步"),
+                    ) { model.refreshBilibiliFavorites(force = true) }
                 }
             }
             else -> {
@@ -698,12 +689,6 @@ internal fun BilibiliHubPage(
                 }
             }
         }
-    }
-    if (createOpen) {
-        BilibiliCreateFolderDialog(model) { createOpen = false }
-    }
-    if (importOpen) {
-        BilibiliImportFolderDialog(model) { importOpen = false }
     }
 }
 

@@ -340,6 +340,30 @@ internal fun defaultHomeSectionOrder(target: HomeSectionTarget): List<String> = 
     HomeSectionTarget.KUGOU -> KUGOU_HOME_SECTION_IDS
 }
 
+/** 首页 3D CoverFlow 按分区独立开关；只给真正以横滑卡片展示歌曲/歌单的分区提供开关。 */
+internal fun homeSectionSupportsCoverflow(target: HomeSectionTarget, sectionId: String): Boolean = when (target) {
+    HomeSectionTarget.NETEASE -> sectionId == "singles" || sectionId == "recommend"
+    HomeSectionTarget.QQ -> sectionId == "singles" || sectionId == "playlists"
+    HomeSectionTarget.KUGOU -> sectionId == "daily_radar" || sectionId == "singles" || sectionId == "playlists"
+}
+
+internal fun homeCoverflowKey(target: HomeSectionTarget, sectionId: String): String =
+    "${target.name.lowercase()}:$sectionId"
+
+internal val DEFAULT_HOME_COVERFLOW_SECTIONS: Set<String> = buildSet {
+    HomeSectionTarget.entries.forEach { target ->
+        when (target) {
+            HomeSectionTarget.NETEASE -> { add(homeCoverflowKey(target, "singles")); add(homeCoverflowKey(target, "recommend")) }
+            HomeSectionTarget.QQ -> { add(homeCoverflowKey(target, "singles")); add(homeCoverflowKey(target, "playlists")) }
+            HomeSectionTarget.KUGOU -> {
+                add(homeCoverflowKey(target, "daily_radar"))
+                add(homeCoverflowKey(target, "singles"))
+                add(homeCoverflowKey(target, "playlists"))
+            }
+        }
+    }
+}
+
 data class HomeSectionLayoutConfig(
     val order: List<String> = emptyList(),
     val hidden: Set<String> = emptySet(),
@@ -523,8 +547,8 @@ data class Appearance(
     val navigationTitleMode: NavigationTitleMode = NavigationTitleMode.NORMAL,
     val language: String = "zh",
     val homeContent: String = "kugou",
-    /** 首页 3D CoverFlow 推荐单曲 / 推荐歌单；关闭后恢复普通横滑列表。 */
-    val homeCoverflowEnabled: Boolean = true,
+    /** 首页 3D CoverFlow 按分区独立开关（值为 homeCoverflowKey(target, sectionId)）；关闭的分区恢复普通横滑。 */
+    val homeCoverflowSections: Set<String> = DEFAULT_HOME_COVERFLOW_SECTIONS,
     val whitelist: Boolean = false,
     val durationFilter: Boolean = false,
     val minimumSeconds: Int = 0,
@@ -747,7 +771,8 @@ class AuraSettings(context: Context) {
             navigationTitleMode = NavigationTitleMode.fromPreference(prefs.getString("navigationTitleMode", null)),
             language = prefs.getString("language", "zh")!!,
             homeContent = normalizeHomeContent(prefs.getString("homeContent", null)),
-            homeCoverflowEnabled = prefs.getBoolean("homeCoverflowEnabled", true),
+            homeCoverflowSections = prefs.getStringSet("homeCoverflowSections", null)?.toSet()
+                ?: if (prefs.getBoolean("homeCoverflowEnabled", true)) DEFAULT_HOME_COVERFLOW_SECTIONS else emptySet(),
             whitelist = prefs.getBoolean("whitelist", false),
             durationFilter = prefs.getBoolean("durationFilter", false),
             minimumSeconds = prefs.getInt("minimumSeconds", 0).coerceIn(SCAN_MINIMUM_SECONDS_RANGE),
@@ -912,7 +937,8 @@ class AuraSettings(context: Context) {
             .putString("navigationTitleMode", v.navigationTitleMode.prefValue)
             .putString("language", v.language).putBoolean("whitelist", v.whitelist)
             .putString("homeContent", v.homeContent)
-            .putBoolean("homeCoverflowEnabled", v.homeCoverflowEnabled)
+            .putStringSet("homeCoverflowSections", v.homeCoverflowSections.toMutableSet())
+            .putBoolean("homeCoverflowEnabled", v.homeCoverflowSections.isNotEmpty())
             .putBoolean("durationFilter", v.durationFilter).putInt("minimumSeconds", v.minimumSeconds)
             .putStringSet("blacklist", v.blacklist)
             .putBoolean("filenameBlockEnabled", v.filenameBlockRules.enabled)

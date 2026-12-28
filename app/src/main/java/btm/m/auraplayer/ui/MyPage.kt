@@ -260,13 +260,14 @@ internal fun MyPage(
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // 固定信息层级：音源切换 → 当前账号 → 快捷入口 → 每日签到/听歌统计，先把身份与入口放上面，统计信息沉到底部。
             item("my_providers") {
                 ProviderRow(providers, current.key, settings.navigation) { model.selectMusicSource(it) }
             }
             item("my_account") { AccountCard(current, open) }
+            item("my_actions") { ActionRow(actions) }
             if (isKugou) item("my_signin") { KugouSignCard(model, open) }
             item("my_listening_stats") { MyListeningStatsCard(model) }
-            item("my_actions") { ActionRow(actions) }
         }
     }
     }

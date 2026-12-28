@@ -258,15 +258,17 @@ private fun <T> CoverflowDeck(
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .clipToBounds()
+            // 不在这里 clipToBounds：外层直接硬裁会把旋转卡片的投影在舞台上下与左右边界切成直线。
+            // 卡片自身已有 22dp 圆角裁剪，投影只需足够大的舞台留白即可完整绘制。
             .graphicsLayer { alpha = reveal.value.coerceIn(0f, 1f) },
+        contentAlignment = Alignment.TopCenter,
     ) {
         val cardWidth = minOf(maxWidth * .66f, 236.dp)
         val cardHeight = cardWidth * cardAspect
         val centerGapPx = with(localDensity) { (cardWidth * .58f).toPx() }
         val perspectivePx = with(localDensity) { 18.dp.toPx() }
-        // 顶部/底部预留投影空间，避免圆角卡片阴影被舞台边界裁成硬切横线。
-        val verticalShadowRoom = 30.dp
+        // 顶部/底部预留充足投影空间（22dp elevation + 偏移与旋转扩散），避免圆角卡片阴影被边界裁成硬切横线。
+        val verticalShadowRoom = 46.dp
 
         Box(
             modifier = Modifier
@@ -338,10 +340,10 @@ private fun <T> CoverflowDeck(
                             cameraDistance = perspectivePx
                             transformOrigin = TransformOrigin.Center
                             shape = CoverflowCardShape
-                            clip = true
-                            shadowElevation = 22f * density * (1f - effect * .58f)
-                            ambientShadowColor = Color.Black.copy(alpha = .34f)
-                            spotShadowColor = Color.Black.copy(alpha = .46f)
+                            // 圆角由卡片内容自己 clip；这里不能再 clip=true，否则阴影会跟随图层边界被裁掉。
+                            shadowElevation = 18f * density * (1f - effect * .58f)
+                            ambientShadowColor = Color.Black.copy(alpha = .36f)
+                            spotShadowColor = Color.Black.copy(alpha = .48f)
                         }
                         .zIndex(10f - abs(index - focusedIndex))
                         .clickable {

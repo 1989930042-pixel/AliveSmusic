@@ -26,7 +26,7 @@ class MainActivity : ComponentActivity() {
     }
     var mediaPlayerRequest by mutableIntStateOf(0); private set
     var floatingLyricsSettingsRequest by mutableIntStateOf(0); private set
-    /** B 站 16:9 封面全屏状态：锁定横屏并隐藏系统栏，返回时还原。 */
+    /** B 站 16:9 封面全屏状态：保持当前方向（不再强制横屏重排），仅隐藏系统栏，由播放页内联共享元素层旋转放大。 */
     var videoFullscreenActive by mutableStateOf(false); private set
     private var savedPlayerOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     /** 首页卡片等入口请求展开全屏播放器。 */
@@ -53,14 +53,14 @@ class MainActivity : ComponentActivity() {
         if (enabled == videoFullscreenActive) return
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         if (enabled) {
-            savedPlayerOrientation = requestedOrientation
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            // 不切 requestedOrientation：强制横屏会触发整页重排/黑屏等待并打断共享元素转场。
             videoFullscreenActive = true
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             videoFullscreenActive = false
-            requestedOrientation = savedPlayerOrientation
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }

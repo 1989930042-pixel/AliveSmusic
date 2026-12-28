@@ -884,49 +884,28 @@ private fun rememberQqCloudSectionState(model: AuraViewModel): QqCloudSectionSta
 }
 
 /** 云端设置二级页面：单页纵向承载全部云端配置，不再使用顶部音源切换横条。 */
+/** 设置-云端二级页面：只放通用云端配置；各账号的登录/音质/首页设置留在各自账号页面。 */
 @Composable
 fun CloudSettingsPage(
     model: AuraViewModel,
     padding: PaddingValues,
     open: (String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val neteaseState = rememberNeteaseCloudSectionState(model)
-    val qqState = rememberQqCloudSectionState(model)
     val kugouOnly = model.settings.value.kugouOnly
     WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         cloudGeneralItems(model, showSources = !kugouOnly)
-        if (kugouOnly) {
-            cloudSectionHeader("kugou_section", tr("kugou_music", "酷狗概念版"))
-            kugouCloudItems(model, open)
-        } else {
-            cloudSectionHeader("netease_section", tr("netease", "网易云音乐"))
-            neteaseCloudItems(model, context, neteaseState, open, includeCachePreference = false)
-            cloudSectionHeader("qq_section", tr("qq_music", "QQ音乐"))
-            qqCloudItems(model, context, qqState, open)
-            cloudSectionHeader("kugou_section", tr("kugou_music", "酷狗概念版"))
-            kugouCloudItems(model, open)
-            cloudSectionHeader("bilibili_section", tr("bilibili", "哔哩哔哩"))
-            bilibiliCloudItems(model, open)
-            cloudSectionHeader("soda_section", "汽水音乐")
-            extraCloudItems(model, open, "soda")
-            cloudSectionHeader("bodian_section", "波点音乐")
-            extraCloudItems(model, open, "bodian")
-            cloudSectionHeader("kuwo_section", "酷我音乐")
-            extraCloudItems(model, open, "kuwo")
-        }
     }
 }
 
-private fun LazyListScope.cloudSectionHeader(key: String, title: String) {
-    item(key = "cloud_header_$key") {
-        Text(
-            title,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MiuixTheme.colorScheme.onSurface,
-            modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 2.dp),
-        )
+/** 酷狗概念版账号页：只展示酷狗账号、音质与首页配置，不再混入云端通用项。 */
+@Composable
+fun KugouLoginPage(
+    model: AuraViewModel,
+    padding: PaddingValues,
+    open: (String) -> Unit,
+) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        kugouCloudItems(model, open)
     }
 }
 
@@ -1099,7 +1078,6 @@ private fun LazyListScope.neteaseCloudItems(
     context: android.content.Context,
     state: NeteaseCloudSectionState,
     open: (String) -> Unit,
-    includeCachePreference: Boolean,
 ) {
     val account = model.account
     val neteaseOfficial = model.app.endpoint.isBlank()
@@ -1230,7 +1208,6 @@ private fun LazyListScope.neteaseCloudItems(
                 model.changeNeteaseQuality(neteaseQualityOptions[index])
             }
             Preference(tr("downloaded_music", "已下载的音乐"), onClick = { open("downloads") })
-            if (includeCachePreference) CloudCachePreference(model)
             SwitchPreference(tr("heartbeat_mode", "心动模式"), checked = model.settings.value.heartbeatEnabled,
                 onCheckedChange = { enabled -> model.updateSettings { it.copy(heartbeatEnabled = enabled) } })
             SwitchPreference(
@@ -1477,7 +1454,7 @@ fun LoginPage(model: AuraViewModel, padding: PaddingValues, open: (String) -> Un
     val context = LocalContext.current
     val state = rememberNeteaseCloudSectionState(model)
     WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        neteaseCloudItems(model, context, state, open, includeCachePreference = true)
+        neteaseCloudItems(model, context, state, open)
     }
 }
 

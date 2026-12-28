@@ -2462,7 +2462,7 @@ private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, op
             )
             "appearance_settings" -> AppearanceSettingsPage(model, contentPadding, open)
             "kugou_login" -> {
-                CloudSettingsPage(model, contentPadding, open)
+                KugouLoginPage(model, contentPadding, open)
             }
             "cloud_settings" -> {
                 CloudSettingsPage(model, contentPadding, open)
