@@ -277,6 +277,26 @@ internal fun HomeBannerSettings(model: AuraViewModel, target: HomeBannerTarget) 
         tr("home_background_color_blur", "颜色模糊"),
     )
 
+    val hideUserCard = settings.hidesHomeUserCard(target)
+    SwitchPreference(
+        title = tr("home_hide_user_card", "彻底隐藏首页用户卡"),
+        summary = tr(
+            "home_hide_user_card_summary",
+            "开启后首页不显示头像、用户名、签名与横幅，首页排序内容直接顺位顶到最上方，首张卡片不显示标题",
+        ),
+        checked = hideUserCard,
+        onCheckedChange = { enabled ->
+            model.updateSettings { current ->
+                current.copy(
+                    hiddenHomeUserCardTargets = if (enabled) {
+                        current.hiddenHomeUserCardTargets + target
+                    } else {
+                        current.hiddenHomeUserCardTargets - target
+                    },
+                )
+            }
+        },
+    )
     GlassDropdownPreference(
         title = tr("local_banner_style", "横幅样式"),
         items = bannerLabels,

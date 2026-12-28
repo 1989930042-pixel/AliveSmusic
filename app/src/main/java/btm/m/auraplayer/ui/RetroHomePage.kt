@@ -139,7 +139,8 @@ internal fun HomePage(
     val addedTitle = tr("last_added", "最近添加")
     val mostTitle = tr("most_played", "最常播放")
     val favoriteTitle = tr("favorites", "我的收藏")
-    val immersiveBanner = (settings.localBannerStyle == LocalBannerStyle.IMMERSIVE ||
+    val hideHomeUserCard = settings.hidesHomeUserCard(HomeBannerTarget.LOCAL)
+    val immersiveBanner = !hideHomeUserCard && (settings.localBannerStyle == LocalBannerStyle.IMMERSIVE ||
         settings.localBannerStyle == LocalBannerStyle.IMMERSIVE_GLASS) && immersiveTopPadding > 0.dp
     val pageMargin = LocalAuraLayout.current.pageMargin
     val railBleed = LocalRailContentInset.current
@@ -170,7 +171,7 @@ internal fun HomePage(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
     ) {
-        item("user") {
+        if (!hideHomeUserCard) item("user") {
             HomeProfileHeader(
                 avatarUri = avatarUri,
                 displayName = displayName,

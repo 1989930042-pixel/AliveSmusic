@@ -9,9 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,10 +27,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import btm.m.auraplayer.AuraViewModel
@@ -62,7 +60,6 @@ internal fun BilibiliFullscreenVideoLayer(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
     val t = progress.coerceIn(0f, 1f)
     BoxWithConstraints(
         modifier
@@ -108,16 +105,19 @@ internal fun BilibiliFullscreenVideoLayer(
         )
         Box(
             Modifier
-                // 用 requiredSize 而不是 size：竖屏时旋转后的长边远超屏幕宽度，size 会被父约束压回屏幕宽导致旋转后错位。
-                .requiredSize(
-                    width = with(density) { curW.toDp() },
-                    height = with(density) { curH.toDp() },
-                )
-                .offset {
-                    IntOffset(
-                        (curCx - curW / 2f).roundToInt(),
-                        (curCy - curH / 2f).roundToInt(),
-                    )
+                // requiredSize 会把超出父约束的尺寸再居中裁回屏宽，竖屏旋转后的长边因此错位成左侧窄条。
+                // 这里用自定义 layout 自己控制摆放：节点始终占满全屏，测量出的旋转前画面按中心点绝对定位。
+                .fillMaxSize()
+                .layout { measurable, constraints ->
+                    val layerW = curW.roundToInt().coerceAtLeast(1)
+                    val layerH = curH.roundToInt().coerceAtLeast(1)
+                    val placeable = measurable.measure(Constraints.fixed(layerW, layerH))
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        placeable.place(
+                            (curCx - layerW / 2f).roundToInt(),
+                            (curCy - layerH / 2f).roundToInt(),
+                        )
+                    }
                 }
                 .graphicsLayer {
                     rotationZ = endRotation * t

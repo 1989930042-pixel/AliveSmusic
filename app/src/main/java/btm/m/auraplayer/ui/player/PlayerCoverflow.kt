@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.ui.input.pointer.pointerInput
 import android.os.Build
 import androidx.compose.foundation.background
@@ -54,6 +57,7 @@ import btm.m.auraplayer.playback.GlowProgressStyle
 import btm.m.auraplayer.playback.NowPlayingConfig
 import btm.m.auraplayer.spatialcover.SpatialCoverResolveState
 import btm.m.auraplayer.ui.LocalAdaptIrregularCovers
+import btm.m.auraplayer.ui.auraClickScale
 import btm.m.auraplayer.ui.LocalAdvancedMaterialEnabled
 import btm.m.auraplayer.ui.fitCoverAspectRatio
 import btm.m.auraplayer.ui.rememberCoverAspectRatio
@@ -1286,6 +1290,12 @@ internal fun PlayerCoverflowStage(
                 pageSpacing = metrics.pageSpacing,
                 contentPadding = PaddingValues(horizontal = stageHorizontalPadding),
                 userScrollEnabled = interactive && tracks.size > 1,
+                flingBehavior = PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    pagerSnapDistance = PagerSnapDistance.atMost(3),
+                    snapAnimationSpec = spring(dampingRatio = .82f, stiffness = 300f),
+                    snapPositionalThreshold = .32f,
+                ),
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 val track = tracks[page]
@@ -1301,7 +1311,6 @@ internal fun PlayerCoverflowStage(
                 val blurDp = if (advancedMaterial) transform.blurRadiusDp.dp else 0.dp
                 val translationPx = with(density) { metrics.cardSize.toPx() * transform.translationXFactor }
                 val cameraDist = 14f * density.density
-                val elevationPx = with(density) { (if (isCentered) 26.dp else 10.dp * transform.scale).toPx() }
                 val cardClick: (() -> Unit)? = if (!interactive) {
                     null
                 } else if (isCentered) {
@@ -1344,6 +1353,7 @@ internal fun PlayerCoverflowStage(
                     Box(
                         modifier = Modifier
                             .size(metrics.cardSize)
+                            .auraClickScale(enabled = interactive && cardClick != null)
                             .pointerInput(isCentered, interactive) {
                                 if (isCentered && interactive) {
                                     detectTapGestures(onLongPress = { params.onCoverLongPress() })
@@ -1361,7 +1371,6 @@ internal fun PlayerCoverflowStage(
                                     rotationY = -parallaxTilt.x * 20f * gyroTiltScale
                                     rotationX = parallaxTilt.y * 17f * gyroTiltScale
                                 }
-                                shadowElevation = elevationPx
                                 shape = cardShape
                                 clip = true
                             }

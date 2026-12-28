@@ -576,112 +576,189 @@ internal fun BilibiliHubPage(
     openPage: (String) -> Unit,
 ) {
     val pageMargin = LocalAuraLayout.current.pageMargin
-    LaunchedEffect(Unit) {
-        if (model.bilibiliLoggedIn) model.refreshBilibiliFavorites()
+    val scope = rememberCoroutineScope()
+    val pullState = rememberPullToRefreshState()
+    var isRefreshing by remember { mutableStateOf(false) }
+    var pagesDialog by remember { mutableStateOf<List<Song>?>(null) }
+    val listState = rememberLazyListState()
+    val tab = model.bilibiliDiscoverTab
+    val precious = tab == "precious"
+    val songs = if (precious) model.bilibiliPreciousSongs else model.bilibiliRankingSongs
+    val loading = if (precious) model.bilibiliPreciousLoading else model.bilibiliRankingLoading
+    val failed = if (precious) model.bilibiliPreciousFailed else model.bilibiliRankingFailed
+    val errorText = if (precious) model.bilibiliPreciousError else model.bilibiliRankingError
+
+    LaunchedEffect(Unit) { model.refreshBilibiliDiscover() }
+    LaunchedEffect(tab) {
+        if (listState.firstVisibleItemIndex > 0) listState.scrollToItem(0)
     }
-    WheelLazyColumn(
-        modifier = pageContentModifier(),
-        contentPadding = PaddingValues(
-            start = pageMargin,
-            end = pageMargin,
-            top = padding.calculateTopPadding() + 8.dp,
-            bottom = padding.calculateBottomPadding() + 24.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        item("bilibili_hub_header") {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        tr("bilibili_my_favorites", "我的收藏"),
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        if (model.bilibiliLoggedIn) {
-                            val count = model.bilibiliPlaylists.firstOrNull()?.count ?: 0
-                            tr("bilibili_favorite_total", "默认收藏夹 · 共 %d 个视频").format(count)
-                        } else {
-                            tr("bilibili_login_for_favorites", "登录 B 站同步收藏")
-                        },
-                        fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-            }
+    LaunchedEffect(isRefreshing) {
+        if (!isRefreshing) return@LaunchedEffect
+        val start = System.currentTimeMillis()
+        try {
+            model.refreshBilibiliDiscover(force = true)
+            snapshotFlow { if (precious) model.bilibiliPreciousLoading else model.bilibiliRankingLoading }.first { !it }
+            val elapsed = System.currentTimeMillis() - start
+            if (elapsed < 350L) delay(350L - elapsed)
+        } finally {
+            isRefreshing = false
         }
-        when {
-            !model.bilibiliLoggedIn -> item("bilibili_hub_guest") {
-                SeamlessCard(
-                    Modifier.fillMaxWidth(),
-                    cornerRadius = 22.5.dp,
-                    insideMargin = PaddingValues(0.dp),
-                    onClick = { openPage("bilibili_login") },
+    }
+
+    AuraPullToRefresh(
+        isRefreshing = isRefreshing,
+        onRefresh = { isRefreshing = true },
+        modifier = Modifier.fillMaxSize(),
+        pullToRefreshState = pullState,
+        contentPadding = padding,
+        topAppBarScrollBehavior = LocalPageScroll.current,
+        color = MiuixTheme.colorScheme.primary,
+        refreshTexts = listOf(
+            tr("pull_to_refresh", "下拉刷新"),
+            tr("release_to_refresh", "松开刷新"),
+            tr("refreshing", "正在刷新…"),
+            tr("refresh_completed", "刷新完成"),
+        ),
+    ) {
+        WheelLazyColumn(
+            modifier = pageContentModifier(),
+            state = listState,
+            contentPadding = PaddingValues(
+                start = pageMargin,
+                end = pageMargin,
+                top = padding.calculateTopPadding() + 8.dp,
+                bottom = padding.calculateBottomPadding() + 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item("bilibili_discover_header") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Preference(
-                        tr("bilibili_login", "登录哔哩哔哩"),
-                        tr("bilibili_login_summary", "App 内扫码登录，解锁收藏夹、原带字幕/AI 字幕与更高音质"),
-                    ) { openPage("bilibili_login") }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            tr("bilibili_discover_title", "B 站榜单"),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            tr("bilibili_discover_subtitle", "全站排行榜与入站必刷，无需登录即可播放"),
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                    Text(
+                        tr("refresh", "刷新"),
+                        fontSize = 13.sp,
+                        color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                            .clickable { model.refreshBilibiliDiscover(force = true) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
             }
-            model.bilibiliPlaylists.isEmpty() && (model.bilibiliPlaylistsLoading || model.bilibiliPlaylistsFailed) -> item("bilibili_hub_loading") {
-                Column(
-                    Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            item("bilibili_discover_tabs") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (model.bilibiliPlaylistsFailed && model.bilibiliPlaylistsError.isNotBlank()) {
+                    BilibiliFilterChip(tr("bilibili_ranking_all", "全站排行榜"), !precious) {
+                        model.selectBilibiliDiscoverTab("ranking")
+                    }
+                    BilibiliFilterChip(tr("bilibili_precious", "入站必刷"), precious) {
+                        model.selectBilibiliDiscoverTab("precious")
+                    }
+                    if (songs.isNotEmpty()) {
                         Text(
-                            model.bilibiliPlaylistsError,
-                            fontSize = 13.sp,
+                            tr("bilibili_discover_count", "共 %d 个视频").format(songs.size),
+                            fontSize = 12.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.padding(bottom = 4.dp),
+                            modifier = Modifier.weight(1f),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        if (model.bilibiliPlaylistsError.contains("过期") || model.bilibiliPlaylistsError.contains("重新扫码")) {
-                            GlassDialogButton(
-                                { openPage("bilibili_login") },
-                                Modifier.padding(bottom = 4.dp),
-                            ) { Text(tr("bilibili_relogin", "重新扫码登录")) }
+                    }
+                }
+            }
+            if (songs.isEmpty()) {
+                item("bilibili_discover_empty") {
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        when {
+                            loading -> AuraRefreshIndicator(label = tr("loading", "正在加载…"))
+                            failed -> {
+                                if (errorText.isNotBlank()) Text(
+                                    errorText,
+                                    fontSize = 12.5.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                                GlassDialogButton({ model.refreshBilibiliDiscover(force = true) }) {
+                                    Text(tr("cloud_load_retry", "加载失败，点击重试"))
+                                }
+                            }
+                            else -> {
+                                Text(
+                                    tr("bilibili_discover_empty", "暂无榜单内容，点击刷新重试"),
+                                    fontSize = 13.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                                GlassDialogButton({ model.refreshBilibiliDiscover(force = true) }) {
+                                    Text(tr("refresh", "刷新"))
+                                }
+                            }
                         }
                     }
-                    CloudPagingFooter(
-                        model.bilibiliPlaylistsLoading,
-                        model.bilibiliPlaylistsFailed,
-                        model.bilibiliPlaylistsError,
-                    ) { model.refreshBilibiliFavorites(force = true) }
                 }
-            }
-            model.bilibiliPlaylists.isEmpty() -> item("bilibili_hub_empty") {
-                SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
-                    Preference(
-                        tr("bilibili_no_favorites", "暂无收藏视频"),
-                        tr("bilibili_no_favorites_summary", "在 B 站 App 收藏视频后，下拉刷新即可同步"),
-                    ) { model.refreshBilibiliFavorites(force = true) }
-                }
-            }
-            else -> {
-                item("bilibili_hub_grid") {
-                    BilibiliFolderGrid(model.bilibiliPlaylists) { folder ->
-                        model.openCloudPlaylist(folder)
+            } else {
+                val rows = (songs.size + 1) / 2
+                items(rows, key = { "bilibili_discover_row_$tab$it" }, contentType = { "bilibili_discover_row" }) { row ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        for (column in 0..1) {
+                            val index = row * 2 + column
+                            val song = songs.getOrNull(index)
+                            if (song == null) {
+                                Spacer(Modifier.weight(1f))
+                            } else {
+                                BilibiliVideoCard(
+                                    song = song,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        scope.launch {
+                                            val pages = model.bilibiliPagesFor(song)
+                                            if (pages.size > 1) {
+                                                pagesDialog = pages
+                                            } else {
+                                                model.playFromListTap(songs, index)
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
-                if (model.bilibiliPlaylistsFailed) {
-                    item("bilibili_hub_failed") {
+                if (failed && errorText.isNotBlank()) {
+                    item("bilibili_discover_failed") {
                         Column(
                             Modifier.fillMaxWidth().padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            if (model.bilibiliPlaylistsError.isNotBlank()) {
-                                Text(
-                                    model.bilibiliPlaylistsError,
-                                    fontSize = 12.5.sp,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                )
-                            }
-                            GlassDialogButton({ model.refreshBilibiliFavorites(force = true) }) {
+                            Text(
+                                errorText,
+                                fontSize = 12.5.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                            GlassDialogButton({ model.refreshBilibiliDiscover(force = true) }) {
                                 Text(tr("cloud_load_retry", "加载失败，点击重试"))
                             }
                         }
@@ -689,6 +766,17 @@ internal fun BilibiliHubPage(
                 }
             }
         }
+    }
+
+    pagesDialog?.let { pages ->
+        BilibiliPagesDialog(
+            pages = pages,
+            onDismiss = { pagesDialog = null },
+            onPick = { index ->
+                pagesDialog = null
+                model.play(pages, index)
+            },
+        )
     }
 }
 

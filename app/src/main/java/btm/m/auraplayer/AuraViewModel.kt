@@ -3851,6 +3851,20 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     var bilibiliHomeTnames by mutableStateOf<Map<String, String>>(emptyMap()); private set
     /** 当前 B 站首页选中的分区；空串表示「全部」。 */
     var bilibiliHomeFilter by mutableStateOf(""); private set
+    /** B 站「收藏」页已改为公开榜单发现页：ranking = 全站排行榜，precious = 入站必刷。 */
+    var bilibiliDiscoverTab by mutableStateOf("ranking"); private set
+    var bilibiliRankingSongs by mutableStateOf<List<Song>>(emptyList()); private set
+    var bilibiliRankingLoading by mutableStateOf(false); private set
+    var bilibiliRankingFailed by mutableStateOf(false); private set
+    var bilibiliRankingError by mutableStateOf(""); private set
+    var bilibiliPreciousSongs by mutableStateOf<List<Song>>(emptyList()); private set
+    var bilibiliPreciousLoading by mutableStateOf(false); private set
+    var bilibiliPreciousFailed by mutableStateOf(false); private set
+    var bilibiliPreciousError by mutableStateOf(""); private set
+    private var bilibiliRankingJob: Job? = null
+    private var bilibiliPreciousJob: Job? = null
+    private var bilibiliRankingRequest = 0
+    private var bilibiliPreciousRequest = 0
     private var bilibiliHomePage = 0
     private var bilibiliHomeJob: Job? = null
     private var bilibiliPlaylistsJob: Job? = null
@@ -3914,6 +3928,75 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectBilibiliHomeFilter(category: String) {
         bilibiliHomeFilter = category.trim()
+    }
+
+    fun selectBilibiliDiscoverTab(tab: String) {
+        val target = if (tab == "precious") "precious" else "ranking"
+        if (bilibiliDiscoverTab == target) return
+        bilibiliDiscoverTab = target
+        refreshBilibiliDiscover()
+    }
+
+    fun refreshBilibiliDiscover(force: Boolean = false) {
+        if (bilibiliDiscoverTab == "precious") refreshBilibiliPrecious(force) else refreshBilibiliRanking(force)
+    }
+
+    fun refreshBilibiliRanking(force: Boolean = false) {
+        if (!cloudEnabled) return
+        if (bilibiliRankingLoading && !force) return
+        if (!force && bilibiliRankingSongs.isNotEmpty()) return
+        if (force) bilibiliRankingJob?.cancel()
+        val request = ++bilibiliRankingRequest
+        bilibiliRankingLoading = true
+        bilibiliRankingFailed = false
+        bilibiliRankingError = ""
+        bilibiliRankingJob = viewModelScope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) { app.bilibili.rankingVideos() }
+                val songs = withContext(Dispatchers.Default) { page.items.flatMap { app.bilibili.toSongs(it) } }
+                ensureActive()
+                if (request != bilibiliRankingRequest) return@launch
+                bilibiliRankingSongs = songs.distinctBy { it.key }
+                registerSongs(songs)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (request == bilibiliRankingRequest) {
+                    bilibiliRankingFailed = true
+                    bilibiliRankingError = bilibiliRequestError(e)
+                }
+            } finally {
+                if (request == bilibiliRankingRequest) bilibiliRankingLoading = false
+            }
+        }
+    }
+
+    fun refreshBilibiliPrecious(force: Boolean = false) {
+        if (!cloudEnabled) return
+        if (bilibiliPreciousLoading && !force) return
+        if (!force && bilibiliPreciousSongs.isNotEmpty()) return
+        if (force) bilibiliPreciousJob?.cancel()
+        val request = ++bilibiliPreciousRequest
+        bilibiliPreciousLoading = true
+        bilibiliPreciousFailed = false
+        bilibiliPreciousError = ""
+        bilibiliPreciousJob = viewModelScope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) { app.bilibili.preciousVideos() }
+                val songs = withContext(Dispatchers.Default) { page.items.flatMap { app.bilibili.toSongs(it) } }
+                ensureActive()
+                if (request != bilibiliPreciousRequest) return@launch
+                bilibiliPreciousSongs = songs.distinctBy { it.key }
+                registerSongs(songs)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (request == bilibiliPreciousRequest) {
+                    bilibiliPreciousFailed = true
+                    bilibiliPreciousError = bilibiliRequestError(e)
+                }
+            } finally {
+                if (request == bilibiliPreciousRequest) bilibiliPreciousLoading = false
+            }
+        }
     }
 
     fun refreshBilibiliFavorites(force: Boolean = false) {

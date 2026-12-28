@@ -1045,10 +1045,12 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                         val activeBannerStyle = activeBannerConfig?.style
                         val homeImmersiveBanner = activeBannerStyle == btm.m.auraplayer.data.LocalBannerStyle.IMMERSIVE ||
                             activeBannerStyle == btm.m.auraplayer.data.LocalBannerStyle.IMMERSIVE_GLASS
+                        // 首页用户卡被彻底隐藏时，不再使用沉浸式无上边距布局与横幅背景，让排序分区顺位顶到正常标题栏下方。
+                        val hidesHomeUserCard = activeHomeTarget != null && settings.hidesHomeUserCard(activeHomeTarget)
                         // 沉浸式布局（隐藏大标题、内容顶到状态栏）只在首页生效；
                         // 收藏页/我的页只共享背景层，标题与内边距保持常规。
-                        val immersiveHomeBanner = tab == 0 && homeImmersiveBanner
-                        val coloredHomeBg = homeImmersiveBanner && activeStyleConfig != null &&
+                        val immersiveHomeBanner = tab == 0 && homeImmersiveBanner && !hidesHomeUserCard
+                        val coloredHomeBg = homeImmersiveBanner && !(tab == 0 && hidesHomeUserCard) && activeStyleConfig != null &&
                             activeStyleConfig.backgroundStyle != btm.m.auraplayer.data.HomeBackgroundStyle.DEFAULT
                         val homeBannerTheme = if (coloredHomeBg && activeBannerConfig != null) {
                             rememberHomeBannerTheme(activeBannerConfig.imagePath)

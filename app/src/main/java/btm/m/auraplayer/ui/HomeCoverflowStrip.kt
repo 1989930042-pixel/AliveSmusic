@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui
 
+import android.view.ViewConfiguration
+import android.widget.OverScroller
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -22,8 +24,10 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,10 +40,13 @@ import btm.m.auraplayer.data.CloudHomeItem
 import btm.m.auraplayer.data.CloudPlaylist
 import btm.m.auraplayer.data.Song
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
 
 private val CoverflowCardShape = RoundedCornerShape(22.dp)
@@ -223,27 +230,36 @@ private fun <T> CoverflowDeck(
 ) {
     val lastIndex = items.lastIndex
     val localDensity = LocalDensity.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settled = remember { Animatable(0f) }
     var directProgress by remember { mutableStateOf<Float?>(null) }
     var focusedIndex by remember { mutableIntStateOf(0) }
     val reveal = remember { Animatable(1f) }
+    val motionJob = remember { mutableStateOf<Job?>(null) }
+    val minFlingVelocity = remember(context) {
+        ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
+    }
+    val overFlingPx = with(localDensity) { 56.dp.toPx() }
 
-    fun settleTo(index: Int) {
+    fun launchSettle(index: Int) {
         val target = index.coerceIn(0, lastIndex)
         val released = directProgress ?: settled.value
+        motionJob.value?.cancel()
         directProgress = null
         focusedIndex = target
-        scope.launch {
+        val job = scope.launch {
             settled.snapTo(released)
             settled.animateTo(
                 targetValue = target.toFloat(),
                 animationSpec = spring(dampingRatio = .82f, stiffness = 300f),
             )
         }
+        motionJob.value = job
     }
 
     LaunchedEffect(resetKey, items.size) {
+        motionJob.value?.cancel()
         directProgress = null
         focusedIndex = 0
         settled.snapTo(0f)
@@ -251,7 +267,7 @@ private fun <T> CoverflowDeck(
         reveal.animateTo(1f, tween(220))
     }
 
-    // 只组合当前焦点前后各 3 张；远侧卡片在屏幕外，拖动跨屏时随 settle 重算窗口。
+    // 只组合当前焦点前后各 3 张；远侧卡片在屏幕外，拖动跨屏时随焦点重算窗口。
     val windowStart = (focusedIndex - 3).coerceIn(0, lastIndex)
     val windowEnd = (focusedIndex + 3).coerceAtMost(lastIndex)
 
@@ -269,6 +285,50 @@ private fun <T> CoverflowDeck(
         val perspectivePx = with(localDensity) { 18.dp.toPx() }
         // 舞台只留很小的防裁边余量：不再用系统 elevation 投影，避免卡片上方出现一圈灰影并压缩上下留白。
         val verticalShadowRoom = 8.dp
+        // 与歌词列表同一套越界橡皮筋：越界拖动按指数衰减，上限 56dp（换算成卡片进度单位）。
+        val rubberBandCap = with(localDensity) { 56.dp.toPx() } / centerGapPx
+        fun rubberBand(excess: Float): Float =
+            if (excess <= 0f) 0f else rubberBandCap * (1f - exp(-excess * 0.55f / rubberBandCap))
+        fun applyRubberBand(raw: Float): Float = when {
+            raw < 0f -> -rubberBand(-raw)
+            raw > lastIndex.toFloat() -> lastIndex + rubberBand(raw - lastIndex)
+            else -> raw
+        }
+
+        fun launchFling(startProgress: Float, velocityPxPerSec: Float) {
+            motionJob.value?.cancel()
+            val maxPx = (lastIndex * centerGapPx).coerceAtLeast(1f)
+            val startPx = (startProgress * centerGapPx).coerceIn(0f, maxPx)
+            val scroller = OverScroller(context)
+            scroller.fling(
+                0,
+                startPx.roundToInt(),
+                0,
+                velocityPxPerSec.roundToInt(),
+                0,
+                0,
+                0,
+                maxPx.roundToInt(),
+                0,
+                overFlingPx.roundToInt(),
+            )
+            directProgress = startProgress
+            val job = scope.launch {
+                while (isActive && scroller.computeScrollOffset()) {
+                    val progress = scroller.currY / centerGapPx
+                    directProgress = progress
+                    val nearest = progress.roundToInt().coerceIn(0, lastIndex)
+                    if (nearest != focusedIndex) focusedIndex = nearest
+                    withFrameNanos { }
+                }
+                if (isActive) {
+                    val target = (directProgress ?: startProgress).roundToInt().coerceIn(0, lastIndex)
+                    motionJob.value = null
+                    launchSettle(target)
+                }
+            }
+            motionJob.value = job
+        }
 
         Box(
             modifier = Modifier
@@ -277,32 +337,51 @@ private fun <T> CoverflowDeck(
                 .pointerInput(items.size, centerGapPx) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val startProgress = settled.value
+                        val hadMotion = directProgress != null || motionJob.value?.isActive == true
+                        motionJob.value?.cancel()
+                        motionJob.value = null
+                        val startProgress = directProgress ?: settled.value
+                        if (directProgress != null) directProgress = startProgress
                         val startX = down.position.x
                         val startY = down.position.y
                         var dragging = false
                         var verticalScroll = false
+                        val tracker = VelocityTracker()
+                        tracker.addPosition(down.uptimeMillis, down.position)
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            tracker.addPosition(change.uptimeMillis, change.position)
                             val dx = change.position.x - startX
                             val dy = change.position.y - startY
                             if (!dragging && !verticalScroll) {
-                                if (abs(dy) > viewConfiguration.touchSlop && abs(dy) > abs(dx)) {
+                                if (abs(dy) > viewConfiguration.touchSlop && abs(dy) > abs(dx) * 1.15f) {
                                     verticalScroll = true
-                                } else if (abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy)) {
+                                } else if (abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy) * 1.15f) {
                                     dragging = true
                                 }
                             }
                             if (dragging) {
                                 change.consume()
-                                directProgress = (startProgress - dx / centerGapPx).coerceIn(0f, lastIndex.toFloat())
+                                val progress = applyRubberBand(startProgress - dx / centerGapPx)
+                                directProgress = progress
+                                val nearest = progress.roundToInt().coerceIn(0, lastIndex)
+                                if (nearest != focusedIndex) focusedIndex = nearest
                             }
                             if (!change.pressed) break
                         }
                         if (dragging) {
-                            val target = (directProgress ?: startProgress).roundToInt().coerceIn(0, lastIndex)
-                            settleTo(target)
+                            val endProgress = directProgress ?: startProgress
+                            val velocityX = tracker.calculateVelocity().x
+                            val overscrolled = endProgress < 0f || endProgress > lastIndex.toFloat()
+                            if (overscrolled || abs(velocityX) < minFlingVelocity) {
+                                launchSettle(endProgress.roundToInt().coerceIn(0, lastIndex))
+                            } else {
+                                // 手指左滑 velocityX<0，对应进度增大，因此取反作为进度方向的甩动速度。
+                                launchFling(endProgress, -velocityX)
+                            }
+                        } else if (hadMotion) {
+                            launchSettle(startProgress.roundToInt().coerceIn(0, lastIndex))
                         } else {
                             directProgress = null
                         }
@@ -341,11 +420,15 @@ private fun <T> CoverflowDeck(
                             transformOrigin = TransformOrigin.Center
                         }
                         .zIndex(10f - abs(index - focusedIndex))
-                        .clickable {
+                        .auraClickScale()
+                        .clickable(
+                            interactionSource = null,
+                            indication = null,
+                        ) {
                             if (index == focusedIndex && directProgress == null) {
                                 onItemClick(index, item)
                             } else {
-                                settleTo(index)
+                                launchSettle(index)
                             }
                         },
                 ) {

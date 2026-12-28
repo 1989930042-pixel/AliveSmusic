@@ -125,6 +125,7 @@ internal fun CloudHomePage(
     val user = model.account
     val settings = model.settings.value
     val homeLayout = settings.homeLayout(HomeSectionTarget.NETEASE)
+    val hideHomeUserCard = settings.hidesHomeUserCard(HomeBannerTarget.NETEASE)
     val bannerConfig = settings.bannerConfig(HomeBannerTarget.NETEASE)
     val styleConfig = bannerConfig.styleConfig(bannerConfig.style)
     val immersiveBanner = (bannerConfig.style == LocalBannerStyle.IMMERSIVE ||
@@ -211,7 +212,7 @@ internal fun CloudHomePage(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
     ) {
-        item("welcome", contentType = "home_profile") {
+        if (!hideHomeUserCard) item("welcome", contentType = "home_profile") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HomeProfileHeader(
                     avatarUri = user?.avatar.orEmpty(),
@@ -631,6 +632,7 @@ internal fun QqHomePage(
     val activeBannerTheme = if (coloredQqBg) rememberHomeBannerTheme(bannerConfig.imagePath) else null
     val recommended = model.qqRecommended
     val qqHomeLayout = settings.homeLayout(HomeSectionTarget.QQ)
+    val hideHomeUserCard = settings.hidesHomeUserCard(HomeBannerTarget.QQ)
     val visibleSections = qqHomeLayout.order.filter { it !in qqHomeLayout.hidden }
     val spotlightCards = qqSpotlightCards(model, login)
     var qqShuffleSeed by remember { mutableIntStateOf(kotlin.random.Random.nextInt()) }
@@ -656,7 +658,7 @@ internal fun QqHomePage(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
     ) {
-        item("qq_welcome", contentType = "home_profile") {
+        if (!hideHomeUserCard) item("qq_welcome", contentType = "home_profile") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HomeProfileHeader(
                     avatarUri = qqAccountAvatar(user),
@@ -2023,6 +2025,7 @@ internal fun KugouHomePage(
     val fresh = model.kugouNewSongs
     // 排序页（HomeOrderPage）写进设置的分区顺序与隐藏项，首页必须按它渲染。
     val kugouHomeLayout = settings.homeLayout(HomeSectionTarget.KUGOU)
+    val hideHomeUserCard = settings.hidesHomeUserCard(HomeBannerTarget.KUGOU)
     val visibleSections = kugouHomeLayout.order.filter { it !in kugouHomeLayout.hidden }
     var kugouShuffleSeed by remember { mutableIntStateOf(kotlin.random.Random.nextInt()) }
     val kugouShuffleSongs = remember(model.songs, kugouShuffleSeed) { pickShuffleSongs(model.songs, 5, kugouShuffleSeed) }
@@ -2076,7 +2079,7 @@ internal fun KugouHomePage(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
     ) {
-        item("kugou_home_welcome", contentType = "home_profile") {
+        if (!hideHomeUserCard) item("kugou_home_welcome", contentType = "home_profile") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HomeProfileHeader(
                     avatarUri = user?.avatar.orEmpty(),
@@ -2102,7 +2105,9 @@ internal fun KugouHomePage(
                 }
             }
         }
-        visibleSections.forEach { sectionId ->
+        visibleSections.forEachIndexed { visibleIndex, sectionId ->
+            // 彻底隐藏用户卡后，顺位第一张卡片不再显示标题；未隐藏时保持酷狗首页原有全部标题。
+            val showTitle = !hideHomeUserCard || visibleIndex > 0
             when (sectionId) {
                 "liked" -> item("kugou_liked_songs", contentType = "home_liked") {
                     val hasUser = model.kugouLoggedIn
@@ -2128,7 +2133,7 @@ internal fun KugouHomePage(
                         model = model,
                         horizontalPadding = itemHorizontalPadding,
                         rowContentPadding = rowContentPadding,
-                        showTitle = true,
+                        showTitle = showTitle,
                         accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
                         onShuffle = { kugouShuffleSeed = kotlin.random.Random.nextInt() },
                     )
@@ -2139,7 +2144,7 @@ internal fun KugouHomePage(
                         ?: (if (fmActive) model.current else null) ?: return@item
                     val fmSong = if (fmActive) model.current ?: fmPreview else fmPreview
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                        if (showTitle) Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(tr("personal_fm", "私人FM"))
                         }
                         PersonalFmGlassCard(
@@ -2153,7 +2158,7 @@ internal fun KugouHomePage(
                 }
                 "today_pick" -> if (kugouSpotlightCards.isNotEmpty()) item("kugou_home_today_pick", contentType = "home_spotlight") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                        if (showTitle) Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
                                 tr("today_for_you", "今日精选"),
                                 accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
@@ -2166,7 +2171,7 @@ internal fun KugouHomePage(
                 }
                 "daily_radar" -> if (daily.isNotEmpty() || (model.kugouLoggedIn && (model.kugouHomeLoading || model.kugouHomeFailed))) item("kugou_home_daily", contentType = "home_kugou_daily") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                        if (showTitle) Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
                                 tr("daily_recommend", "每日推荐"), arrow = true,
                                 accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
@@ -2204,7 +2209,7 @@ internal fun KugouHomePage(
 
                 "singles" -> if (fresh.isNotEmpty() || model.kugouHomeLoading || model.kugouHomeFailed) item("kugou_home_new", contentType = "home_kugou_new") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                        if (showTitle) Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
                                 tr("new_songs", "新歌速递"), arrow = true,
                                 accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
@@ -2243,7 +2248,7 @@ internal fun KugouHomePage(
                 "playlists" -> if (recommended.isNotEmpty() || model.kugouLoading || model.kugouFailed) item("kugou_home_playlists", contentType = "home_kugou_playlists") {
                     val staggerPlayed = remember { mutableSetOf<String>() }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                        if (showTitle) Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
                                 tr("recommended_playlists", "推荐歌单"),
                                 accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
@@ -2282,7 +2287,7 @@ internal fun KugouHomePage(
 
                 "charts" -> if (model.kugouCharts.isNotEmpty() || model.kugouChartsFailed) item("kugou_home_charts", contentType = "home_charts") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                        if (showTitle) Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                             CloudHomeHeader(
                                 tr("charts", "排行榜"), arrow = true,
                                 accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent, onClick = onCharts,

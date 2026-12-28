@@ -589,6 +589,8 @@ data class Appearance(
     val neteaseBannerConfig: HomeBannerConfig = HomeBannerConfig(),
     val qqBannerConfig: HomeBannerConfig = HomeBannerConfig(),
     val kugouBannerConfig: HomeBannerConfig = HomeBannerConfig(),
+    /** 开启「彻底隐藏首页用户卡」的目标：隐藏对应首页的头像/用户名/签名/横幅并让排序分区顺位上移。 */
+    val hiddenHomeUserCardTargets: Set<HomeBannerTarget> = emptySet(),
     val neteaseHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig().normalized(HomeSectionTarget.NETEASE),
     val qqHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig().normalized(HomeSectionTarget.QQ),
     val kugouHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig().normalized(HomeSectionTarget.KUGOU),
@@ -683,6 +685,8 @@ data class Appearance(
             copy(kugouBannerConfig = next.copy(styleConfigs = next.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() }))
         }
     }
+
+    fun hidesHomeUserCard(target: HomeBannerTarget): Boolean = target in hiddenHomeUserCardTargets
 
     fun homeLayout(target: HomeSectionTarget): HomeSectionLayoutConfig = when (target) {
         HomeSectionTarget.NETEASE -> neteaseHomeLayout.normalized(HomeSectionTarget.NETEASE)
@@ -818,6 +822,8 @@ class AuraSettings(context: Context) {
             neteaseBannerConfig = decodeHomeBannerConfig(prefs.getString("neteaseBannerConfig", null)),
             qqBannerConfig = decodeHomeBannerConfig(prefs.getString("qqBannerConfig", null)),
             kugouBannerConfig = decodeHomeBannerConfig(prefs.getString("kugouBannerConfig", null)),
+            hiddenHomeUserCardTargets = prefs.getStringSet("hiddenHomeUserCardTargets", null)
+                .orEmpty().mapNotNull { name -> HomeBannerTarget.entries.firstOrNull { it.name == name } }.toSet(),
             neteaseHomeLayout = decodeHomeSectionLayout(prefs.getString("neteaseHomeLayout", null), HomeSectionTarget.NETEASE),
             qqHomeLayout = decodeHomeSectionLayout(prefs.getString("qqHomeLayout", null), HomeSectionTarget.QQ),
             kugouHomeLayout = decodeHomeSectionLayout(prefs.getString("kugouHomeLayout", null), HomeSectionTarget.KUGOU),
@@ -970,6 +976,7 @@ class AuraSettings(context: Context) {
             .putString("neteaseBannerConfig", encodeHomeBannerConfig(v.neteaseBannerConfig))
             .putString("qqBannerConfig", encodeHomeBannerConfig(v.qqBannerConfig))
             .putString("kugouBannerConfig", encodeHomeBannerConfig(v.kugouBannerConfig))
+            .putStringSet("hiddenHomeUserCardTargets", v.hiddenHomeUserCardTargets.mapTo(mutableSetOf()) { it.name })
             .putString("neteaseHomeLayout", encodeHomeSectionLayout(v.neteaseHomeLayout, HomeSectionTarget.NETEASE))
             .putString("qqHomeLayout", encodeHomeSectionLayout(v.qqHomeLayout, HomeSectionTarget.QQ))
             .putString("kugouHomeLayout", encodeHomeSectionLayout(v.kugouHomeLayout, HomeSectionTarget.KUGOU))

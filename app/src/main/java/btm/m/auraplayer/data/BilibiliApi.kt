@@ -221,7 +221,7 @@ class BilibiliApi(
      * 登录接口本身（passport）不附加 buvid，避免影响扫码轮询的 Set-Cookie。
      */
     private fun ensureBuvidCookie(cookie: String): String {
-        if (cookie.isBlank() || cookie.contains("buvid3=")) return cookie
+        if (cookie.contains("buvid3=")) return cookie
         val now = nowMs()
         if (buvid3.isBlank() || now - buvidFetchedAt > BUViD_TTL_MS) {
             synchronized(this) {
@@ -245,8 +245,11 @@ class BilibiliApi(
         }
         if (buvid3.isBlank()) return cookie
         return buildString {
-            append(cookie)
-            append("; buvid3=").append(buvid3)
+            if (cookie.isNotBlank()) {
+                append(cookie)
+                append("; ")
+            }
+            append("buvid3=").append(buvid3)
             if (buvid4.isNotBlank()) append("; buvid4=").append(buvid4)
             if (!cookie.contains("b_nut=")) append("; b_nut=").append((now / 1000L).toString())
         }
@@ -509,18 +512,47 @@ class BilibiliApi(
             getJson("$apiBase/x/web-interface/popular", mapOf("pn" to page.coerceAtLeast(1).toString(), "ps" to pageSize.coerceIn(1, 50).toString())),
             "bili_popular",
         )
+        val items = parseVideoList(data)
+        val noMore = data.optBoolean("no_more", false)
+        return BilibiliVideoPage(items, hasMore = !noMore && items.size >= pageSize, total = 0)
+    }
+
+    /** 全站排行榜（rid=0 / type=all），需带匿名 buvid3/buvid4 指纹，否则容易返回 -352。 */
+    fun rankingVideos(): BilibiliVideoPage {
+        val data = requireOk(
+            getJson("$apiBase/x/web-interface/ranking/v2", mapOf("rid" to "0", "type" to "all")),
+            "bili_ranking",
+        )
+        val items = parseVideoList(data)
+        return BilibiliVideoPage(items, hasMore = false, total = items.size)
+    }
+
+    /** 入站必刷（popular/precious），公开接口，一次返回完整榜单。 */
+    fun preciousVideos(): BilibiliVideoPage {
+        val data = requireOk(
+            getJson("$apiBase/x/web-interface/popular/precious", mapOf("page_size" to "100", "page" to "1")),
+            "bili_precious",
+        )
+        val items = parseVideoList(data)
+        return BilibiliVideoPage(items, hasMore = false, total = items.size)
+    }
+
+    /** 热门 / 排行榜 / 入站必刷共用同一套视频条目结构（owner + stat 等字段一致）。 */
+    private fun parseVideoList(data: JSONObject): List<BilibiliVideo> {
         val array = data.optJSONArray("list") ?: JSONArray()
         val items = ArrayList<BilibiliVideo>(array.length())
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
             val bvid = o.optString("bvid")
             if (!bvid.startsWith("BV")) continue
+            val title = cleanTitle(o.optString("title"))
+            if (title.isBlank()) continue
             val owner = o.optJSONObject("owner") ?: JSONObject()
             items += BilibiliVideo(
                 bvid = bvid,
                 aid = o.optLong("aid", 0L),
                 cid = o.optLong("cid", 0L),
-                title = cleanTitle(o.optString("title")),
+                title = title,
                 up = owner.optString("name").ifBlank { "未知UP主" },
                 upMid = owner.optLong("mid", 0L),
                 upFace = normalizeImageUrl(owner.optString("face")),
@@ -532,8 +564,7 @@ class BilibiliApi(
                 tname = o.optString("tname").ifBlank { o.optString("typename") },
             )
         }
-        val noMore = data.optBoolean("no_more", false)
-        return BilibiliVideoPage(items, hasMore = !noMore && items.size >= pageSize, total = 0)
+        return items
     }
 
     fun videoDetail(bvid: String, forceRefresh: Boolean = false): BilibiliVideo {

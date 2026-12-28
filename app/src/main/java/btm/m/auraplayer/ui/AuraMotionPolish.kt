@@ -26,6 +26,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -61,6 +63,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -250,6 +254,46 @@ internal fun rememberPressBounce(
 internal fun Modifier.pressBounce(scale: State<Float>): Modifier = graphicsLayer {
     scaleX = scale.value
     scaleY = scale.value
+}
+
+/**
+ * 统一的点击缩放反馈：按下缩到 0.94，松手按 AuraMotion.press 回弹；拖动超过 touchSlop 立即取消。
+ * 只观察 Initial pass、不消费事件，可套在 clickable / pager / 列表卡片外层，与原有点击手势并行工作。
+ */
+@Composable
+internal fun Modifier.auraClickScale(
+    enabled: Boolean = true,
+    pressedScale: Float = AuraMotion.PressScale,
+): Modifier {
+    val reduceMotion = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
+    if (!enabled || reduceMotion) return this
+    val pressed = remember { mutableStateOf(false) }
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed.value) pressedScale else 1f,
+        animationSpec = AuraMotion.press(),
+        label = "auraClickScale",
+    )
+    return this
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                pressed.value = true
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop * 1.15f) break
+                    }
+                } finally {
+                    pressed.value = false
+                }
+            }
+        }
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
 }
 
 /** D2：Miuix 连续曲率圆角（Squircle）卡片形状。 */
