@@ -151,7 +151,7 @@ internal fun HomeOrderPage(
         val visibleItems = listState.layoutInfo.visibleItemsInfo
         val draggedInfo = visibleItems.firstOrNull { it.key == "section:$id" } ?: return
         // Wait for Compose layout to catch up with the latest swap before checking the next boundary.
-        val layoutSynced = draggedInfo.index == currentIndex &&
+        val layoutSynced = draggedInfo.index == currentIndex + 1 &&
             activeEntries.getOrNull(currentIndex)?.key == "section:$id"
         if (!layoutSynced) return
 
@@ -259,6 +259,22 @@ internal fun HomeOrderPage(
             verticalArrangement = Arrangement.spacedBy(itemSpacing),
             userScrollEnabled = draggingId == null,
         ) {
+            item(key = "home_coverflow_switch") {
+                val coverflowEnabled = model.settings.value.homeCoverflowEnabled
+                SeamlessCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 22.5.dp,
+                    insideMargin = PaddingValues(0.dp),
+                ) {
+                    SwitchPreference(
+                        title = tr("home_coverflow_switch", "3D CoverFlow 推荐效果"),
+                        summary = tr("home_coverflow_switch_summary", "推荐单曲与推荐歌单使用 3D 旋转卡片横滑；关闭后恢复普通横滑列表"),
+                        checked = coverflowEnabled,
+                    ) { checked ->
+                        model.updateSettings { it.copy(homeCoverflowEnabled = checked) }
+                    }
+                }
+            }
             items(entries, key = { it.key }) { entry ->
                 when (entry) {
                     HomeOrderEntry.Divider -> {

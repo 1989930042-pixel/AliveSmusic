@@ -276,13 +276,25 @@ private fun ExtraSongShelf(section: ExtraHomeSongSection, model: AuraViewModel) 
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(horizontal = 2.dp),
-        ) {
-            items(section.songs.size, key = { "${section.id}_${section.songs[it].key}" }) { index ->
-                val song = section.songs[index]
-                ExtraSongCard(song, { model.playFromListTap(section.songs, index) })
+        if (model.settings.value.homeCoverflowEnabled && section.songs.size > 1) {
+            val preview = section.songs.take(20)
+            HomeCoverflowStrip(
+                songs = preview,
+                model = model,
+                margin = 2.dp,
+                accent = MiuixTheme.colorScheme.primary,
+                subtitle = { it.artist },
+                resetKey = section.id to preview.map { it.key },
+            ) { index -> model.playFromListTap(section.songs, index) }
+        } else {
+            HomeEdgeFadeLazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 2.dp),
+            ) {
+                items(section.songs.size, key = { "${section.id}_${section.songs[it].key}" }) { index ->
+                    val song = section.songs[index]
+                    ExtraSongCard(song, { model.playFromListTap(section.songs, index) })
+                }
             }
         }
     }
@@ -397,7 +409,17 @@ internal fun ExtraHomePage(
                                 }
                                 Text(subtitle, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             }
-                            ExtraPlaylistGrid(section, model)
+                            val rec = section.items.take(12)
+                            if (model.settings.value.homeCoverflowEnabled && rec.size > 1) {
+                                HomeCoverflowPlaylistStrip(
+                                    playlists = rec,
+                                    model = model,
+                                    accent = MiuixTheme.colorScheme.primary,
+                                    resetKey = section.id to rec.map { it.id },
+                                ) { index -> rec.getOrNull(index)?.let(model::openCloudPlaylist) }
+                            } else {
+                                ExtraPlaylistGrid(section, model)
+                            }
                         }
                     }
                 }

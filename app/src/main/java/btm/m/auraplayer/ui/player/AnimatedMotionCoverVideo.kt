@@ -57,6 +57,8 @@ internal fun AnimatedMotionCoverVideo(
     remoteUrl: String? = null,
     /** 提供音频当前进度（毫秒）时，让视频画面跟随播放/暂停/拖动同步。 */
     positionProvider: (() -> Long)? = null,
+    /** 全屏播放时按完整画面 FIT_CENTER 显示；默认封面播放保持 CENTER_CROP 铺满。 */
+    fitCenter: Boolean = false,
 ) {
     val context = LocalContext.current
     val videoIdentity = remoteUrl?.takeIf { it.isNotBlank() } ?: videoPath
@@ -84,7 +86,7 @@ internal fun AnimatedMotionCoverVideo(
         val viewH = view.height.toFloat()
         val scaleX = viewW / vw.toFloat()
         val scaleY = viewH / vh.toFloat()
-        val scale = max(scaleX, scaleY)
+        val scale = if (fitCenter) kotlin.math.min(scaleX, scaleY) else max(scaleX, scaleY)
         val postScaleX = (vw * scale) / viewW
         val postScaleY = (vh * scale) / viewH
         val matrix = Matrix().apply {

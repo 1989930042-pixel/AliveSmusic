@@ -99,7 +99,7 @@ internal fun PopularSongStrip(
     val rowHeight = 48.dp * 1.35f * .92f * .93f
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val cardWidth = artistTopSongCardWidth(maxWidth, margin, columnCount)
-        LazyRow(state = scrollState, contentPadding = PaddingValues(horizontal = margin), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyRow(state = scrollState, modifier = Modifier.fillMaxWidth().then(homeHorizontalEdgeFade(scrollState)), contentPadding = PaddingValues(horizontal = margin), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(columnCount) { column ->
                 Column(Modifier.width(cardWidth), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val indices: IntProgression = if (columnMajor) {

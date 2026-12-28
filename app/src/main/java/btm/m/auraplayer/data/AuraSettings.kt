@@ -523,6 +523,8 @@ data class Appearance(
     val navigationTitleMode: NavigationTitleMode = NavigationTitleMode.NORMAL,
     val language: String = "zh",
     val homeContent: String = "kugou",
+    /** 首页 3D CoverFlow 推荐单曲 / 推荐歌单；关闭后恢复普通横滑列表。 */
+    val homeCoverflowEnabled: Boolean = true,
     val whitelist: Boolean = false,
     val durationFilter: Boolean = false,
     val minimumSeconds: Int = 0,
@@ -745,6 +747,7 @@ class AuraSettings(context: Context) {
             navigationTitleMode = NavigationTitleMode.fromPreference(prefs.getString("navigationTitleMode", null)),
             language = prefs.getString("language", "zh")!!,
             homeContent = normalizeHomeContent(prefs.getString("homeContent", null)),
+            homeCoverflowEnabled = prefs.getBoolean("homeCoverflowEnabled", true),
             whitelist = prefs.getBoolean("whitelist", false),
             durationFilter = prefs.getBoolean("durationFilter", false),
             minimumSeconds = prefs.getInt("minimumSeconds", 0).coerceIn(SCAN_MINIMUM_SECONDS_RANGE),
@@ -909,6 +912,7 @@ class AuraSettings(context: Context) {
             .putString("navigationTitleMode", v.navigationTitleMode.prefValue)
             .putString("language", v.language).putBoolean("whitelist", v.whitelist)
             .putString("homeContent", v.homeContent)
+            .putBoolean("homeCoverflowEnabled", v.homeCoverflowEnabled)
             .putBoolean("durationFilter", v.durationFilter).putInt("minimumSeconds", v.minimumSeconds)
             .putStringSet("blacklist", v.blacklist)
             .putBoolean("filenameBlockEnabled", v.filenameBlockRules.enabled)

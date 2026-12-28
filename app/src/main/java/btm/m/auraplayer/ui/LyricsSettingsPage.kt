@@ -18,6 +18,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import btm.m.auraplayer.AuraApplication
 import btm.m.auraplayer.data.isXiaomiOrRedmiBrand
 import btm.m.auraplayer.playback.LyricCopyMode
+import btm.m.auraplayer.playback.clampLyricScalePercent
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun LyricsSettingsPage(
@@ -56,12 +59,16 @@ fun LyricsSettingsPage(
     val listState = rememberLazyListState()
     HandleSettingsHighlightScroll(listState) { targetId ->
         when (targetId) {
-            "prefer_lyric_library", "lyric_library", "prefer_embedded_lyrics" -> 0
-            "llm_translation", "lyric_copy_mode" -> 1
-            "floating_lyrics", "island_lyrics" -> 2
+            "prefer_lyric_library", "lyric_library", "prefer_embedded_lyrics" -> 2
+            "llm_translation", "lyric_copy_mode" -> 3
+            "floating_lyrics", "island_lyrics" -> 4
             else -> null
         }
     }
+
+    val lyricScalePresets = remember { listOf(80f, 90f, 100f, 110f, 120f, 130f, 150f) }
+    val currentLyricPercent = 100f + state.mainLyricScalePercent
+    val selectedLyricScale = lyricScalePresets.indices.minByOrNull { abs(lyricScalePresets[it] - currentLyricPercent) } ?: 2
 
     WheelLazyColumn(
         pageContentModifier(),
@@ -74,6 +81,19 @@ fun LyricsSettingsPage(
                 config = state,
                 modifier = Modifier.padding(horizontal = 12.dp),
             )
+        }
+        item(key = "lyrics_display") {
+            Group(tr("lyrics_group_display", "歌词显示")) {
+                GlassDropdownPreference(
+                    title = tr("player_lyric_size", "歌词大小"),
+                    items = lyricScalePresets.map { "${it.roundToInt()}%" },
+                    selectedIndex = selectedLyricScale,
+                    backdrop = LocalToolbarBackdrop.current,
+                ) { index ->
+                    val picked = lyricScalePresets.getOrNull(index) ?: return@GlassDropdownPreference
+                    store.update { it.copy(mainLyricScalePercent = clampLyricScalePercent(picked - 100f)) }
+                }
+            }
         }
         item(key = "lyrics_source_library") {
             Group(tr("lyrics_group_source_library", "来源与歌词库")) {

@@ -1,7 +1,6 @@
 package btm.m.auraplayer.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -10,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -34,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import btm.m.auraplayer.AuraViewModel
+import btm.m.auraplayer.data.CloudHomeItem
+import btm.m.auraplayer.data.CloudPlaylist
 import btm.m.auraplayer.data.Song
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
@@ -42,11 +42,13 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private val CoverflowCardShape = RoundedCornerShape(22.dp)
+
 /**
- * 首页「为你推荐的单曲」3D CoverFlow 推荐带：
+ * 首页 3D CoverFlow 推荐带（单曲）：
  * - 中央卡片正对屏幕，两侧卡片以 46° Y 轴旋转 + 18% 缩放后退到两侧
  * - 指针跟随只写绘制/布局层，不触发逐帧重组；松手使用 0.82 / 300 的弹簧吸附
- * - 竖向手势不抢首页 LazyColumn 滚动；减少动效 / 单曲时退回平面横滑
+ * - 竖向手势不抢首页 LazyColumn 滚动；关闭开关 / 减少动效 / 单曲时退回带边缘渐隐的平面横滑
  * - resetKey 变化（如换一批刷新）强制定位回第一张并淡入
  */
 @Composable
@@ -58,15 +60,168 @@ internal fun HomeCoverflowStrip(
     accent: Color = MiuixTheme.colorScheme.primary,
     subtitle: (Song) -> String = { it.artist },
     resetKey: Any? = null,
+    enabled: Boolean = true,
     onPlay: (Int) -> Unit,
 ) {
     if (songs.isEmpty()) return
     val reduceMotion = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
-    if (reduceMotion || songs.size == 1) {
-        HomeCoverflowFlatFallback(songs, model, margin, accent, subtitle, onPlay)
+    if (!enabled || reduceMotion || songs.size == 1) {
+        HomeCoverflowFlatFallback(
+            items = songs,
+            margin = margin,
+            cardWidth = 156.dp,
+            cardHeight = 156.dp * .86f,
+            keyOf = { it.key },
+            onItemClick = { index, _ -> onPlay(index) },
+        ) { song ->
+            CoverflowSongCard(song, model, accent, subtitle(song), isCenter = false, modifier = Modifier.fillMaxSize())
+        }
         return
     }
-    val lastIndex = songs.lastIndex
+    CoverflowDeck(
+        items = songs,
+        modifier = modifier,
+        resetKey = resetKey,
+        cardAspect = .76f,
+        onItemClick = { index, _ -> onPlay(index) },
+    ) { song, isCenter ->
+        CoverflowSongCard(song, model, accent, subtitle(song), isCenter, Modifier.fillMaxSize())
+    }
+}
+
+/** 首页「推荐歌单」3D CoverFlow：与推荐单曲共用同一套旋转、吸附、阴影与降级逻辑。 */
+@Composable
+internal fun HomeCoverflowPlaylistStrip(
+    playlists: List<CloudPlaylist>,
+    model: AuraViewModel,
+    modifier: Modifier = Modifier,
+    margin: Dp = 0.dp,
+    accent: Color = MiuixTheme.colorScheme.primary,
+    resetKey: Any? = null,
+    enabled: Boolean = true,
+    onOpen: (Int) -> Unit,
+) {
+    if (playlists.isEmpty()) return
+    val reduceMotion = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
+    if (!enabled || reduceMotion || playlists.size == 1) {
+        HomeCoverflowFlatFallback(
+            items = playlists,
+            margin = margin,
+            cardWidth = 142.dp,
+            cardHeight = 174.dp,
+            keyOf = { it.id },
+            onItemClick = { index, _ -> onOpen(index) },
+        ) { playlist ->
+            CoverflowPlaylistCard(playlist, model, accent, isCenter = false, modifier = Modifier.fillMaxSize())
+        }
+        return
+    }
+    CoverflowDeck(
+        items = playlists,
+        modifier = modifier,
+        resetKey = resetKey,
+        cardAspect = .86f,
+        onItemClick = { index, _ -> onOpen(index) },
+    ) { playlist, isCenter ->
+        CoverflowPlaylistCard(playlist, model, accent, isCenter, Modifier.fillMaxSize())
+    }
+}
+
+/** 网易云首页推荐歌单等通用 CloudHomeItem 的 3D CoverFlow。 */
+@Composable
+internal fun HomeCoverflowCloudItemStrip(
+    items: List<CloudHomeItem>,
+    modifier: Modifier = Modifier,
+    margin: Dp = 0.dp,
+    accent: Color = MiuixTheme.colorScheme.primary,
+    resetKey: Any? = null,
+    onOpen: (Int) -> Unit,
+) {
+    if (items.isEmpty()) return
+    val reduceMotion = LocalReduceMotion.current || LocalStaticAod.current || AuraMotion.reduced
+    if (reduceMotion || items.size == 1) {
+        HomeCoverflowFlatFallback(
+            items = items,
+            margin = margin,
+            cardWidth = 142.dp,
+            cardHeight = 174.dp,
+            keyOf = { "${it.kind}-${it.id}" },
+            onItemClick = { index, _ -> onOpen(index) },
+        ) { item ->
+            CoverflowHomeItemCard(item, accent, isCenter = false, modifier = Modifier.fillMaxSize())
+        }
+        return
+    }
+    CoverflowDeck(
+        items = items,
+        modifier = modifier,
+        resetKey = resetKey,
+        cardAspect = .86f,
+        onItemClick = { index, _ -> onOpen(index) },
+    ) { item, isCenter ->
+        CoverflowHomeItemCard(item, accent, isCenter, Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun CoverflowHomeItemCard(
+    item: CloudHomeItem,
+    accent: Color,
+    isCenter: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier
+            .clip(CoverflowCardShape)
+            .background(MiuixTheme.colorScheme.surfaceContainer)
+            .then(if (isCenter) Modifier.border(1.dp, accent.copy(alpha = .42f), CoverflowCardShape) else Modifier),
+    ) {
+        Artwork(
+            item.artwork,
+            Modifier.fillMaxSize(),
+            cornerRadius = 22.dp,
+            adaptIrregular = false,
+            requestSizePx = PlaylistCoverRequestPx,
+        )
+        CoverflowBottomScrim()
+        Column(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Text(
+                item.title,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (item.subtitle.isNotBlank()) {
+                Text(
+                    item.subtitle,
+                    color = Color.White.copy(alpha = .76f),
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> CoverflowDeck(
+    items: List<T>,
+    modifier: Modifier = Modifier,
+    resetKey: Any? = null,
+    cardAspect: Float = .76f,
+    onItemClick: (Int, T) -> Unit,
+    card: @Composable (T, Boolean) -> Unit,
+) {
+    val lastIndex = items.lastIndex
     val localDensity = LocalDensity.current
     val scope = rememberCoroutineScope()
     val settled = remember { Animatable(0f) }
@@ -88,20 +243,16 @@ internal fun HomeCoverflowStrip(
         }
     }
 
-    LaunchedEffect(resetKey, songs.size) {
+    LaunchedEffect(resetKey, items.size) {
         directProgress = null
         focusedIndex = 0
         settled.snapTo(0f)
-        if (reduceMotion) {
-            reveal.snapTo(1f)
-        } else {
-            reveal.snapTo(.55f)
-            reveal.animateTo(1f, tween(220))
-        }
+        reveal.snapTo(.55f)
+        reveal.animateTo(1f, tween(220))
     }
 
     // 只组合当前焦点前后各 3 张；远侧卡片在屏幕外，拖动跨屏时随 settle 重算窗口。
-    val windowStart = (focusedIndex - 3).coerceAtLeast(0)
+    val windowStart = (focusedIndex - 3).coerceIn(0, lastIndex)
     val windowEnd = (focusedIndex + 3).coerceAtMost(lastIndex)
 
     BoxWithConstraints(
@@ -111,15 +262,17 @@ internal fun HomeCoverflowStrip(
             .graphicsLayer { alpha = reveal.value.coerceIn(0f, 1f) },
     ) {
         val cardWidth = minOf(maxWidth * .66f, 236.dp)
-        val cardHeight = cardWidth * .76f
+        val cardHeight = cardWidth * cardAspect
         val centerGapPx = with(localDensity) { (cardWidth * .58f).toPx() }
         val perspectivePx = with(localDensity) { 18.dp.toPx() }
+        // 顶部/底部预留投影空间，避免圆角卡片阴影被舞台边界裁成硬切横线。
+        val verticalShadowRoom = 30.dp
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(cardHeight + 26.dp)
-                .pointerInput(songs.size, centerGapPx) {
+                .height(cardHeight + verticalShadowRoom * 2)
+                .pointerInput(items.size, centerGapPx) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         val startProgress = settled.value
@@ -156,7 +309,7 @@ internal fun HomeCoverflowStrip(
             contentAlignment = Alignment.Center,
         ) {
             for (index in windowStart..windowEnd) {
-                val song = songs[index]
+                val item = items[index]
                 Box(
                     modifier = Modifier
                         .width(cardWidth)
@@ -184,19 +337,22 @@ internal fun HomeCoverflowStrip(
                             alpha = 1f - effect * .18f
                             cameraDistance = perspectivePx
                             transformOrigin = TransformOrigin.Center
-                            shadowElevation = 18f * density * (1f - effect * .7f)
+                            shape = CoverflowCardShape
+                            clip = true
+                            shadowElevation = 22f * density * (1f - effect * .58f)
+                            ambientShadowColor = Color.Black.copy(alpha = .34f)
+                            spotShadowColor = Color.Black.copy(alpha = .46f)
                         }
                         .zIndex(10f - abs(index - focusedIndex))
-                        .clip(RoundedCornerShape(22.dp))
                         .clickable {
                             if (index == focusedIndex && directProgress == null) {
-                                onPlay(index)
+                                onItemClick(index, item)
                             } else {
                                 settleTo(index)
                             }
                         },
                 ) {
-                    CoverflowSongCard(song, model, accent, subtitle(song), isCenter = index == focusedIndex)
+                    card(item, index == focusedIndex)
                 }
             }
         }
@@ -212,13 +368,11 @@ private fun CoverflowSongCard(
     isCenter: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(22.dp)
     Box(
         modifier
-            .fillMaxSize()
-            .clip(shape)
+            .clip(CoverflowCardShape)
             .background(MiuixTheme.colorScheme.surfaceContainer)
-            .then(if (isCenter) Modifier.border(1.dp, accent.copy(alpha = .42f), shape) else Modifier),
+            .then(if (isCenter) Modifier.border(1.dp, accent.copy(alpha = .42f), CoverflowCardShape) else Modifier),
     ) {
         AsyncImage(
             model = song.artwork,
@@ -226,18 +380,7 @@ private fun CoverflowSongCard(
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
         )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        .48f to Color.Transparent,
-                        .78f to Color.Black.copy(alpha = .58f),
-                        1f to Color.Black.copy(alpha = .86f),
-                    ),
-                ),
-        )
+        CoverflowBottomScrim()
         Column(
             Modifier
                 .align(Alignment.BottomStart)
@@ -279,32 +422,94 @@ private fun CoverflowSongCard(
 }
 
 @Composable
-private fun HomeCoverflowFlatFallback(
-    songs: List<Song>,
+private fun CoverflowPlaylistCard(
+    playlist: CloudPlaylist,
     model: AuraViewModel,
-    margin: Dp,
     accent: Color,
-    subtitle: (Song) -> String,
-    onPlay: (Int) -> Unit,
+    isCenter: Boolean,
+    modifier: Modifier = Modifier,
 ) {
-    val cardWidth = 156.dp
-    LazyRow(
-        Modifier.fillMaxWidth(),
+    val cover = rememberPlaylistCover(model, playlist)
+    Box(
+        modifier
+            .clip(CoverflowCardShape)
+            .background(MiuixTheme.colorScheme.surfaceContainer)
+            .then(if (isCenter) Modifier.border(1.dp, accent.copy(alpha = .42f), CoverflowCardShape) else Modifier),
+    ) {
+        Artwork(
+            cover,
+            Modifier.fillMaxSize(),
+            cornerRadius = 22.dp,
+            adaptIrregular = false,
+            requestSizePx = PlaylistCoverRequestPx,
+        )
+        CoverflowBottomScrim()
+        Column(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Text(
+                playlist.name,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (playlist.count > 0) {
+                Text(
+                    "${playlist.count} 首",
+                    color = Color.White.copy(alpha = .76f),
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoverflowBottomScrim() {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    .46f to Color.Transparent,
+                    .76f to Color.Black.copy(alpha = .54f),
+                    1f to Color.Black.copy(alpha = .84f),
+                ),
+            ),
+    )
+}
+
+@Composable
+private fun <T> HomeCoverflowFlatFallback(
+    items: List<T>,
+    margin: Dp,
+    cardWidth: Dp,
+    cardHeight: Dp,
+    keyOf: (T) -> Any,
+    onItemClick: (Int, T) -> Unit,
+    card: @Composable (T) -> Unit,
+) {
+    HomeEdgeFadeLazyRow(
         contentPadding = PaddingValues(horizontal = margin),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        itemsIndexed(songs, key = { index, _ -> index }) { index, song ->
-            CoverflowSongCard(
-                song = song,
-                model = model,
-                accent = accent,
-                subtitle = subtitle(song),
-                isCenter = false,
-                modifier = Modifier
+        itemsIndexed(items, key = { index, item -> "coverflow-flat-${keyOf(item)}-$index" }) { index, item ->
+            Box(
+                Modifier
                     .width(cardWidth)
-                    .height(cardWidth * .86f)
-                    .clickable { onPlay(index) },
-            )
+                    .height(cardHeight)
+                    .clickable { onItemClick(index, item) },
+            ) {
+                card(item)
+            }
         }
     }
 }

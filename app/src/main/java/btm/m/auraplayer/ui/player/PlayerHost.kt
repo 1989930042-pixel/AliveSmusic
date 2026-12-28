@@ -667,13 +667,20 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
             appearance.bilibiliAutoCover16x9
         )
     var bilibiliMotionUrl by remember(song.key) { mutableStateOf<String?>(null) }
+    var bilibiliMotionResolving by remember(song.key) { mutableStateOf(false) }
     LaunchedEffect(song.key, wantBilibiliMotion) {
         if (!wantBilibiliMotion) {
             bilibiliMotionUrl = null
+            bilibiliMotionResolving = false
             return@LaunchedEffect
         }
         bilibiliMotionUrl = null
-        bilibiliMotionUrl = model.bilibiliCoverVideoUrl(song)
+        bilibiliMotionResolving = true
+        try {
+            bilibiliMotionUrl = model.bilibiliCoverVideoUrl(song)
+        } finally {
+            bilibiliMotionResolving = false
+        }
     }
     val spatialCoverEligible = shouldShowSpatialCoverButton(
         spatialCoverEnabled = appearance.spatialCover,
@@ -1348,6 +1355,14 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                 }
             }
         }
+    }
+    if (videoFullscreen && song.isBilibili) {
+        FullscreenVideoOverlay(
+            model = model,
+            videoUrl = bilibiliMotionUrl,
+            loading = bilibiliMotionResolving,
+            onClose = { setVideoFullscreen(false) },
+        )
     }
     if (activeOneUi != null) {
         val oneSheetPalette = if (colorStyle.isOklab) {

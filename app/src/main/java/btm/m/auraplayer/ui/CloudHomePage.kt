@@ -308,7 +308,7 @@ internal fun CloudHomePage(
                                 CloudHomeHeader(tr("today_for_you", "今日精选"))
                             }
                         }
-                        LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HomeEdgeFadeLazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             spotlightItems(model, spotlightCards, activeBannerTheme, isBlurBg)
                         }
                     }
@@ -362,7 +362,20 @@ internal fun CloudHomePage(
                             CloudHomeHeader(tr("recommended_playlists", "推荐歌单"), arrow = true, accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent, onClick = onRecommended)
                         }
                     }
-                    item("recommend", contentType = "home_item_row") { CloudHomeItemRow(playlists.take(6), model, contentPadding = rowContentPadding) }
+                    item("recommend", contentType = "home_item_row") {
+                        val rec = playlists.take(6)
+                        val coverflowEnabled = model.settings.value.homeCoverflowEnabled
+                        if (coverflowEnabled && rec.size > 1) {
+                            HomeCoverflowCloudItemStrip(
+                                items = rec,
+                                margin = itemHorizontalPadding,
+                                accent = activeBannerTheme?.takeIf { it.isCustom }?.accent ?: MiuixTheme.colorScheme.primary,
+                                resetKey = rec.map { "${it.kind}-${it.id}" },
+                            ) { index -> rec.getOrNull(index)?.let(model::openCloudHomeItem) }
+                        } else {
+                            CloudHomeItemRow(rec, model, contentPadding = rowContentPadding)
+                        }
+                    }
                 }
                 "charts" -> item("charts", contentType = "home_charts") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -571,6 +584,7 @@ private fun CloudSinglesSection(
                     accent = refreshTint,
                     subtitle = { it.artist },
                     resetKey = state.refresh,
+                    enabled = model.settings.value.homeCoverflowEnabled,
                 ) { model.playFromListTap(tracks, it) }
             }
         }
@@ -702,7 +716,7 @@ internal fun QqHomePage(
                                 CloudHomeHeader(tr("today_for_you", "今日精选"))
                             }
                         }
-                        LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HomeEdgeFadeLazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             spotlightItems(model, spotlightCards, activeBannerTheme, isBlurBg)
                         }
                     }
@@ -718,19 +732,31 @@ internal fun QqHomePage(
                 }
                 "playlists" -> if (recommended.isNotEmpty()) item("qq_playlists", contentType = "home_qq_playlists") {
                     val staggerPlayed = remember { mutableSetOf<String>() }
+                    val coverflowEnabled = model.settings.value.homeCoverflowEnabled
+                    val rec = recommended.take(12)
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (showTitle) {
                             Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
                                 CloudHomeHeader(tr("recommended_playlists", "推荐歌单"))
                             }
                         }
-                        LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            itemsIndexed(recommended.take(12), key = { _, it -> it.id }, contentType = { _, _ -> "cloud_feature_card" }) { index, playlist ->
-                                CloudFeatureCard(
-                                    playlist.name,
-                                    rememberPlaylistCover(model, playlist),
-                                    Modifier.width(142.dp).homeStaggerReveal(staggerPlayed, "qq-${playlist.id}", index),
-                                ) { model.openCloudPlaylist(playlist) }
+                        if (coverflowEnabled && rec.size > 1) {
+                            HomeCoverflowPlaylistStrip(
+                                playlists = rec,
+                                model = model,
+                                margin = itemHorizontalPadding,
+                                accent = activeBannerTheme?.takeIf { it.isCustom }?.accent ?: MiuixTheme.colorScheme.primary,
+                                resetKey = rec.map { it.id },
+                            ) { index -> rec.getOrNull(index)?.let(model::openCloudPlaylist) }
+                        } else {
+                            HomeEdgeFadeLazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                itemsIndexed(rec, key = { _, it -> it.id }, contentType = { _, _ -> "cloud_feature_card" }) { index, playlist ->
+                                    CloudFeatureCard(
+                                        playlist.name,
+                                        rememberPlaylistCover(model, playlist),
+                                        Modifier.width(142.dp).homeStaggerReveal(staggerPlayed, "qq-${playlist.id}", index),
+                                    ) { model.openCloudPlaylist(playlist) }
+                                }
                             }
                         }
                     }
@@ -1335,7 +1361,7 @@ private fun CloudHomeItemRow(
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val staggerPlayed = remember { mutableSetOf<String>() }
-    LazyRow(contentPadding = contentPadding, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+    HomeEdgeFadeLazyRow(contentPadding = contentPadding, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
         itemsIndexed(
             items,
             key = { _, it -> "home-${it.kind}-${it.id}" },
@@ -1914,7 +1940,7 @@ internal fun CloudHomeBannerCard(
 @Composable
 private fun CloudPlaylistRow(playlists: List<CloudPlaylist>, model: AuraViewModel) {
     val context = LocalContext.current
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+    HomeEdgeFadeLazyRow(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
         items(playlists, key = { it.id }, contentType = { "cloud_playlist_card" }) { playlist ->
             val cover = rememberPlaylistCover(model, playlist)
             val seamlessSource = rememberSeamlessCardSource(
@@ -1937,7 +1963,7 @@ private fun CloudPlaylistRow(playlists: List<CloudPlaylist>, model: AuraViewMode
 
 @Composable
 private fun CloudAlbumRow(albums: List<CatalogAlbum>, model: AuraViewModel, padding: PaddingValues = PaddingValues(0.dp)) {
-    LazyRow(contentPadding = padding, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+    HomeEdgeFadeLazyRow(contentPadding = padding, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
         items(albums, key = { it.id }, contentType = { "catalog_album_card" }) { album ->
             val seamlessSource = rememberSeamlessCardSource(
                 cornerRadius = 16.dp,
@@ -2129,7 +2155,7 @@ internal fun KugouHomePage(
                                 accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
                             )
                         }
-                        LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HomeEdgeFadeLazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             spotlightItems(model, kugouSpotlightCards, activeBannerTheme, isBlurBg)
                         }
                     }
@@ -2146,9 +2172,20 @@ internal fun KugouHomePage(
                             )
                         }
                         if (daily.isNotEmpty()) {
-                            LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                items(daily.take(20), key = { it.key }, contentType = { "kugou_home_song_card" }) { song ->
-                                    KugouHomeSongCard(song) { model.playFromListTap(daily, daily.indexOf(song)) }
+                            val preview = daily.take(20)
+                            if (model.settings.value.homeCoverflowEnabled && preview.size > 1) {
+                                HomeCoverflowStrip(
+                                    songs = preview,
+                                    model = model,
+                                    margin = itemHorizontalPadding,
+                                    accent = activeBannerTheme?.takeIf { it.isCustom }?.accent ?: MiuixTheme.colorScheme.primary,
+                                    resetKey = preview.map { it.key },
+                                ) { index -> model.playFromListTap(daily, index) }
+                            } else {
+                                HomeEdgeFadeLazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    items(preview, key = { it.key }, contentType = { "kugou_home_song_card" }) { song ->
+                                        KugouHomeSongCard(song) { model.playFromListTap(daily, daily.indexOf(song)) }
+                                    }
                                 }
                             }
                         } else {
@@ -2173,9 +2210,20 @@ internal fun KugouHomePage(
                             )
                         }
                         if (fresh.isNotEmpty()) {
-                            LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                items(fresh.take(20), key = { it.key }, contentType = { "kugou_home_song_card" }) { song ->
-                                    KugouHomeSongCard(song) { model.playFromListTap(fresh, fresh.indexOf(song)) }
+                            val preview = fresh.take(20)
+                            if (model.settings.value.homeCoverflowEnabled && preview.size > 1) {
+                                HomeCoverflowStrip(
+                                    songs = preview,
+                                    model = model,
+                                    margin = itemHorizontalPadding,
+                                    accent = activeBannerTheme?.takeIf { it.isCustom }?.accent ?: MiuixTheme.colorScheme.primary,
+                                    resetKey = preview.map { it.key },
+                                ) { index -> model.playFromListTap(fresh, index) }
+                            } else {
+                                HomeEdgeFadeLazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    items(preview, key = { it.key }, contentType = { "kugou_home_song_card" }) { song ->
+                                        KugouHomeSongCard(song) { model.playFromListTap(fresh, fresh.indexOf(song)) }
+                                    }
                                 }
                             }
                         } else {
@@ -2198,13 +2246,24 @@ internal fun KugouHomePage(
                             )
                         }
                         if (recommended.isNotEmpty()) {
-                            LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                itemsIndexed(recommended.take(12), key = { _, it -> it.id }, contentType = { _, _ -> "cloud_feature_card" }) { index, playlist ->
-                                    CloudFeatureCard(
-                                        playlist.name,
-                                        rememberPlaylistCover(model, playlist),
-                                        Modifier.width(142.dp).homeStaggerReveal(staggerPlayed, "kugou-${playlist.id}", index),
-                                    ) { model.openCloudPlaylist(playlist) }
+                            val rec = recommended.take(12)
+                            if (model.settings.value.homeCoverflowEnabled && rec.size > 1) {
+                                HomeCoverflowPlaylistStrip(
+                                    playlists = rec,
+                                    model = model,
+                                    margin = itemHorizontalPadding,
+                                    accent = activeBannerTheme?.takeIf { it.isCustom }?.accent ?: MiuixTheme.colorScheme.primary,
+                                    resetKey = rec.map { it.id },
+                                ) { index -> rec.getOrNull(index)?.let(model::openCloudPlaylist) }
+                            } else {
+                                HomeEdgeFadeLazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    itemsIndexed(rec, key = { _, it -> it.id }, contentType = { _, _ -> "cloud_feature_card" }) { index, playlist ->
+                                        CloudFeatureCard(
+                                            playlist.name,
+                                            rememberPlaylistCover(model, playlist),
+                                            Modifier.width(142.dp).homeStaggerReveal(staggerPlayed, "kugou-${playlist.id}", index),
+                                        ) { model.openCloudPlaylist(playlist) }
+                                    }
                                 }
                             }
                         } else {
@@ -2339,7 +2398,7 @@ private fun ShufflePickSection(
                 }
             }
         }
-        LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        HomeEdgeFadeLazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             itemsIndexed(songs, key = { _, song -> "shuffle-pick-${song.key}" }, contentType = { _, _ -> "shuffle_pick_card" }) { index, song ->
                 AuraStaggeredEntry(
                     key = shuffleVersion to song.key,

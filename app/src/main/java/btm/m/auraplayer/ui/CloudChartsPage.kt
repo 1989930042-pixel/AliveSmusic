@@ -163,7 +163,7 @@ internal fun CloudHomeChartsRow(
     isBlurBg: Boolean = false,
 ) {
     val played = remember { mutableSetOf<String>() }
-    LazyRow(
+    HomeEdgeFadeLazyRow(
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

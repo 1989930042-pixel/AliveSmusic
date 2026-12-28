@@ -3755,6 +3755,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private var bilibiliHomePage = 0
     private var bilibiliHomeJob: Job? = null
     private var bilibiliPlaylistsJob: Job? = null
+    private var bilibiliPlaylistsRequestSeq = 0
     private var bilibiliLoginJob: Job? = null
 
     fun refreshBilibili(force: Boolean = false) {
@@ -3826,7 +3827,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             bilibiliPlaylistsError = ""
             return
         }
-        if (bilibiliPlaylistsLoading) return
+        if (bilibiliPlaylistsLoading && !force) return
         if (!force && bilibiliPlaylists.isNotEmpty()) return
         val mid = bilibiliAccount?.userId?.takeIf { it > 0L } ?: app.bilibiliMid
         if (mid <= 0L) {
@@ -3834,7 +3835,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             bilibiliPlaylistsError = tr("bilibili_login_required", "请先登录 B 站账号")
             return
         }
+        // 登录完成 / 重试时允许打断仍在途的旧请求，避免刷新被 loading 门闩吞掉。
         bilibiliPlaylistsJob?.cancel()
+        val requestId = ++bilibiliPlaylistsRequestSeq
         bilibiliPlaylistsLoading = true
         bilibiliPlaylistsFailed = false
         bilibiliPlaylistsError = ""
@@ -3842,27 +3845,41 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val list = withContext(Dispatchers.IO) { app.bilibili.favoriteFolders(mid) }
                 ensureActive()
+                if (requestId != bilibiliPlaylistsRequestSeq) return@launch
                 bilibiliPlaylists = list
                 bilibiliPlaylistsFailed = false
                 bilibiliPlaylistsError = ""
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
+                if (requestId != bilibiliPlaylistsRequestSeq) return@launch
                 bilibiliPlaylistsFailed = true
-                val raw = e.message.orEmpty()
-                bilibiliPlaylistsError = when {
-                    raw.contains("BILIBILI_LOGIN_EXPIRED") || raw.contains("BILIBILI_LOGIN_REQUIRED") || raw.contains("(-101)") ->
-                        tr("bilibili_session_expired", "B 站登录已过期，请重新扫码登录")
-                    raw.contains("BILIBILI_CSRF_MISSING") ->
-                        tr("bilibili_csrf_missing", "B 站登录凭证不完整，请重新扫码登录")
-                    raw.contains("bili_fav_") || raw.contains("BILIBILI_HTTP_") -> {
-                        val detail = raw.substringAfter(": ", raw).take(120)
-                        tr("bilibili_request_failed_detail", "B站请求失败：%s").format(detail)
-                    }
-                    else -> tr("bilibili_request_failed", "B站请求失败，请检查网络或重新登录")
-                }
+                bilibiliPlaylistsError = bilibiliRequestError(e)
             } finally {
-                bilibiliPlaylistsLoading = false
+                if (requestId == bilibiliPlaylistsRequestSeq) bilibiliPlaylistsLoading = false
             }
+        }
+    }
+
+    private fun bilibiliRequestError(e: Throwable): String {
+        val raw = e.message.orEmpty()
+        return when {
+            raw.contains("BILIBILI_LOGIN_EXPIRED") || raw.contains("BILIBILI_LOGIN_REQUIRED") || raw.contains("(-101)") ->
+                tr("bilibili_session_expired", "B 站登录已过期，请重新扫码登录")
+            raw.contains("BILIBILI_CSRF_MISSING") ->
+                tr("bilibili_csrf_missing", "B 站登录凭证不完整，请重新扫码登录")
+            raw.contains("(-352)") || raw.contains("(-412)") ->
+                tr("bilibili_risk_control", "B站触发风控校验，请稍后重试或重新扫码登录")
+            raw.contains("BILIBILI_BAD_JSON") || raw.contains("BILIBILI_EMPTY_RESPONSE") ->
+                tr("bilibili_response_invalid", "B站返回数据异常，请稍后重试")
+            raw.contains("bili_fav_") || raw.contains("BILIBILI_HTTP_") -> {
+                val detail = raw.substringAfter(": ", raw).take(120)
+                tr("bilibili_request_failed_detail", "B站请求失败：%s").format(detail)
+            }
+            raw.isNotBlank() -> {
+                val detail = raw.take(80)
+                tr("bilibili_request_failed_detail", "B站请求失败：%s").format(detail)
+            }
+            else -> tr("bilibili_request_failed", "B站请求失败，请检查网络或重新登录")
         }
     }
 
@@ -3875,7 +3892,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 tr("bilibili_csrf_missing", "B 站登录凭证不完整，请重新扫码登录")
             raw.contains("BILIBILI_EMPTY_TITLE") -> tr("bilibili_empty_title", "收藏夹名称不能为空")
             raw.contains("BILIBILI_FAV_EMPTY_SOURCE") -> tr("bilibili_import_empty", "来源收藏夹里没有可导入的视频")
-            else -> tr("bilibili_request_failed", "B站请求失败，请检查网络或重新登录")
+            raw.contains("BILIBILI_BAD_FOLDER") -> tr("bilibili_bad_folder", "收藏夹不存在或无权访问")
+            else -> bilibiliRequestError(e)
         }
     }
 
@@ -4043,6 +4061,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun logoutBilibili() {
         bilibiliLoginJob?.cancel()
         bilibiliLoginJob = null
+        bilibiliPlaylistsRequestSeq++
         bilibiliPlaylistsJob?.cancel()
         bilibiliPlaylistsJob = null
         app.clearBilibiliSession()
@@ -4789,7 +4808,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     /** Bilibili 收藏夹分页：每页 40 条（对齐 BBPlayer），按已加载条数换算页码。 */
     private suspend fun bilibiliPlaylistPage(content: CloudPlaylistContent): CloudPage<Song> {
         val mediaId = content.remoteId.ifBlank { content.playlist.remoteId }.toLongOrNull() ?: content.playlist.id
-        val pageSize = 40
+        val pageSize = btm.m.auraplayer.data.CloudPlaylistPaging.pageSize(content.playlist.provider)
         val page = (content.offset.coerceAtLeast(0) / pageSize) + 1
         val result = app.bilibili.favoriteItems(mediaId, page, pageSize)
         return CloudPage(
@@ -5161,7 +5180,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     when {
                         isQq -> error = tr("qq_request_failed", "QQ音乐请求失败，请检查网络或服务地址")
                         isKugou -> error = tr("kugou_request_failed", "酷狗请求失败，请检查网络后重试")
-                        isBilibili -> error = tr("bilibili_request_failed", "B站请求失败，请检查网络或重新登录")
+                        isBilibili -> error = bilibiliActionError(e)
                         else -> cloudFailure(e)
                     }
                 }

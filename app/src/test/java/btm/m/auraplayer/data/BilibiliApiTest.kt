@@ -47,14 +47,15 @@ class BilibiliApiTest {
         assertEquals(0L, BilibiliApi.parseDurationText(""))
     }
 
-    @Test fun bilibiliPlaylistPagingUses20PerPage() {
-        assertEquals(20, CloudPlaylistPaging.pageSize(PROVIDER_BILIBILI))
-        // 45 个收藏：倒序从最后一个整页边界开始（offset=40 → B 站 page=3），再往前。
+    @Test fun bilibiliPlaylistPagingUses40PerPage() {
+        assertEquals(40, CloudPlaylistPaging.pageSize(PROVIDER_BILIBILI))
+        // 45 个收藏：倒序从最后一个整页边界开始（offset=40 → B 站 page=2，返回 41~45），再取 offset=0（page=1，返回 1~40）。
         assertEquals(40, CloudPlaylistPaging.initialOffset(45, provider = PROVIDER_BILIBILI, reversed = true))
-        assertEquals(20, CloudPlaylistPaging.initialOffset(40, provider = PROVIDER_BILIBILI, reversed = true))
-        assertEquals(0, CloudPlaylistPaging.initialOffset(20, provider = PROVIDER_BILIBILI, reversed = true))
-        assertEquals(20, CloudPlaylistPaging.nextReverseOffset(40, provider = PROVIDER_BILIBILI))
-        assertEquals(0, CloudPlaylistPaging.nextReverseOffset(20, provider = PROVIDER_BILIBILI))
+        assertEquals(0, CloudPlaylistPaging.initialOffset(40, provider = PROVIDER_BILIBILI, reversed = true))
+        assertEquals(40, CloudPlaylistPaging.initialOffset(80, provider = PROVIDER_BILIBILI, reversed = true))
+        assertEquals(0, CloudPlaylistPaging.nextReverseOffset(40, provider = PROVIDER_BILIBILI))
+        assertEquals(40, CloudPlaylistPaging.nextReverseOffset(80, provider = PROVIDER_BILIBILI))
+        assertEquals(0, CloudPlaylistPaging.nextReverseOffset(0, provider = PROVIDER_BILIBILI))
     }
 
     @Test fun formatDurationMatchesUiConvention() {
