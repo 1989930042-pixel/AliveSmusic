@@ -214,10 +214,10 @@ class LyricLibraryStore(private val context: Context) {
         if (!file.isFile) return@runCatching emptyList()
         val raw = LyricText.read(file)
         if (!LyricText.titleTagMatches(raw, title)) return@runCatching emptyList()
-        val parsed = LyricParse.splitInlineTranslations(LyricParse.parse(raw))
+        val parsed = LyricParse.splitInlineTranslations(LyricParse.parse(raw, null, null, durationMs))
         if (parsed.isEmpty()) return@runCatching emptyList()
         // A lyric timed well past the recording is another version/another song.
-        if (durationMs > 0L && parsed.maxOf { maxOf(it.start, it.end) } > durationMs + DURATION_SLACK_MS) {
+        if (durationMs > 0L && parsed.maxOf { maxOf(it.start, if (it.end == Int.MAX_VALUE) it.start else it.end) } > durationMs + DURATION_SLACK_MS) {
             return@runCatching emptyList()
         }
         parsed

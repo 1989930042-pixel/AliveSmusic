@@ -47,8 +47,14 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.glass.GlassBottomSheetDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+/** 白底半透明面板内强制浅色前景，避免深色主题下白字落在白底上。 */
+internal val LocalSheetForegroundOverride = staticCompositionLocalOf<Color?> { null }
+
+/** 强制面板走浅色语义，跳过 OneUI/Material 深色主题里基于主题色的分支。 */
+internal val LocalSheetForceLight = staticCompositionLocalOf { false }
+
 @Composable
-internal fun sheetForeground(): Color = when (LocalAppUiStyle.current) {
+internal fun sheetForeground(): Color = LocalSheetForegroundOverride.current ?: when (LocalAppUiStyle.current) {
     AppUiStyle.ONE -> Color(rememberActiveOneUiPalette().text)
     else -> if (MiuixTheme.colorScheme.surface.luminance() > .5f) Color(0xFF191919) else Color.White
 }
@@ -188,7 +194,7 @@ internal fun SheetActionRow(
         }
         return
     }
-    if (LocalAppUiStyle.current == AppUiStyle.ONE) {
+    if (!LocalSheetForceLight.current && LocalAppUiStyle.current == AppUiStyle.ONE) {
         val palette = rememberActiveOneUiPalette()
         val disabledAlpha = if (enabled) 1f else .42f
         val iconContainerColor = if (destructive) errorColor.copy(alpha = 0.14f * disabledAlpha) else Color(palette.chip).copy(alpha = disabledAlpha)

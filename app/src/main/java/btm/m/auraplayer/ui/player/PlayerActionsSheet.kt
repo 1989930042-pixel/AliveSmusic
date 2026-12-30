@@ -1,4 +1,28 @@
 package btm.m.auraplayer.ui.player
+import top.yukonga.miuix.kmp.icon.symbol.SharedMembers
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.highlight.Highlight
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.DialogLayout
+import kotlin.math.roundToInt
+import btm.m.auraplayer.ui.auraRoundedShape
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -11,17 +35,22 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -70,7 +99,9 @@ import top.yukonga.miuix.kmp.icon.symbol.VolumeUp
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
@@ -83,7 +114,9 @@ internal fun PlayerActionsSheet(
     singAndTranslationInMoreSheet: Boolean,
     vocalSepInMoreSheet: Boolean,
     onAddToPlaylist: () -> Unit = {},
-    onAudioOutput: () -> Unit = {},
+    onAudioOutput: (Rect?) -> Unit = {},
+    onTogetherListen: (Rect?) -> Unit = {},
+    togetherSummary: String = "",
     onPickPart: (() -> Unit)? = null,
     dismiss: () -> Unit,
     openPage: (String) -> Unit,
@@ -94,9 +127,32 @@ internal fun PlayerActionsSheet(
     statusHintText: String = "",
     onStatusHint: (String) -> Unit = {},
 ) {
-    val effectiveExpressive = expressive ?: if (LocalAppUiStyle.current == AppUiStyle.MATERIAL) {
+    val sheetInk = Color(0xFF17161C)
+    val sheetSubInk = Color(0xFF66636F)
+    val baseExpressive = expressive ?: if (LocalAppUiStyle.current == AppUiStyle.MATERIAL) {
         LocalAuraExpressiveScheme.current?.toPlayerExpressiveColors()
     } else null
+    // 更多面板固定为白色半透明；Material 分支保留分组卡片结构，但统一换成浅色表面与深色文字。
+    val effectiveExpressive = baseExpressive?.copy(
+        dark = false,
+        surface = Color.White,
+        surfaceContainerLow = Color.White,
+        surfaceContainer = Color.White.copy(alpha = 0.46f),
+        surfaceContainerHigh = Color.White.copy(alpha = 0.62f),
+        surfaceContainerHighest = Color.White.copy(alpha = 0.78f),
+        onSurface = sheetInk,
+        onSurfaceVariant = sheetSubInk,
+        primaryContainer = baseExpressive.primary.copy(alpha = 0.14f),
+        onPrimaryContainer = baseExpressive.primary,
+        secondaryContainer = baseExpressive.primary.copy(alpha = 0.14f),
+        onSecondaryContainer = baseExpressive.primary,
+        outlineVariant = sheetInk.copy(alpha = 0.10f),
+        activeInk = sheetInk,
+        secondaryInk = sheetSubInk,
+        timeInk = sheetSubInk,
+        iconInk = sheetSubInk,
+        dragHandleColor = sheetInk.copy(alpha = 0.34f),
+    )
     val song = rememberLastNonNull(model.current) ?: return
     val appContext = LocalContext.current.applicationContext as AuraApplication
     val effects = appContext.effects
@@ -114,16 +170,16 @@ internal fun PlayerActionsSheet(
     LaunchedEffect(show, song.key) { if (show && song.cloud) model.refreshQualities() }
     LaunchedEffect(show) { onBusy(show); if (!show) audioInfoOpen = false }
     DisposableEffect(Unit) { onDispose { onBusy(false) } }
-    val foreground = sheetForeground()
+    val foreground = sheetInk
     val titleColors = BasicComponentColors(foreground, foreground.copy(alpha = .35f))
     val summaryColors = BasicComponentColors(foreground.copy(alpha = .68f), foreground.copy(alpha = .3f))
     @Composable fun leading(icon: ImageVector) { Image(icon, null, Modifier.padding(end = 14.dp).size(24.dp), colorFilter = ColorFilter.tint(foreground)) }
-    val isOneUi = effectiveExpressive == null && LocalAppUiStyle.current == AppUiStyle.ONE
+    // 白色半透明面板固定走统一的浅色菜单行，不再跟随 OneUI 深色文字分支。
     // SheetActionRow 自己已带确认触感；Miuix ArrowPreference 分支在这里补一次同样的触感。
     val sheetHaptics = LocalHapticFeedback.current
     @Composable fun action(icon: ImageVector, title: String, summary: String? = null, enabled: Boolean = true,
                             position: SheetItemPosition = SheetItemPosition.SINGLE, click: () -> Unit) {
-        if (effectiveExpressive != null || isOneUi) {
+        if (effectiveExpressive != null) {
             SheetActionRow(icon, title, summary, enabled, expressive = effectiveExpressive, position = position, onClick = click)
         } else {
             ArrowPreference(title, summary = summary, titleColor = titleColors, summaryColor = summaryColors,
@@ -135,30 +191,41 @@ internal fun PlayerActionsSheet(
         }
     }
     @Composable fun divider() {
-        when {
-            isOneUi -> HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 5.dp), thickness = 0.75.dp, color = Color(rememberActiveOneUiPalette().divider))
-            effectiveExpressive == null -> HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 5.dp), color = foreground.copy(alpha = .13f))
-            else -> Spacer(Modifier.height(10.dp))
+        if (effectiveExpressive == null) {
+            HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 5.dp), color = foreground.copy(alpha = .13f))
+        } else {
+            Spacer(Modifier.height(10.dp))
         }
     }
-    val sheetModifier = if (effectiveExpressive != null) {
-        val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-        Modifier.clip(sheetShape).background(effectiveExpressive.surfaceContainerLow, sheetShape)
-    } else {
-        Modifier.neutralSheetMaterial(menuBackdrop)
+    val sheetShape: Shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+    // 白色半透明毛玻璃表面：与音质/收藏到歌单/音频输出子面板共享同一套 Alive 材质参数。
+    val sheetModifier = Modifier.sharedAliveGlass(menuBackdrop, sheetShape)
+    val sheetScrollState = rememberScrollState()
+    // 每次打开「更多」都从顶部开始，不在下次打开时停在上一轮的滚动位置。
+    LaunchedEffect(show) {
+        if (show && sheetScrollState.value != 0) sheetScrollState.scrollTo(0)
     }
-    OverlayBottomSheet(show = show, onDismissRequest = dismiss, backgroundColor = Color.Transparent,
-        modifier = sheetModifier,
-        insideMargin = DpSize(0.dp, 0.dp),
-        dragHandleColor = effectiveExpressive?.dragHandleColor ?: foreground.copy(alpha = .45f)) {
+    // 点击「更多」先展开半屏（约到封面页歌名位置），继续上滑或从内容顶部上滑再展开到全屏。
+    TwoDetentPlayerSheet(
+        show = show,
+        onDismissRequest = dismiss,
+        sheetModifier = sheetModifier,
+        shape = sheetShape,
+        scrollState = sheetScrollState,
+        dragHandleColor = effectiveExpressive?.dragHandleColor ?: foreground.copy(alpha = .45f),
+    ) {
+        CompositionLocalProvider(
+            LocalSheetForceLight provides true,
+            LocalSheetForegroundOverride provides foreground,
+        ) {
         Box(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(sheetScrollState).navigationBarsPadding().padding(bottom = 12.dp)) {
             if (effectiveExpressive != null) {
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(auraRoundedShape(24.dp))
                         .background(effectiveExpressive.surfaceContainerHigh)
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -211,8 +278,11 @@ internal fun PlayerActionsSheet(
             divider()
             Column(group1Modifier, verticalArrangement = Arrangement.spacedBy(if (effectiveExpressive != null) 2.dp else 0.dp)) {
                 val outputName = rememberActiveAudioOutputName(show)
-                action(MiuixIcons.Symbol.SearchDevice.toImageVector(), tr("audio_output", "音频输出"), outputName, position = SheetItemPosition.SINGLE) {
-                    onAudioOutput()
+                var audioOutputBounds by remember { mutableStateOf(Rect.Zero) }
+                Box(Modifier.onGloballyPositioned { audioOutputBounds = it.boundsInWindow() }) {
+                    action(MiuixIcons.Symbol.SearchDevice.toImageVector(), tr("audio_output", "音频输出"), outputName, position = SheetItemPosition.SINGLE) {
+                        onAudioOutput(audioOutputBounds.takeIf { rect -> rect.width > 1f && rect.height > 1f })
+                    }
                 }
             }
             divider()
@@ -220,6 +290,21 @@ internal fun PlayerActionsSheet(
                 action(MiuixIcons.Symbol.Playlist.toImageVector(), tr("add_to_playlist", "收藏到歌单"), position = SheetItemPosition.SINGLE) {
                     dismiss()
                     onAddToPlaylist()
+                }
+            }
+            divider()
+            Column(group1Modifier, verticalArrangement = Arrangement.spacedBy(if (effectiveExpressive != null) 2.dp else 0.dp)) {
+                var togetherBounds by remember { mutableStateOf(Rect.Zero) }
+                Box(Modifier.onGloballyPositioned { togetherBounds = it.boundsInWindow() }) {
+                    action(
+                        MiuixIcons.Symbol.SharedMembers.toImageVector(),
+                        tr("together_listen", "一起听"),
+                        togetherSummary.ifBlank { tr("together_listen_summary", "和同一 Wi-Fi 下的朋友同步播放") },
+                        position = SheetItemPosition.SINGLE,
+                    ) {
+                        dismiss()
+                        onTogetherListen(togetherBounds.takeIf { rect -> rect.width > 1f && rect.height > 1f })
+                    }
                 }
             }
             fun openCollectionFromSheet(launch: () -> Unit) {
@@ -442,14 +527,11 @@ internal fun PlayerActionsSheet(
                 text = statusHintText,
                 model = model,
                 backdrop = menuBackdrop,
-                aliveMaterial = effectiveExpressive == null && !isOneUi,
-                foreground = effectiveExpressive?.onSurface ?: if (isOneUi) foreground else MiuixTheme.colorScheme.onSurface,
-                fallbackBackground = when {
-                    effectiveExpressive != null -> effectiveExpressive.surfaceContainerHigh
-                    isOneUi -> foreground.copy(alpha = .18f)
-                    else -> MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = .92f)
-                },
+                aliveMaterial = false,
+                foreground = effectiveExpressive?.onSurface ?: foreground,
+                fallbackBackground = effectiveExpressive?.surfaceContainerHigh ?: Color.White.copy(alpha = 0.82f),
             )
+        }
         }
         }
     }
@@ -462,6 +544,218 @@ internal fun PlayerActionsSheet(
         )
     }
 
+}
+
+/**
+ * 播放器更多面板的两段式底部面板：
+ * - 打开时只展开约半屏，顶部停在封面页歌名附近，仍能看到上方封面；
+ * - 上滑面板/内容继续展开到接近全屏，下滑先收回半屏，再下滑/点遮罩/返回关闭。
+ */
+@Composable
+private fun TwoDetentPlayerSheet(
+    show: Boolean,
+    onDismissRequest: () -> Unit,
+    sheetModifier: Modifier,
+    shape: Shape,
+    scrollState: ScrollState,
+    dragHandleColor: Color,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    var rendered by remember { mutableStateOf(show) }
+    val slide = remember { Animatable(0f) }
+    // 拖拽途中直接写普通状态（不再每个 pointer 事件 launch 一个协程），弹簧只负责松手归位。
+    var detent by remember { mutableFloatStateOf(0f) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+    var dragDownAccum by remember { mutableFloatStateOf(0f) }
+    var dragOnlyCollapsing by remember { mutableStateOf(false) }
+    fun settleDetentTo(target: Float) {
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            animate(
+                initialValue = detent,
+                targetValue = target.coerceIn(0f, 1f),
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 430f),
+            ) { value, _ -> detent = value }
+        }
+    }
+    LaunchedEffect(show) {
+        if (show) {
+            settleJob?.cancel()
+            rendered = true
+            detent = 0f
+            slide.snapTo(0f)
+            slide.animateTo(1f, tween(280, easing = FastOutSlowInEasing))
+        } else if (rendered) {
+            slide.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+            rendered = false
+        }
+    }
+    if (!rendered) return
+    val visibleState = remember { mutableStateOf(false) }
+    SideEffect { visibleState.value = rendered }
+    BackHandler(enabled = true) { onDismissRequest() }
+    DialogLayout(
+        visible = visibleState,
+        enableWindowDim = false,
+        enterTransition = EnterTransition.None,
+        exitTransition = ExitTransition.None,
+        enableAutoLargeScreen = false,
+        renderInRootScaffold = true,
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val maxHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            // 半屏高度：从屏幕中部展开，正好到封面页歌名附近；继续上滑再扩到全屏。
+            val collapsedHeightPx = maxHeightPx * 0.50f
+            val expandedHeightPx = (maxHeightPx - with(density) { 48.dp.toPx() }).coerceAtLeast(collapsedHeightPx)
+            val rangePx = (expandedHeightPx - collapsedHeightPx).coerceAtLeast(1f)
+            val nested = remember(rangePx, collapsedHeightPx, scrollState) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        // 手指上滑：先把半屏面板继续展开，完全展开后再让列表滚动。
+                        if (available.y < 0f && detent < 1f) {
+                            settleJob?.cancel()
+                            val before = detent
+                            val after = (before - available.y / rangePx).coerceIn(0f, 1f)
+                            val consumed = (after - before) * rangePx
+                            if (consumed > 0f) {
+                                detent = after
+                                return Offset(0f, -consumed)
+                            }
+                        }
+                        // 在内容顶部继续下拉才收回面板，避免列表中途下滑被误判。
+                        if (available.y > 0f && detent > 0f && scrollState.value == 0) {
+                            settleJob?.cancel()
+                            val before = detent
+                            val after = (before - available.y / rangePx).coerceIn(0f, 1f)
+                            val consumed = (before - after) * rangePx
+                            if (consumed > 0f) {
+                                detent = after
+                                return Offset(0f, consumed)
+                            }
+                        }
+                        return Offset.Zero
+                    }
+                    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                        if (available.y > 0f && detent > 0f && scrollState.value == 0) {
+                            settleJob?.cancel()
+                            val before = detent
+                            val after = (before - available.y / rangePx).coerceIn(0f, 1f)
+                            val used = (before - after) * rangePx
+                            if (used > 0f) {
+                                detent = after
+                                return Offset(0f, used)
+                            }
+                        }
+                        return Offset.Zero
+                    }
+                }
+            }
+            fun settleDetent() {
+                if (dragOnlyCollapsing && detent <= 0.01f && dragDownAccum > collapsedHeightPx * 0.16f) {
+                    dragDownAccum = 0f
+                    dragOnlyCollapsing = false
+                    onDismissRequest()
+                    return
+                }
+                dragDownAccum = 0f
+                dragOnlyCollapsing = false
+                settleDetentTo(if (detent > 0.36f) 1f else 0f)
+            }
+            // 遮罩：点击关闭；alpha 在绘制层读取，展开动画期间不触发整棵面板重组。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 0.32f * slide.value.coerceIn(0f, 1f) }
+                    .background(Color.Black)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismissRequest,
+                    ),
+            )
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    // 高度和上滑位移都在 layout 阶段读取动画值：拖拽/展开只重排这个浮层面板，不重组菜单内容。
+                    .layout { measurable, constraints ->
+                        val fraction = detent.coerceIn(0f, 1f)
+                        val heightPx = (collapsedHeightPx + (expandedHeightPx - collapsedHeightPx) * fraction)
+                            .roundToInt()
+                            .coerceIn(0, constraints.maxHeight)
+                        val placeable = measurable.measure(
+                            constraints.copy(minHeight = heightPx, maxHeight = heightPx),
+                        )
+                        val y = ((1f - slide.value.coerceIn(0f, 1f)) * expandedHeightPx).roundToInt()
+                        layout(placeable.width, placeable.height) {
+                            placeable.place(0, y)
+                        }
+                    }
+                    .clip(shape)
+                    .then(sheetModifier)
+                    .then(
+                        // 空白面板区域拦截点击，避免穿透到遮罩。
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        )
+                    )
+                    .nestedScroll(nested),
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .pointerInput(rangePx, collapsedHeightPx) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        settleJob?.cancel()
+                                        dragDownAccum = 0f
+                                        dragOnlyCollapsing = detent <= 0.001f
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val before = detent
+                                        val next = (before - dragAmount / rangePx).coerceIn(0f, 1f)
+                                        if (dragAmount > 0f && before <= 0.001f) {
+                                            dragDownAccum += dragAmount
+                                            dragOnlyCollapsing = true
+                                        } else if (dragAmount < 0f) {
+                                            dragOnlyCollapsing = false
+                                        }
+                                        if (next != before) detent = next
+                                    },
+                                    onDragEnd = { settleDetent() },
+                                    onDragCancel = {
+                                        settleDetentTo(if (detent > 0.36f) 1f else 0f)
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(CircleShape)
+                                .background(dragHandleColor),
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        content()
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** 倍速/定时等临时反馈胶囊：播放页与操作面板共用同一套固定玻璃外观。 */

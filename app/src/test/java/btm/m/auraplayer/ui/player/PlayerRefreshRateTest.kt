@@ -14,4 +14,10 @@ class PlayerRefreshRateTest {
         assertEquals(60f, playerRefreshTargetForScene(PlayerRefreshScene.LANDSCAPE_IDLE, 120f)!!, 0.001f)
         assertNull(playerRefreshTargetForScene(PlayerRefreshScene.ACTIVE, 120f))
     }
+
+    @Test fun unlockAllFrameRateLimitsLiftsEverySceneCap() {
+        PlayerRefreshScene.entries.forEach { scene ->
+            assertNull(playerRefreshTargetForScene(scene, 60f, unlockAllFrameRateLimits = true))
+        }
+    }
 }

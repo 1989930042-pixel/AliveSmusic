@@ -55,7 +55,9 @@ import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.data.HomeSectionLayoutConfig
 import btm.m.auraplayer.data.HomeSectionTarget
 import btm.m.auraplayer.data.homeCoverflowKey
+import btm.m.auraplayer.data.homeSectionProvider
 import btm.m.auraplayer.data.homeSectionSupportsCoverflow
+import btm.m.auraplayer.data.sectionRefs
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.effects.blur as backdropBlur
@@ -90,7 +92,16 @@ internal fun HomeOrderPage(
     target: HomeSectionTarget,
     padding: PaddingValues,
 ) {
-    val persistedLayout = model.settings.value.homeLayout(target)
+    val extraHome = if (target.isExtra) model.extraHome[homeSectionProvider(target)] else null
+    val extraTitleMap = remember(extraHome) {
+        extraHome?.sectionRefs()?.associate { it.layoutId to it.title }.orEmpty()
+    }
+    val availableIds = if (target.isExtra) {
+        remember(extraHome) { extraHome?.sectionRefs()?.map { it.layoutId } }
+    } else null
+    val persistedLayout = remember(model.settings.value, target, availableIds) {
+        model.settings.value.homeLayout(target).normalized(target, availableIds)
+    }
     var layout by remember(target) { mutableStateOf(persistedLayout) }
     val listState = rememberLazyListState()
     val density = LocalDensity.current
@@ -131,7 +142,7 @@ internal fun HomeOrderPage(
     val currentLayout by rememberUpdatedState(layout)
 
     fun persistLayout(next: HomeSectionLayoutConfig) {
-        val normalized = next.normalized(target)
+        val normalized = next.normalized(target, availableIds)
         layout = normalized
         model.updateSettings { it.withHomeLayout(target) { normalized } }
     }
@@ -166,8 +177,8 @@ internal fun HomeOrderPage(
             if (nextInfo != null && draggedCenterY > nextInfo.offset + nextInfo.size / 2f) {
                 val base = currentLayout
                 layout = when (nextEntry) {
-                    HomeOrderEntry.Divider -> base.copy(hidden = base.hidden + id).normalized(target)
-                    is HomeOrderEntry.Section -> swapOrderItems(base, id, nextEntry.id, target)
+                    HomeOrderEntry.Divider -> base.copy(hidden = base.hidden + id).normalized(target, availableIds)
+                    is HomeOrderEntry.Section -> swapOrderItems(base, id, nextEntry.id, target, availableIds)
                 }
                 draggingOffsetY -= (nextInfo.size + itemSpacingPx)
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -181,7 +192,7 @@ internal fun HomeOrderPage(
             if (prevInfo != null && draggedCenterY < prevInfo.offset + prevInfo.size / 2f) {
                 val base = currentLayout
                 layout = when (prevEntry) {
-                    HomeOrderEntry.Divider -> base.copy(hidden = base.hidden - id).normalized(target)
+                    HomeOrderEntry.Divider -> base.copy(hidden = base.hidden - id).normalized(target, availableIds)
                     is HomeOrderEntry.Section -> swapOrderItems(base, id, prevEntry.id, target)
                 }
                 draggingOffsetY += (prevInfo.size + itemSpacingPx)
@@ -262,6 +273,16 @@ internal fun HomeOrderPage(
             verticalArrangement = Arrangement.spacedBy(itemSpacing),
             userScrollEnabled = draggingId == null,
         ) {
+            if (entries.isEmpty()) {
+                item("home_order_empty") {
+                    Text(
+                        text = if (target.isExtra) "首页数据加载后即可在此调整分区顺序，请返回首页刷新后重试" else "暂无可排序分区",
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                    )
+                }
+            }
             items(entries, key = { it.key }) { entry ->
                 when (entry) {
                     HomeOrderEntry.Divider -> {
@@ -363,25 +384,41 @@ internal fun HomeOrderPage(
                             val coverflowSupported = homeSectionSupportsCoverflow(target, entry.id)
                             val coverflowKey = homeCoverflowKey(target, entry.id)
                             HomeOrderCardRow(
-                                title = homeSectionTitle(target, entry.id),
+                                title = homeSectionTitle(target, entry.id, extraTitleMap),
                                 hidden = entry.hidden,
                                 contentAlpha = contentAlpha,
                                 hideIconColor = hideIconColor,
                                 coverflowChecked = if (coverflowSupported) {
-                                    coverflowKey in model.settings.value.homeCoverflowSections
+                                    model.settings.value.isHomeCoverflowEnabled(target, entry.id)
                                 } else null,
                                 onCoverflowChange = if (coverflowSupported) {
                                     { checked ->
                                         model.updateSettings { current ->
-                                            current.copy(
-                                                homeCoverflowSections = if (checked) {
-                                                    current.homeCoverflowSections + coverflowKey
-                                                } else {
-                                                    current.homeCoverflowSections - coverflowKey
-                                                },
-                                            )
+                                            if (target.isExtra) {
+                                                current.copy(
+                                                    homeCoverflowDisabledSections = if (checked) {
+                                                        current.homeCoverflowDisabledSections - coverflowKey
+                                                    } else {
+                                                        current.homeCoverflowDisabledSections + coverflowKey
+                                                    },
+                                                )
+                                            } else {
+                                                current.copy(
+                                                    homeCoverflowSections = if (checked) {
+                                                        current.homeCoverflowSections + coverflowKey
+                                                    } else {
+                                                        current.homeCoverflowSections - coverflowKey
+                                                    },
+                                                )
+                                            }
                                         }
                                     }
+                                } else null,
+                                fmGlassChecked = if (entry.id == "personal_fm") {
+                                    model.settings.value.personalFmGlassStage
+                                } else null,
+                                onFmGlassChange = if (entry.id == "personal_fm") {
+                                    { checked -> model.updateSettings { it.copy(personalFmGlassStage = checked) } }
                                 } else null,
                                 handleModifier = Modifier
                                     .onGloballyPositioned { handleCoords = it }
@@ -496,7 +533,7 @@ internal fun HomeOrderPage(
                 colors = CardDefaults.defaultColors(color = Color.Transparent),
             ) {
                 HomeOrderCardRow(
-                    title = homeSectionTitle(target, activeEntry.id),
+                    title = homeSectionTitle(target, activeEntry.id, extraTitleMap),
                     hidden = activeEntry.hidden,
                     contentAlpha = contentAlpha,
                     hideIconColor = hideIconColor,
@@ -516,6 +553,8 @@ private fun HomeOrderCardRow(
     hideIconColor: Color,
     coverflowChecked: Boolean? = null,
     onCoverflowChange: ((Boolean) -> Unit)? = null,
+    fmGlassChecked: Boolean? = null,
+    onFmGlassChange: ((Boolean) -> Unit)? = null,
     handleModifier: Modifier,
     onHide: () -> Unit,
 ) {
@@ -584,6 +623,14 @@ private fun HomeOrderCardRow(
             HomeCoverflowMiniSwitch(
                 checked = coverflowChecked,
                 onCheckedChange = onCoverflowChange,
+                modifier = Modifier.graphicsLayer { alpha = contentAlpha },
+            )
+        }
+        if (fmGlassChecked != null && onFmGlassChange != null) {
+            Spacer(Modifier.width(4.dp))
+            HomeCoverflowMiniSwitch(
+                checked = fmGlassChecked,
+                onCheckedChange = onFmGlassChange,
                 modifier = Modifier.graphicsLayer { alpha = contentAlpha },
             )
         }
@@ -667,6 +714,7 @@ private fun swapOrderItems(
     firstId: String,
     secondId: String,
     target: HomeSectionTarget,
+    availableIds: List<String>? = null,
 ): HomeSectionLayoutConfig {
     val mutable = layout.order.toMutableList()
     val a = mutable.indexOf(firstId)
@@ -675,11 +723,21 @@ private fun swapOrderItems(
     val tmp = mutable[a]
     mutable[a] = mutable[b]
     mutable[b] = tmp
-    return layout.copy(order = mutable).normalized(target)
+    return layout.copy(order = mutable).normalized(target, availableIds)
 }
 
 @Composable
-private fun homeSectionTitle(target: HomeSectionTarget, sectionId: String): String = when (target) {
+private fun homeSectionTitle(
+    target: HomeSectionTarget,
+    sectionId: String,
+    extraTitles: Map<String, String> = emptyMap(),
+): String = when (target) {
+    HomeSectionTarget.SODA, HomeSectionTarget.BODIAN, HomeSectionTarget.KUWO ->
+        extraTitles[sectionId] ?: when {
+            sectionId.startsWith("song:") -> "推荐歌曲"
+            sectionId.startsWith("playlist:") -> "推荐歌单"
+            else -> sectionId
+        }
     HomeSectionTarget.NETEASE -> when (sectionId) {
         "daily_radar" -> tr("today_for_you", "今日精选")
         "liked" -> tr("liked_songs", "我喜欢的音乐")

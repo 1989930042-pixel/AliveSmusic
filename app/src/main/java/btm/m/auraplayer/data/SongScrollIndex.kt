@@ -65,7 +65,7 @@ internal fun extractSectionInitial(raw: String?): String {
                 hanToLatinTransliterator?.transliterate(firstStr)
             }.getOrNull().orEmpty()
             val asciiLetter = transliterated.firstOrNull { it in 'a'..'z' || it in 'A'..'Z' }
-            asciiLetter?.uppercaseChar()?.toString() ?: firstStr
+            asciiLetter?.uppercaseChar()?.toString() ?: "#"
         }
     }
 
@@ -74,9 +74,10 @@ internal fun extractSectionInitial(raw: String?): String {
     val baseAscii = decomposed.firstOrNull { it in 'a'..'z' || it in 'A'..'Z' }
     if (baseAscii != null) return baseAscii.uppercaseChar().toString()
 
-    // Other scripts (Japanese Kana, Korean Hangul, Cyrillic, Greek, etc.)
+    // Other scripts (Japanese Kana, Korean Hangul, Cyrillic, Greek, etc.) are grouped under '#'
+    // so the A-Z / Z-A alphabet index never overflows into dozens of non-Latin labels and disappears.
     if (Character.isLetter(cp)) {
-        return firstStr.uppercase(Locale.getDefault())
+        return "#"
     }
     return "#"
 }

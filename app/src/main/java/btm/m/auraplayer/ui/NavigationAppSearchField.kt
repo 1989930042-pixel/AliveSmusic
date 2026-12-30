@@ -2,8 +2,6 @@
 // Copyright 2026 btm_m
 package btm.m.auraplayer.ui
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -13,25 +11,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
@@ -114,29 +105,6 @@ internal fun NavigationAppSearchField(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
-    var focused by remember { mutableStateOf(false) }
-    val staticMotion = LocalReduceMotion.current || AuraMotion.reduced || LocalStaticAod.current
-    val focusGlow by animateFloatAsState(
-        targetValue = if (focused && enabled) 1f else 0f,
-        animationSpec = tween(if (staticMotion) 0 else 220),
-        label = "searchFocusGlow",
-    )
-    val glowSweep = remember { mutableFloatStateOf(0f) }
-    val resumed by rememberLifecycleResumed()
-    val glowAnimating = focused && query.isEmpty() && enabled && resumed && !staticMotion
-    LaunchedEffect(glowAnimating) {
-        if (!glowAnimating) {
-            glowSweep.floatValue = 0f
-            return@LaunchedEffect
-        }
-        var origin = 0L
-        while (true) {
-            withFrameNanos { now ->
-                if (origin == 0L) origin = now
-                glowSweep.floatValue = ((now - origin) / 1_000_000_000f) % 2.2f
-            }
-        }
-    }
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
     val navigationInsets = WindowInsets.navigationBars
@@ -165,12 +133,6 @@ internal fun NavigationAppSearchField(
     ) {
         Row(
             Modifier.fillMaxWidth().height(56.dp).then(glass).clip(shape)
-                .searchFocusGlow(
-                    progress = { focusGlow },
-                    sweep = { glowSweep.floatValue },
-                    animated = glowAnimating,
-                    tint = MiuixTheme.colorScheme.primary,
-                )
                 .then(highlight.gestureModifier).then(highlight.modifier)
                 .clickable(enabled = enabled, interactionSource = null, indication = null) {
                     focusRequester.requestFocus()
@@ -189,7 +151,6 @@ internal fun NavigationAppSearchField(
                 onValueChange = onQueryChange,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     .focusRequester(focusRequester)
-                    .onFocusChanged { focused = it.isFocused }
                     .semantics { contentDescription = hint },
                 singleLine = true,
                 enabled = enabled,
@@ -224,44 +185,4 @@ internal fun NavigationAppSearchField(
             } else Spacer(Modifier.width(12.dp))
         }
     }
-}
-
-
-/** 聚焦时沿胶囊边缘跑一遍细流光；开始输入或失焦后淡出，减少动效/AOD 下只保留静态描边。 */
-private fun Modifier.searchFocusGlow(
-    progress: () -> Float,
-    sweep: () -> Float,
-    animated: Boolean,
-    tint: Color,
-): Modifier = drawWithContent {
-    drawContent()
-    val p = progress().coerceIn(0f, 1f)
-    if (p <= .001f) return@drawWithContent
-    val stroke = 1.25.dp.toPx()
-    val inset = stroke / 2f
-    val radius = (size.height / 2f - inset).coerceAtLeast(0f)
-    val corner = CornerRadius(radius, radius)
-    drawRoundRect(
-        color = tint.copy(alpha = .20f * p),
-        topLeft = Offset(inset, inset),
-        size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-        cornerRadius = corner,
-        style = Stroke(width = stroke),
-    )
-    if (!animated) return@drawWithContent
-    val phase = (sweep() / 2.2f).coerceIn(0f, 1f)
-    val band = size.width * .55f
-    val center = -band + (size.width + band * 2f) * phase
-    val brush = Brush.linearGradient(
-        colors = listOf(Color.Transparent, tint.copy(alpha = .85f * p), Color.Transparent),
-        start = Offset(center - band / 2f, 0f),
-        end = Offset(center + band / 2f, 0f),
-    )
-    drawRoundRect(
-        brush = brush,
-        topLeft = Offset(inset, inset),
-        size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-        cornerRadius = corner,
-        style = Stroke(width = stroke * 1.4f),
-    )
 }

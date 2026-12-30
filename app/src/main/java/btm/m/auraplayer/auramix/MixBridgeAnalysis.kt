@@ -184,4 +184,75 @@ internal object MixBridgeAnalysis {
         for (i in 0 until 12) chroma[i] *= inv
         return chroma
     }
+
+    /**
+     * 估计四拍小节强拍相位：在给定 beat grid 的 4 个相位中选低频（<160 Hz）起音能量最高的一拍，
+     * 返回相对 [startFrame] 的小节锚点偏移（period = 4 * beatMs）。无法判断时回退到 beat 相位。
+     */
+    fun downbeatOffsetMs(
+        buffer: AuraMixHeadBuffer,
+        startFrame: Int,
+        frameCount: Int,
+        channels: Int,
+        beatMs: Double,
+        beatOffsetMs: Double,
+    ): Double {
+        val period = beatMs * 4.0
+        if (beatMs <= 0.0 || !beatMs.isFinite() || channels <= 0 || startFrame < 0 || frameCount <= 0) return 0.0
+        val sr = buffer.sampleRate.coerceAtLeast(8_000)
+        val avail = min(frameCount, buffer.frames - startFrame)
+        val maxMs = 16_000.0
+        val used = min(avail, (sr * maxMs / 1000.0).toInt())
+        if (used < sr / 2) return positiveMod(beatOffsetMs, period)
+        val hop = (sr / 50).coerceAtLeast(1) // 20 ms
+        val win = (sr / 25).coerceAtLeast(1) // 40 ms low-band body
+        val cLow = 1.0 - kotlin.math.exp(-2.0 * kotlin.math.PI * 160.0 / sr)
+        val env = DoubleArray(used / hop + 1)
+        var lp = 0.0
+        var acc = 0.0
+        var n = 0
+        var idx = 0
+        for (i in 0 until used) {
+            var m = 0.0
+            for (c in 0 until channels) m += buffer.rawSample(startFrame + i, c)
+            m /= channels
+            lp += cLow * (m - lp)
+            acc += lp * lp
+            n++
+            if (n == hop) {
+                env[idx++] = if (acc > 1e-10) kotlin.math.sqrt(acc / n) else 0.0
+                acc = 0.0
+                n = 0
+            }
+        }
+        if (idx == 0) return positiveMod(beatOffsetMs, period)
+        val durationMs = used * 1000.0 / sr
+        var bestPhase = 0
+        var bestScore = -1.0
+        for (phase in 0 until 4) {
+            var score = 0.0
+            var count = 0
+            var t = positiveMod(beatOffsetMs + phase * beatMs, period)
+            while (t < durationMs) {
+                val b = ((t * sr / 1000.0) / hop).toInt()
+                val e = min(env.size - 1, b + max(1, win / hop))
+                var peak = 0.0
+                for (k in b.coerceAtLeast(0)..e) if (env[k] > peak) peak = env[k]
+                score += peak
+                count++
+                t += period
+            }
+            if (count > 0 && score / count > bestScore) {
+                bestScore = score / count
+                bestPhase = phase
+            }
+        }
+        return positiveMod(beatOffsetMs + bestPhase * beatMs, period)
+    }
+
+    private fun positiveMod(value: Double, mod: Double): Double {
+        if (mod <= 0.0 || !value.isFinite()) return 0.0
+        val r = value % mod
+        return if (r < 0.0) r + mod else r
+    }
 }

@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.data.AggregateAlbum
 import btm.m.auraplayer.data.AggregatePlaylist
+import btm.m.auraplayer.data.SongSort
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -103,9 +104,26 @@ internal fun AggregatePage(
                 Modifier.fillMaxWidth().padding(horizontal = pageMargin),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                val favoriteCoverKey = "aggregate:favorites"
+                val favoriteSortRevision = model.playlistSort.revision
+                val favoriteSort = remember(favoriteCoverKey, favoriteSortRevision) {
+                    model.playlistSortOrder(favoriteCoverKey)
+                }
+                val favoriteReverse = remember(favoriteCoverKey, favoriteSortRevision) {
+                    model.playlistReverseOrder(favoriteCoverKey)
+                }
+                val favoriteCover = rememberPlaylistCoverForTracks(
+                    model,
+                    favoriteCoverKey,
+                    "",
+                    favoriteSongs,
+                    favoriteSort,
+                    favoriteReverse,
+                    false,
+                )
                 LikedMusicHeroCard(
                     model = model,
-                    artwork = favoriteSongs.firstOrNull()?.artwork.orEmpty(),
+                    artwork = favoriteCover,
                     subtitle = if (favoriteSongs.isEmpty()) tr("no_songs_yet", "暂无歌曲")
                     else "${favoriteSongs.size} ${tr("song_count", "首歌曲")}",
                     loggedIn = true,
@@ -163,6 +181,15 @@ internal fun AggregatePage(
                                 title = entry.name,
                                 subtitle = "${entry.displayCount} ${tr("songs", "首")}",
                                 artwork = entry.artwork.ifBlank { entry.songs.firstOrNull()?.artwork.orEmpty() },
+                                cover = {
+                                    val coverKey = "aggregate:created:${entry.id}"
+                                    val sortRevision = model.playlistSort.revision
+                                    val sort = remember(coverKey, sortRevision) { model.playlistSortOrder(coverKey) }
+                                    val reverse = remember(coverKey, sortRevision) { model.playlistReverseOrder(coverKey) }
+                                    rememberPlaylistCoverForTracks(
+                                        model, coverKey, entry.artwork, entry.songs, sort, reverse, false,
+                                    )
+                                },
                                 onClick = {
                                     val before = model.activeCollectionId
                                     model.openAggregatePlaylist(entry, created = true)
@@ -178,6 +205,15 @@ internal fun AggregatePage(
                                 title = entry.name,
                                 subtitle = "${entry.displayCount} ${tr("songs", "首")}",
                                 artwork = entry.artwork.ifBlank { entry.songs.firstOrNull()?.artwork.orEmpty() },
+                                cover = {
+                                    val coverKey = "aggregate:collected:${entry.id}"
+                                    val sortRevision = model.playlistSort.revision
+                                    val sort = remember(coverKey, sortRevision) { model.playlistSortOrder(coverKey) }
+                                    val reverse = remember(coverKey, sortRevision) { model.playlistReverseOrder(coverKey) }
+                                    rememberPlaylistCoverForTracks(
+                                        model, coverKey, entry.artwork, entry.songs, sort, reverse, false,
+                                    )
+                                },
                                 onClick = {
                                     val before = model.activeCollectionId
                                     model.openAggregatePlaylist(entry, created = false)
@@ -193,6 +229,16 @@ internal fun AggregatePage(
                                 title = entry.album.title,
                                 subtitle = entry.album.artist.ifBlank { "${entry.displayCount} ${tr("songs", "首")}" },
                                 artwork = entry.album.artwork.ifBlank { entry.songs.firstOrNull()?.artwork.orEmpty() },
+                                cover = {
+                                    val coverKey = "aggregate:album:${entry.key}"
+                                    val sortRevision = model.playlistSort.revision
+                                    val sort = remember(coverKey, sortRevision) { model.playlistSortOrder(coverKey) }
+                                    val reverse = remember(coverKey, sortRevision) { model.playlistReverseOrder(coverKey) }
+                                    val coverTracks = entry.songs.ifEmpty { entry.album.tracks }
+                                    rememberPlaylistCoverForTracks(
+                                        model, coverKey, entry.album.artwork, coverTracks, sort, reverse, false,
+                                    )
+                                },
                                 onClick = {
                                     val before = model.activeCollectionId
                                     model.openAggregateAlbum(entry)

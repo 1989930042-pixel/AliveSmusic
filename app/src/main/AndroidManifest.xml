@@ -3,6 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 一起听：同一 Wi-Fi 下通过 NSD + 本地 TCP 发现/连接房间。 -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- 仅用于「诊断与导出 → 导出流量消耗」的 Wi-Fi / 移动网络明细，需用户在系统设置中手动授予使用情况访问权限。 -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"

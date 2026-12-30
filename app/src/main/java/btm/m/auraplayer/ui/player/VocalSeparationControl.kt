@@ -59,7 +59,7 @@ import btm.m.auraplayer.ui.LocalReduceMotion
 import btm.m.auraplayer.ui.LocalStaticAod
 import btm.m.auraplayer.ui.performAuraConfirm
 import btm.m.auraplayer.ui.rememberKyantBackdropFromMiuix
-import btm.m.auraplayer.ui.statusCapsuleMaterial
+import btm.m.auraplayer.ui.playerStatusCapsuleSurface
 import btm.m.auraplayer.ui.tr
 import btm.m.auraplayer.vocalsep.VocalSepManager
 import btm.m.auraplayer.vocalsep.snapVocalSepStrength
@@ -138,15 +138,11 @@ internal fun VocalSeparationControl(
     val currentHeight = buttonSize + (maxExpandedHeight - buttonSize) * ((height - 44.dp) / (heightExpanded - 44.dp)).coerceIn(0f, 1f)
     val radius = 22.dp
     val shape = RoundedCornerShape(radius)
-    val materialDark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
-    val fallbackBackground = MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
     val kyantBackdrop = rememberKyantBackdropFromMiuix(backdrop)
-    val capsuleMaterial = statusCapsuleMaterial(
+    // 固定为定时倒计时胶囊的同款材质参数，不再跟随页面风格/菜单 tint 变化。
+    val capsuleMaterial = Modifier.playerStatusCapsuleSurface(
         navigationStyle = navigationStyle,
         shape = shape,
-        fallbackBackground = fallbackBackground,
-        dark = materialDark,
-        aliveMaterial = true,
         backdrop = kyantBackdrop,
         miuixBackdrop = backdrop,
     )
@@ -309,11 +305,7 @@ internal fun VocalSeparationControl(
                 Box(
                     Modifier
                         .size(buttonSize)
-                        .align(Alignment.BottomCenter)
-                        .then(
-                            if (expanded || !available) Modifier
-                            else Modifier.background(menuInk.copy(alpha = if (isLight) 0.14f else 0.20f), shape),
-                        ),
+                        .align(Alignment.BottomCenter),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(

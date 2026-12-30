@@ -67,6 +67,7 @@ import btm.m.auraplayer.playback.CoverAnimation
 import btm.m.auraplayer.playback.NowPlayingConfig
 import btm.m.auraplayer.spatialcover.SpatialCoverResolveState
 import btm.m.auraplayer.ui.LocalAdvancedMaterialEnabled
+import btm.m.auraplayer.ui.playerStatusCapsuleSurface
 import btm.m.auraplayer.ui.tr
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -370,18 +371,24 @@ internal fun PlayerTiledStage(
     val haptics = LocalHapticFeedback.current
     val advancedMaterial = LocalAdvancedMaterialEnabled.current
 
-    val visibleQueue = remember(model.queue, model.queueIndex, model.playbackMode) {
+    val remoteSyncQueue = model.togetherGuestReadOnly && model.togetherRemoteQueue.isNotEmpty()
+    val sourceQueue = if (remoteSyncQueue) model.togetherRemoteQueue else model.queue
+    val sourceQueueIndex = if (remoteSyncQueue) {
+        model.togetherRemoteQueueIndex.takeIf { it in model.togetherRemoteQueue.indices }
+            ?: model.togetherRemoteQueue.indexOfFirst { it.key == song.key }
+    } else model.queueIndex
+    val visibleQueue = remember(sourceQueue, sourceQueueIndex, model.playbackMode, remoteSyncQueue) {
         if (model.playbackMode == btm.m.auraplayer.ROAMING_PLAYBACK_MODE) {
-            model.queue.take((model.queueIndex + 1).coerceIn(0, model.queue.size))
+            sourceQueue.take((sourceQueueIndex + 1).coerceIn(0, sourceQueue.size))
         } else {
-            model.queue
+            sourceQueue
         }
     }
     val tracks = remember(visibleQueue, song.key) {
         visibleQueue.ifEmpty { listOf(song) }
     }
-    val targetIndex = remember(tracks, model.queueIndex, song.key) {
-        val idx = model.queueIndex
+    val targetIndex = remember(tracks, sourceQueueIndex, song.key) {
+        val idx = sourceQueueIndex
         when {
             idx in tracks.indices && tracks[idx].key == song.key -> idx
             else -> tracks.indexOfFirst { it.key == song.key }.takeIf { it >= 0 }
@@ -575,6 +582,7 @@ internal fun PlayerTiledStage(
     val latestAnchored by rememberUpdatedState(anchoredCell)
     val latestArmed by rememberUpdatedState(armedCell)
     val latestInteractive by rememberUpdatedState(interactive)
+    val latestReadOnly by rememberUpdatedState(model.togetherGuestReadOnly)
     val latestOnLyrics by rememberUpdatedState(onLyrics)
 
     val dockChromeAlphaAnim = remember { Animatable(1f) }
@@ -631,7 +639,7 @@ internal fun PlayerTiledStage(
                 .pointerInput(pitchPx) {
                     detectDragGestures(
                         onDragStart = {
-                            if (!latestInteractive) return@detectDragGestures
+                            if (!latestInteractive || latestReadOnly) return@detectDragGestures
                             isDragging = true
                             scope.launch {
                                 panCol.stop()
@@ -641,7 +649,7 @@ internal fun PlayerTiledStage(
                             }
                         },
                         onDrag = { change, dragAmount ->
-                            if (!latestInteractive) return@detectDragGestures
+                            if (!latestInteractive || latestReadOnly) return@detectDragGestures
                             change.consume()
                             val nextCol = panCol.value - dragAmount.x / pitchPx
                             val nextRow = panRow.value - dragAmount.y / pitchPx
@@ -1189,10 +1197,8 @@ internal fun PlayerTiledStage(
         PlayerQueueCounterBadge(
             currentOneBased = targetIndex + 1,
             totalCount = tracks.size,
+            navigationStyle = model.settings.value.navigation,
             miuixBackdrop = miuixBackdrop,
-            menuTint = menuTint,
-            expressive = expressive,
-            oneUi = oneUi,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = leftInset + 20.dp, top = topInset + params.headerTopPadding)

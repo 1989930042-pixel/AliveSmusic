@@ -106,6 +106,7 @@ fun WindowDialog(
 ) {
     val backdrop = LocalDialogBackdrop.current
     val activeBackdrop = if (Build.VERSION.SDK_INT >= 33) backdrop else null
+    val sharedGlassStyle = rememberSharedAliveGlassStyle()
     val windowSize = LocalWindowInfo.current.containerSize
     val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -268,6 +269,25 @@ fun WindowDialog(
                         )
                     } else if (usesSoftGlass()) {
                         Modifier.softGlassSurface(activeBackdrop, dialogShape, fill = backgroundColor, thick = true)
+                    } else if (
+                        activeBackdrop != null &&
+                        LocalAdvancedMaterialEnabled.current &&
+                        top.yukonga.miuix.kmp.material.isRuntimeShaderSupported() &&
+                        !usesSolidGlass()
+                    ) {
+                        // 全部界面风格下的弹窗统一走轻量毛玻璃：模糊 + 半透明底色，不做镜头折射，保证弹出流畅。
+                        Modifier.drawLiquidGlassBackdrop(
+                            backdrop = activeBackdrop,
+                            shape = { dialogShape },
+                            effects = {
+                                vibrancy()
+                                if (sharedGlassStyle.blur.value > 0.05f) blur(sharedGlassStyle.blur.toPx())
+                            },
+                            highlight = { Highlight.Default.copy(alpha = sharedGlassStyle.highlightAlpha.coerceIn(0f, 0.94f)) },
+                            innerShadow = null,
+                            onDrawSurface = { drawRect(backgroundColor.copy(alpha = sharedGlassStyle.surfaceAlpha.coerceIn(0f, 1f))) },
+                            thick = false,
+                        )
                     } else if (usesSolidGlass()) {
                         Modifier
                             .shadow(16.dp, dialogShape, clip = false)

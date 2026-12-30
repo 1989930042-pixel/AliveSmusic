@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.playback
 
+import androidx.compose.ui.geometry.Offset
+
 import android.view.Surface
 import btm.m.auraplayer.lyrics.SpatialGyroFilter
 import btm.m.auraplayer.lyrics.computePvRowShiftX
@@ -132,6 +134,25 @@ class LyricThemeSettingsTest {
             filter.step(0.02f)
         }
         assertTrue(filter.x < peakX * 0.25f)
+    }
+
+    @Test
+    fun spatialGyroFilterResumeFromContinuesCurrentTiltWithoutJumpingToZero() {
+        val filter = SpatialGyroFilter()
+        repeat(30) {
+            filter.ingestAngularVelocity(wxRadPerSec = 5f, wyRadPerSec = 4f, dtSec = 0.02f, Surface.ROTATION_0)
+            filter.step(0.02f)
+        }
+        val beforeX = filter.x
+        val beforeY = filter.y
+        assertTrue(kotlin.math.abs(beforeX) > 0.1f)
+
+        filter.resumeFrom(Offset(beforeX, beforeY))
+        val (nextX, nextY) = filter.step(0.02f)
+        // 续接后不应掉回零点，而是从当前输出附近平滑继续/缓慢回中。
+        assertTrue(kotlin.math.abs(nextX - beforeX) < 0.12f)
+        assertTrue(kotlin.math.abs(nextY - beforeY) < 0.12f)
+        assertTrue(kotlin.math.abs(nextX) > kotlin.math.abs(beforeX) * 0.5f)
     }
 
     @Test

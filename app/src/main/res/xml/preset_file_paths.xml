@@ -6,4 +6,5 @@
     <cache-path name="smoothness" path="smoothness-share/" />
     <cache-path name="auramix" path="auramix-share/" />
     <cache-path name="diagnostics" path="diagnostics-share/" />
+    <cache-path name="together" path="together-share/" />
 </paths>

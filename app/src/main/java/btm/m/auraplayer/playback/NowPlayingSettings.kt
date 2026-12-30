@@ -136,10 +136,18 @@ data class NowPlayingConfig(
     val swipeTracks: Boolean = true,
     /** 歌单列表单击歌曲只播放当前这首，而不是把整个歌单塞进队列。 */
     val singleTapPlaysOnlySong: Boolean = false,
+    /** 歌曲行左右滑快捷操作：右滑收藏、左滑加入下一首播放；可关闭避免误触。 */
+    val songRowSwipeActions: Boolean = true,
+    /** 封面模式歌手行显示歌词：把播放页歌手行替换为当前歌词，带换行过渡与逐字高亮。 */
+    val coverArtistLyrics: Boolean = false,
     val immersiveLyrics: Boolean = false,
     val immersiveSeconds: Int = 5,
     /** 歌词双击跳转：关闭时单击歌词直接跳转；开启后需双击歌词才跳转。 */
     val lyricDoubleTapSeek: Boolean = false,
+    /** 首句人声前显示 Apple Music 风格呼吸三点等待动画。 */
+    val lyricIntroDots: Boolean = true,
+    /** AI 逐字歌词（实验）：网络借真实逐字轴 + 端侧能量/起音对齐，默认关闭。 */
+    val aiWordLyrics: Boolean = false,
     /** 沉浸歌词低功耗：30Hz、降亮度、关闭歌词模糊/发光/逐字与背景模糊、暂停封面/背景动效。关闭后恢复完整动效并使用沉浸歌词刷新率档位。 */
     val immersiveLowPower: Boolean = true,
     /** 沉浸歌词完整动效时的刷新率上限，可选 120/90/60/40Hz；低功耗（30Hz）与模拟 AOD（10Hz）不受此项影响。 */
@@ -288,8 +296,12 @@ internal object NowPlayingCodec {
         put("openFromNotification", c.openFromNotification); put("keepLyricsAwake", c.keepLyricsAwake)
         put("showAudioInfo", c.showAudioInfo); put("swipeTracks", c.swipeTracks)
         put("singleTapPlaysOnlySong", c.singleTapPlaysOnlySong)
+        put("songRowSwipeActions", c.songRowSwipeActions)
+        put("coverArtistLyrics", c.coverArtistLyrics)
         put("immersiveLyrics", c.immersiveLyrics); put("immersiveSeconds", c.immersiveSeconds)
         put("lyricDoubleTapSeek", c.lyricDoubleTapSeek)
+        put("lyricIntroDots", c.lyricIntroDots)
+        put("aiWordLyrics", c.aiWordLyrics)
         put("immersiveLowPower", c.immersiveLowPower)
         put("immersiveRefreshRateHz", c.immersiveRefreshRateHz)
         put("simulatedAod", c.simulatedAod)
@@ -361,9 +373,13 @@ internal object NowPlayingCodec {
             showAudioInfo = j.optBoolean("showAudioInfo", defaults.showAudioInfo),
             swipeTracks = j.optBoolean("swipeTracks", defaults.swipeTracks),
             singleTapPlaysOnlySong = j.optBoolean("singleTapPlaysOnlySong", defaults.singleTapPlaysOnlySong),
+            songRowSwipeActions = j.optBoolean("songRowSwipeActions", defaults.songRowSwipeActions),
+            coverArtistLyrics = j.optBoolean("coverArtistLyrics", defaults.coverArtistLyrics),
             immersiveLyrics = j.optBoolean("immersiveLyrics", defaults.immersiveLyrics),
             immersiveSeconds = j.optInt("immersiveSeconds", defaults.immersiveSeconds).coerceIn(0, 30),
             lyricDoubleTapSeek = j.optBoolean("lyricDoubleTapSeek", defaults.lyricDoubleTapSeek),
+            lyricIntroDots = j.optBoolean("lyricIntroDots", defaults.lyricIntroDots),
+            aiWordLyrics = j.optBoolean("aiWordLyrics", defaults.aiWordLyrics),
             immersiveLowPower = j.optBoolean("immersiveLowPower", defaults.immersiveLowPower),
             immersiveRefreshRateHz = clampImmersiveRefreshRate(j.optInt("immersiveRefreshRateHz", defaults.immersiveRefreshRateHz)),
             simulatedAod = j.optBoolean("simulatedAod", j.optBoolean("simulatedAodInImmersive", defaults.simulatedAod)),

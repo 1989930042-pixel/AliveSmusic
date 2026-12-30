@@ -1,11 +1,19 @@
 package btm.m.auraplayer.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -25,10 +33,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import btm.m.auraplayer.audio.BuiltInEqBandPresets
@@ -412,11 +423,27 @@ internal fun EqBandPresetDropdown(
 }
 
 /** Master overview graph combining all active EQ bands and node positions on a 20 Hz - 20 kHz log scale. */
+internal val TEN_BAND_EQ_FREQS = doubleArrayOf(31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0)
+
+/**
+ * 生成标准十段均衡：尽量保留已有频段在相近频点的增益，没有对应频段时归零。
+ * 供综合频响曲线上的「十段」快捷按钮和单元测试复用。
+ */
+internal fun buildTenBandEqBands(existing: List<EqBand>): List<EqBand> = TEN_BAND_EQ_FREQS.map { hz ->
+    val nearest = existing.minByOrNull { band ->
+        abs(ln(band.frequency.coerceAtLeast(1.0) / hz))
+    }?.takeIf { band ->
+        abs(ln(band.frequency.coerceAtLeast(1.0) / hz)) <= ln(1.5)
+    }
+    EqBand(frequency = hz, gainDb = nearest?.gainDb?.coerceIn(-9.0, 6.0) ?: 0.0, q = nearest?.q ?: 0.707, type = nearest?.type ?: FilterType.PEAK)
+}
+
 @Composable
 internal fun OverallEqResponseCard(
     config: DspConfig,
     headroom: HeadroomBreakdown,
     enabled: Boolean,
+    onBandsChange: ((List<EqBand>) -> Unit)? = null,
 ) {
     val colors = rememberCustomVisualColors()
     val combinedDb = remember(config.bands) { DspResponseMath.combinedResponseDb(config.bands, EQ_SAMPLE_FREQS) }
@@ -430,6 +457,12 @@ internal fun OverallEqResponseCard(
         tr("effect_combined_response_meta", "%d 个频段 · 峰值 %s dB")
             .format(config.bands.size, String.format(Locale.ROOT, "+%.1f", headroom.eqPeakDb))
     }
+    val latestBands by rememberUpdatedState(config.bands)
+    val latestOnBandsChange by rememberUpdatedState(onBandsChange)
+    var activeBand by remember { mutableStateOf<Int?>(null) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    val editable = enabled && onBandsChange != null
+    val canCreateTen = editable && config.bands.size < 10
 
     EffectsCard {
         Column(
@@ -446,12 +479,28 @@ internal fun OverallEqResponseCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = title,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = title,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                    )
+                    if (canCreateTen) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = tr("eq_create_ten_band", "十段"),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.accent.copy(alpha = 0.14f))
+                                .clickable { onBandsChange?.invoke(buildTenBandEqBands(latestBands)) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
+                }
                 Text(
                     text = metaText,
                     fontSize = 11.5.sp,
@@ -465,7 +514,73 @@ internal fun OverallEqResponseCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(126.dp)
-                    .semantics { contentDescription = title },
+                    .onSizeChanged { canvasSize = it }
+                    .semantics { contentDescription = title }
+                    .pointerInput(editable) {
+                        if (!editable) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val w = size.width.toFloat()
+                            val h = size.height.toFloat()
+                            if (w <= 0f || h <= 0f) return@awaitEachGesture
+                            val minDb = -12f
+                            val maxDb = 9f
+                            val bands = latestBands
+                            if (bands.isEmpty()) {
+                                down.consume()
+                                return@awaitEachGesture
+                            }
+                            var bestIdx = -1
+                            var bestDist = Float.MAX_VALUE
+                            bands.forEachIndexed { idx, b ->
+                                val x = hzToFraction(b.frequency) * w
+                                val y = dbToY(b.gainDb.toFloat(), h, minDb, maxDb)
+                                val dist = hypot((down.position.x - x).toDouble(), (down.position.y - y).toDouble()).toFloat()
+                                if (dist < bestDist) {
+                                    bestDist = dist
+                                    bestIdx = idx
+                                }
+                            }
+                            if (bestIdx < 0) return@awaitEachGesture
+                            activeBand = bestIdx
+                            down.consume()
+                            var lastEmit = 0L
+                            var pending: List<EqBand>? = null
+                            fun updateFrom(pos: Offset, force: Boolean) {
+                                val current = latestBands
+                                val band = current.getOrNull(bestIdx) ?: return
+                                val frac = (pos.x / w).coerceIn(0f, 1f)
+                                val hz = (EQ_MIN_HZ * exp(frac * EQ_LOG_SPAN)).coerceIn(EQ_MIN_HZ, EQ_MAX_HZ)
+                                val gain = (maxDb - (pos.y / h).coerceIn(0f, 1f) * (maxDb - minDb)).coerceIn(-9f, 6f)
+                                val next = band.copy(
+                                    frequency = (hz * 10.0).roundToInt() / 10.0,
+                                    gainDb = (gain * 10f).roundToInt() / 10.0,
+                                )
+                                if (next == band) return
+                                val updated = current.toMutableList().also { it[bestIdx] = next }
+                                pending = updated
+                                val now = SystemClock.uptimeMillis()
+                                if (force || now - lastEmit >= 64L) {
+                                    lastEmit = now
+                                    latestOnBandsChange?.invoke(updated)
+                                    pending = null
+                                }
+                            }
+                            updateFrom(down.position, true)
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
+                                change.consume()
+                                updateFrom(change.position, false)
+                            }
+                            pending?.let { latestOnBandsChange?.invoke(it) }
+                            activeBand = null
+                        }
+                    },
             ) {
                 val minDb = -12f
                 val maxDb = 9f
@@ -540,14 +655,33 @@ internal fun OverallEqResponseCard(
                     style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
 
-                // Band anchor markers along the spectrum
+                // 可拖动频段控制点：放在各频段自身的频率/增益位置，方便直接拖动频率与增益。
                 config.bands.forEachIndexed { idx, b ->
                     val x = hzToFraction(b.frequency) * w
-                    val sampleIdx = ((x / w) * (combinedDb.size - 1)).roundToInt().coerceIn(0, combinedDb.lastIndex)
-                    val y = dbToY(combinedDb[sampleIdx], h, minDb, maxDb)
+                    val y = dbToY(b.gainDb.toFloat(), h, minDb, maxDb)
                     val dotColor = colors.bandColor(idx)
-                    drawCircle(color = dotColor.copy(alpha = 0.24f), radius = 7.dp.toPx(), center = Offset(x, y))
-                    drawCircle(color = dotColor, radius = 3.6.dp.toPx(), center = Offset(x, y))
+                    val active = activeBand == idx
+                    if (active) {
+                        drawLine(
+                            color = dotColor.copy(alpha = 0.45f),
+                            start = Offset(x, y),
+                            end = Offset(x, zeroY),
+                            strokeWidth = 1.dp.toPx(),
+                        )
+                    }
+                    drawCircle(
+                        color = dotColor.copy(alpha = if (active) 0.34f else 0.22f),
+                        radius = if (active) 12.dp.toPx() else 7.dp.toPx(),
+                        center = Offset(x, y),
+                    )
+                    if (active) {
+                        drawCircle(color = Color.White.copy(alpha = 0.9f), radius = 6.dp.toPx(), center = Offset(x, y))
+                    }
+                    drawCircle(
+                        color = dotColor,
+                        radius = if (active) 4.8.dp.toPx() else 3.8.dp.toPx(),
+                        center = Offset(x, y),
+                    )
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -556,11 +690,26 @@ internal fun OverallEqResponseCard(
                     Text(tick, fontSize = 10.sp, color = colors.textSecondary)
                 }
             }
+            if (editable && config.bands.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = tr("eq_curve_drag_hint", "拖动圆点可直接调整对应频段的频率与增益"),
+                    fontSize = 10.5.sp,
+                    color = colors.textSecondary,
+                )
+            } else if (editable && config.bands.isEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = tr("eq_curve_empty_hint", "点击「十段」生成可拖动的十段均衡曲线"),
+                    fontSize = 10.5.sp,
+                    color = colors.textSecondary,
+                )
+            }
             if (config.bands.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (config.bands.size > 8) 4.dp else 6.dp),
                 ) {
                     config.bands.forEachIndexed { idx, b ->
                         val dotColor = colors.bandColor(idx)
@@ -569,15 +718,15 @@ internal fun OverallEqResponseCard(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(colors.chipTint)
-                                .padding(horizontal = 5.dp, vertical = 4.dp),
+                                .padding(horizontal = if (config.bands.size > 8) 2.dp else 5.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                            Spacer(Modifier.width(3.dp))
+                            Box(Modifier.size(if (config.bands.size > 8) 5.dp else 6.dp).clip(CircleShape).background(dotColor))
+                            Spacer(Modifier.width(if (config.bands.size > 8) 2.dp else 3.dp))
                             Text(
                                 text = "${idx + 1}",
-                                fontSize = 10.sp,
+                                fontSize = if (config.bands.size > 8) 9.sp else 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.textPrimary,
                                 maxLines = 1,

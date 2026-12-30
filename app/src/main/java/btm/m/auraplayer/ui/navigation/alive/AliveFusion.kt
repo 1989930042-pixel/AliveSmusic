@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import btm.m.auraplayer.ui.LocalAdvancedMaterialEnabled
+import btm.m.auraplayer.ui.LocalSeamlessLiteChrome
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
@@ -633,7 +634,8 @@ internal fun Modifier.aliveSurface(
         binding.setDither(material.dither)
     }
 
-    val glass = backdrop != null && advanced && binding.supported
+    val degraded = AlivePerformanceGovernor.degraded
+    val glass = backdrop != null && advanced && binding.supported && !LocalSeamlessLiteChrome.current
     return this
         .pointerInput(state) {
             awaitEachGesture {
@@ -653,7 +655,7 @@ internal fun Modifier.aliveSurface(
             }
         }
         .drawBehind {
-            if (!glass) return@drawBehind
+            if (!glass || degraded) return@drawBehind
             prepare(AliveShader.MODE_SHADOW)
             binding.brushOrNull()?.let { drawRect(it, blendMode = BlendMode.SrcOver) }
         }
@@ -663,7 +665,8 @@ internal fun Modifier.aliveSurface(
                 shape = { shape },
                 effects = {
                     colorControls(saturation = material.vibrancy)
-                    blur(blurPx)
+                    // 掉帧降级窗口内降低采样半径，保留实时玻璃采样但给 GPU 留余量。
+                    blur(if (degraded) blurPx * .55f else blurPx)
                 },
                 highlight = null,
                 shadow = null,

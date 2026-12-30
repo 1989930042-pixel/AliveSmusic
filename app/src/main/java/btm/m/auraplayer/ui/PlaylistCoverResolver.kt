@@ -61,11 +61,12 @@ internal fun rememberPlaylistCover(
     val sort = remember(key, sortRevision) { model.playlistSortOrder(key) }
     val reversed = remember(key, sortRevision) { model.playlistReverseOrder(key) }
     val source = model.playlistCoverTracks(playlist)
-    val songCover = remember(source.songs, source.reversedPaging, sort, reversed) {
+    val effectiveReversed = reversed && !source.forwardOnly
+    val songCover = remember(source.songs, source.reversedPaging, source.forwardOnly, sort, reversed) {
         val displayed = playlistDisplayTracks(
             source.songs.distinctBy { it.key },
             sort,
-            reversed,
+            effectiveReversed,
             source.reversedPaging,
         )
         firstNonBlankSongArtwork(displayed)

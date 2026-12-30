@@ -2,6 +2,8 @@ package btm.m.auraplayer.ui.player
 
 import android.os.SystemClock
 import android.view.Choreographer
+import androidx.compose.ui.platform.LocalContext
+import btm.m.auraplayer.AuraApplication
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -191,9 +193,15 @@ internal object PlayerFrameDriver {
 internal fun PlayerFrameEffect(
     enabled: Boolean,
     fps: Int,
+    honorUnlockAllFrameRateLimits: Boolean = true,
     onFrame: (Long) -> Unit,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val app = LocalContext.current.applicationContext as? AuraApplication
+    // 全局「解除所有帧率限制」开启时，所有共享帧驱动动画（封面/背景/律动/滚动跟随等）统一跑到最高档。
+    // 陀螺仪空间视差等传感器驱动的过渡可传 false 固定采样上限（如 60Hz），避免被放大成 120Hz 全页重绘。
+    val unlockAllFrameRateLimits = app?.settings?.value?.unlockAllFrameRateLimits == true
+    val effectiveFps = if (honorUnlockAllFrameRateLimits && unlockAllFrameRateLimits) PLAYER_FRAME_120_FPS else fps
     var resumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
@@ -212,11 +220,11 @@ internal fun PlayerFrameEffect(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val latestOnFrame by rememberUpdatedState(onFrame)
-    DisposableEffect(enabled && resumed, fps) {
+    DisposableEffect(enabled && resumed, effectiveFps) {
         if (!enabled || !resumed) {
             onDispose { }
         } else {
-            val subscription = PlayerFrameDriver.subscribe(fps) { nowMs -> latestOnFrame(nowMs) }
+            val subscription = PlayerFrameDriver.subscribe(effectiveFps) { nowMs -> latestOnFrame(nowMs) }
             onDispose { subscription.cancel() }
         }
     }

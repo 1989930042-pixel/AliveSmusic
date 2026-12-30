@@ -178,7 +178,7 @@ fun RearPlayerScreen(
 
     // AOD 只保留静态封面/文本；系统支持 30Hz mode 时切到 30Hz，不支持时由窗口帧率偏好兜底。
     PlayerRefreshRateEffect(
-        targetFps = if (isAodMode) PLAYER_AOD_REFRESH_RATE_HZ else null,
+        targetFps = if (isAodMode && !appSettings.unlockAllFrameRateLimits) PLAYER_AOD_REFRESH_RATE_HZ else null,
     )
 
     val safeGeometry = rememberRearSafeGeometry()
@@ -244,7 +244,7 @@ fun RearPlayerScreen(
             .fillMaxSize()
             .background(baseSurfaceColor)
             .playerTrackSwipe(
-                enabled = !isAodMode && rearConfig.swipeTracks && song != null,
+                enabled = !isAodMode && rearConfig.swipeTracks && song != null && !model.togetherGuestReadOnly,
                 next = model::next,
                 previous = model::previous,
             ),
@@ -261,7 +261,7 @@ fun RearPlayerScreen(
                         artwork = artwork,
                         palette = palette,
                         config = renderConfig,
-                        compactProgress = lyricsAlpha,
+                        compactProgress = { lyricsAlpha },
                         animate = !isAodMode,
                         playing = model.playing,
                         visible = bgAlpha > 0.005f,
@@ -484,23 +484,26 @@ fun RearPlayerScreen(
                     }
                     val inlineVolumeWidth = (contentWidth * 0.30f).coerceIn(72.dp, 120.dp)
 
+                    val readOnly = model.togetherGuestReadOnly
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         when {
                             resolvedAppearance.theme == PlayerTheme.MATERIAL && expressiveColors != null -> {
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    MaterialExpressiveTransportButton(
-                                        icon = R.drawable.ic_player_previous,
-                                        label = tr("previous_track", "上一首"),
-                                        containerColor = expressiveColors.surfaceContainerHigh,
-                                        contentColor = expressiveColors.iconInk,
-                                        width = touchSize,
-                                        height = touchSize,
-                                        iconSize = iconSize,
-                                        onClick = model::previous,
-                                    )
+                                if (!readOnly) {
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                        MaterialExpressiveTransportButton(
+                                            icon = R.drawable.ic_player_previous,
+                                            label = tr("previous_track", "上一首"),
+                                            containerColor = expressiveColors.surfaceContainerHigh,
+                                            contentColor = expressiveColors.iconInk,
+                                            width = touchSize,
+                                            height = touchSize,
+                                            iconSize = iconSize,
+                                            onClick = model::previous,
+                                        )
+                                    }
                                 }
                                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                     MaterialExpressivePlayPauseButton(
@@ -514,29 +517,33 @@ fun RearPlayerScreen(
                                         onClick = model::togglePlayback,
                                     )
                                 }
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    MaterialExpressiveTransportButton(
-                                        icon = R.drawable.ic_player_next,
-                                        label = tr("next_track", "下一首"),
-                                        containerColor = expressiveColors.surfaceContainerHigh,
-                                        contentColor = expressiveColors.iconInk,
-                                        width = touchSize,
-                                        height = touchSize,
-                                        iconSize = iconSize,
-                                        onClick = model::next,
-                                    )
+                                if (!readOnly) {
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                        MaterialExpressiveTransportButton(
+                                            icon = R.drawable.ic_player_next,
+                                            label = tr("next_track", "下一首"),
+                                            containerColor = expressiveColors.surfaceContainerHigh,
+                                            contentColor = expressiveColors.iconInk,
+                                            width = touchSize,
+                                            height = touchSize,
+                                            iconSize = iconSize,
+                                            onClick = model::next,
+                                        )
+                                    }
                                 }
                             }
                             resolvedAppearance.theme == PlayerTheme.ONE && oneUiColors != null -> {
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    OneUiPlayerTransportButton(
-                                        icon = R.drawable.ic_player_previous,
-                                        label = tr("previous_track", "上一首"),
-                                        colors = oneUiColors,
-                                        touchSize = touchSize,
-                                        iconSize = iconSize,
-                                        onClick = model::previous,
-                                    )
+                                if (!readOnly) {
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                        OneUiPlayerTransportButton(
+                                            icon = R.drawable.ic_player_previous,
+                                            label = tr("previous_track", "上一首"),
+                                            colors = oneUiColors,
+                                            touchSize = touchSize,
+                                            iconSize = iconSize,
+                                            onClick = model::previous,
+                                        )
+                                    }
                                 }
                                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                     OneUiPlayerPlayPauseButton(
@@ -548,28 +555,32 @@ fun RearPlayerScreen(
                                         onClick = model::togglePlayback,
                                     )
                                 }
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    OneUiPlayerTransportButton(
-                                        icon = R.drawable.ic_player_next,
-                                        label = tr("next_track", "下一首"),
-                                        colors = oneUiColors,
-                                        touchSize = touchSize,
-                                        iconSize = iconSize,
-                                        onClick = model::next,
-                                    )
+                                if (!readOnly) {
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                        OneUiPlayerTransportButton(
+                                            icon = R.drawable.ic_player_next,
+                                            label = tr("next_track", "下一首"),
+                                            colors = oneUiColors,
+                                            touchSize = touchSize,
+                                            iconSize = iconSize,
+                                            onClick = model::next,
+                                        )
+                                    }
                                 }
                             }
                             else -> {
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    RearCircleIconButton(
-                                        icon = R.drawable.ic_player_previous,
-                                        label = tr("previous_track", "上一首"),
-                                        tint = ink,
-                                        containerColor = ink.copy(alpha = 0.12f),
-                                        touchSize = touchSize,
-                                        iconSize = iconSize,
-                                        onClick = model::previous,
-                                    )
+                                if (!readOnly) {
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                        RearCircleIconButton(
+                                            icon = R.drawable.ic_player_previous,
+                                            label = tr("previous_track", "上一首"),
+                                            tint = ink,
+                                            containerColor = ink.copy(alpha = 0.12f),
+                                            touchSize = touchSize,
+                                            iconSize = iconSize,
+                                            onClick = model::previous,
+                                        )
+                                    }
                                 }
                                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                     RearCircleIconButton(
@@ -582,16 +593,18 @@ fun RearPlayerScreen(
                                         onClick = model::togglePlayback,
                                     )
                                 }
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    RearCircleIconButton(
-                                        icon = R.drawable.ic_player_next,
-                                        label = tr("next_track", "下一首"),
-                                        tint = ink,
-                                        containerColor = ink.copy(alpha = 0.12f),
-                                        touchSize = touchSize,
-                                        iconSize = iconSize,
-                                        onClick = model::next,
-                                    )
+                                if (!readOnly) {
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                        RearCircleIconButton(
+                                            icon = R.drawable.ic_player_next,
+                                            label = tr("next_track", "下一首"),
+                                            tint = ink,
+                                            containerColor = ink.copy(alpha = 0.12f),
+                                            touchSize = touchSize,
+                                            iconSize = iconSize,
+                                            onClick = model::next,
+                                        )
+                                    }
                                 }
                             }
                         }

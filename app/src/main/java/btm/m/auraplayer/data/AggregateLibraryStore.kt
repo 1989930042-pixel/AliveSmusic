@@ -25,8 +25,11 @@ data class AggregatePlaylist(
     /** 云端原歌单曲目数：导入/收藏时尚未抓全曲目也能显示大致数量。 */
     val playableCount: Int = 0,
     val createdAt: Long = 0L,
+    /** 用户在聚合页里手动移除过歌曲：本地快照视为用户编辑过的最终结果，空列表也不再回退到云端计数/重新拉取。 */
+    val localEdited: Boolean = false,
 ) {
-    val displayCount: Int get() = songs.size.takeIf { it > 0 } ?: playableCount.coerceAtLeast(0)
+    val displayCount: Int
+        get() = if (localEdited) songs.size else songs.size.takeIf { it > 0 } ?: playableCount.coerceAtLeast(0)
 }
 
 /** 聚合页里本地保存的收藏专辑（保存专辑资料与已抓到的曲目快照）。 */
@@ -35,8 +38,12 @@ data class AggregateAlbum(
     val album: CatalogAlbum,
     val songs: List<Song> = emptyList(),
     val createdAt: Long = 0L,
+    /** 用户在聚合页里手动移除过曲目：即使删空也保持为空快照，不再回退到云端专辑曲目。 */
+    val localEdited: Boolean = false,
 ) {
-    val displayCount: Int get() = songs.size.takeIf { it > 0 } ?: album.tracks.size.takeIf { it > 0 } ?: album.count
+    val displayCount: Int
+        get() = if (localEdited) songs.size
+        else songs.size.takeIf { it > 0 } ?: album.tracks.size.takeIf { it > 0 } ?: album.count
 }
 
 data class AggregateData(
@@ -91,8 +98,13 @@ class AggregateLibraryStore(context: Context) {
     }
 
     fun removeFavoriteSong(key: String) {
+        removeFavoriteSongs(setOf(key))
+    }
+
+    fun removeFavoriteSongs(songKeys: Set<String>) {
+        if (songKeys.isEmpty()) return
         update { current ->
-            val next = current.favoriteSongs.filterNot { it.key == key }
+            val next = current.favoriteSongs.filterNot { it.key in songKeys }
             if (next.size == current.favoriteSongs.size) current else current.copy(favoriteSongs = next)
         }
     }
@@ -145,14 +157,35 @@ class AggregateLibraryStore(context: Context) {
     }
 
     fun removeSongsFromCreatedPlaylist(id: String, songKeys: Set<String>) {
+        if (songKeys.isEmpty()) return
         update { current ->
             val next = current.createdPlaylists.map { playlist ->
-                if (playlist.id != id) playlist else {
-                    val kept = playlist.songs.filterNot { it.key in songKeys }
-                    if (kept.size == playlist.songs.size) playlist else playlist.copy(songs = kept)
-                }
+                if (playlist.id != id) playlist else removeSongsFromAggregatePlaylist(playlist, songKeys)
             }
             if (next == current.createdPlaylists) current else current.copy(createdPlaylists = next)
+        }
+    }
+
+    /** 从聚合页收藏歌单的本地快照移除歌曲；不请求云端，不改变歌单的云端收藏状态。 */
+    fun removeSongsFromCollectedPlaylist(id: String, songKeys: Set<String>) {
+        if (songKeys.isEmpty()) return
+        update { current ->
+            val next = current.collectedPlaylists.map { playlist ->
+                if (playlist.id != id) playlist
+                else removeSongsFromAggregatePlaylist(playlist, songKeys, markLocalEdited = true)
+            }
+            if (next == current.collectedPlaylists) current else current.copy(collectedPlaylists = next)
+        }
+    }
+
+    /** 从聚合页收藏专辑的本地快照移除曲目；同时收窄 album.tracks，避免删空后重新回退到云端曲目。 */
+    fun removeSongsFromCollectedAlbum(key: String, songKeys: Set<String>) {
+        if (songKeys.isEmpty()) return
+        update { current ->
+            val next = current.collectedAlbums.map { entry ->
+                if (entry.key != key) entry else removeSongsFromAggregateAlbum(entry, songKeys)
+            }
+            if (next == current.collectedAlbums) current else current.copy(collectedAlbums = next)
         }
     }
 
@@ -172,6 +205,7 @@ class AggregateLibraryStore(context: Context) {
                     songs = mergeOrderedSongs(entry.songs, existing.songs),
                     artwork = entry.artwork.ifBlank { existing.artwork },
                     createdAt = existing.createdAt.takeIf { it > 0L } ?: entry.createdAt,
+                    localEdited = existing.localEdited || entry.localEdited,
                 )
                 val next = if (existing == null) listOf(merged) + current.collectedPlaylists
                 else current.collectedPlaylists.map { if (it.id == entry.id) merged else it }
@@ -222,6 +256,7 @@ class AggregateLibraryStore(context: Context) {
                         artwork = entry.album.artwork.ifBlank { existing.album.artwork },
                     ),
                     createdAt = existing.createdAt.takeIf { it > 0L } ?: entry.createdAt,
+                    localEdited = existing.localEdited || entry.localEdited,
                 )
                 val next = if (existing == null) listOf(merged) + current.collectedAlbums
                 else current.collectedAlbums.map { if (it.key == key) merged else it }
@@ -297,6 +332,7 @@ internal fun mergePlaylists(existing: List<AggregatePlaylist>, incoming: List<Ag
                 artwork = entry.artwork.ifBlank { old.artwork },
                 playableCount = if (entry.playableCount > 0) entry.playableCount else old.playableCount,
                 createdAt = old.createdAt.takeIf { it > 0L } ?: entry.createdAt,
+                localEdited = old.localEdited || entry.localEdited,
             )
             if (merged != old) {
                 byId[entry.id] = merged
@@ -328,6 +364,7 @@ internal fun mergeAlbums(existing: List<AggregateAlbum>, incoming: List<Aggregat
                     count = entry.album.count.takeIf { it > 0 } ?: old.album.count,
                 ),
                 createdAt = old.createdAt.takeIf { it > 0L } ?: entry.createdAt,
+                localEdited = old.localEdited || entry.localEdited,
             )
             if (merged != old) {
                 byKey[entry.key] = merged
@@ -337,6 +374,28 @@ internal fun mergeAlbums(existing: List<AggregateAlbum>, incoming: List<Aggregat
         }
     }
     return if (order == existing) existing to 0 else order to added
+}
+
+internal fun removeSongsFromAggregatePlaylist(
+    playlist: AggregatePlaylist,
+    songKeys: Set<String>,
+    markLocalEdited: Boolean = false,
+): AggregatePlaylist {
+    if (songKeys.isEmpty()) return playlist
+    val kept = playlist.songs.filterNot { it.key in songKeys }
+    if (kept.size == playlist.songs.size) return playlist
+    return playlist.copy(songs = kept, localEdited = playlist.localEdited || markLocalEdited)
+}
+
+internal fun removeSongsFromAggregateAlbum(entry: AggregateAlbum, songKeys: Set<String>): AggregateAlbum {
+    if (songKeys.isEmpty()) return entry
+    val kept = entry.songs.filterNot { it.key in songKeys }
+    if (kept.size == entry.songs.size) return entry
+    return entry.copy(
+        songs = kept,
+        album = entry.album.copy(tracks = kept),
+        localEdited = true,
+    )
 }
 
 internal fun encodeAggregateData(value: AggregateData): JSONObject = JSONObject().apply {
@@ -385,6 +444,7 @@ private fun aggregatePlaylistToJson(playlist: AggregatePlaylist) = JSONObject().
     put("sourceKey", playlist.sourceKey)
     put("playableCount", playlist.playableCount)
     put("createdAt", playlist.createdAt)
+    put("localEdited", playlist.localEdited)
     put("songs", JSONArray().apply { playlist.songs.forEach { put(aggregateSongToJson(it)) } })
 }
 
@@ -402,12 +462,14 @@ private fun aggregatePlaylistFromJson(obj: JSONObject): AggregatePlaylist? {
         sourceKey = obj.optString("sourceKey"),
         playableCount = obj.optInt("playableCount", 0),
         createdAt = obj.optLong("createdAt", 0L),
+        localEdited = obj.optBoolean("localEdited", false),
     )
 }
 
 private fun aggregateAlbumToJson(entry: AggregateAlbum) = JSONObject().apply {
     put("key", entry.key)
     put("createdAt", entry.createdAt)
+    put("localEdited", entry.localEdited)
     put("album", JSONObject().apply {
         val album = entry.album
         put("id", album.id)
@@ -443,7 +505,7 @@ private fun aggregateAlbumFromJson(obj: JSONObject): AggregateAlbum? {
         provider = albumJson.optString("provider"),
         remoteId = albumJson.optString("remoteId"),
     )
-    return AggregateAlbum(key, album, songs, obj.optLong("createdAt", 0L))
+    return AggregateAlbum(key, album, songs, obj.optLong("createdAt", 0L), obj.optBoolean("localEdited", false))
 }
 
 internal fun aggregateSongToJson(song: Song): JSONObject = JSONObject().apply {

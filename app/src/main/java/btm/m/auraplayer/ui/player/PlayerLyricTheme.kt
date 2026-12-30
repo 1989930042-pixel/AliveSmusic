@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -436,15 +438,18 @@ private data class BackdropParticle(
 @Composable
 internal fun PlayerLyricThemeBackdrop(
     theme: LyricTheme,
-    blend: Float,
+    blend: () -> Float,
     phase: Float,
     palette: CorePalettes,
-    spatialTilt: Offset = Offset.Zero,
+    spatialTilt: () -> Offset = { Offset.Zero },
     tokyoSceneTime: TokyoSceneTime = TokyoSceneTime.FOLLOW_SYSTEM,
     tokyoSceneLandmark: TokyoSceneLandmark = TokyoSceneLandmark.CITY_WALK,
     modifier: Modifier = Modifier,
 ) {
-    if (blend <= 0.001f) return
+    val latestBlend = rememberUpdatedState(blend)
+    val latestSpatialTilt = rememberUpdatedState(spatialTilt)
+    val backdropVisible by remember { derivedStateOf { latestBlend.value() > 0.001f } }
+    if (!backdropVisible) return
     val particles = remember {
         val rng = Random(20261115)
         List(72) {
@@ -475,10 +480,15 @@ internal fun PlayerLyricThemeBackdrop(
             walkMorph.animateTo(1f, tween(durationMillis = 950, easing = FastOutSlowInEasing))
         }
     }
-    val hasSpatial = abs(spatialTilt.x) > 0.0005f || abs(spatialTilt.y) > 0.0005f
+    val hasSpatial by remember {
+        derivedStateOf {
+            val tilt = latestSpatialTilt.value()
+            abs(tilt.x) > 0.0005f || abs(tilt.y) > 0.0005f
+        }
+    }
     val tintA = remember(palette) { Color(palette.primary.tone(68)) }
     val tintB = remember(palette) { Color(palette.tertiary.tone(72)) }
-    Box(modifier.graphicsLayer { alpha = blend.coerceIn(0f, 1f) }) {
+    Box(modifier.graphicsLayer { alpha = latestBlend.value().coerceIn(0f, 1f) }) {
         Crossfade(targetState = theme, animationSpec = AuraMotion.scaledTween(420), label = "lyricThemeCrossfade") { current ->
             if (current == LyricTheme.BLUR) return@Crossfade
             val shaderRenderer = remember(current) {
@@ -501,21 +511,23 @@ internal fun PlayerLyricThemeBackdrop(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            if (hasSpatial && current != LyricTheme.TOKYO_CITYSCAPE) {
+                            val tilt = latestSpatialTilt.value()
+                            if ((abs(tilt.x) > 0.0005f || abs(tilt.y) > 0.0005f) && current != LyricTheme.TOKYO_CITYSCAPE) {
                                 scaleX = 1.06f
                                 scaleY = 1.06f
-                                translationX = -spatialTilt.x * 16.dp.toPx()
-                                translationY = -spatialTilt.y * 12.dp.toPx()
-                                rotationY = -spatialTilt.x * 4.2f
-                                rotationX = spatialTilt.y * 3.2f
+                                translationX = -tilt.x * 16.dp.toPx()
+                                translationY = -tilt.y * 12.dp.toPx()
+                                rotationY = -tilt.x * 4.2f
+                                rotationX = tilt.y * 3.2f
                                 cameraDistance = 12f * density
                             }
                         },
                 ) {
+                    val tilt = latestSpatialTilt.value()
                     val drewShader = shaderRenderer?.draw(
                         scope = this,
                         time = phase,
-                        tilt = spatialTilt,
+                        tilt = tilt,
                         tintA = activeTintA,
                         tintB = activeTintB,
                     ) == true
@@ -535,7 +547,7 @@ internal fun PlayerLyricThemeBackdrop(
                             scope = this,
                             lighting = tokyoLighting ?: resolveCurrentTokyoLighting(tokyoSceneTime),
                             phase = phase,
-                            spatialTilt = spatialTilt,
+                            spatialTilt = tilt,
                             blend = 1f,
                             walkBlend = activeWalkBlend ?: resolveTokyoWalkBlend(tokyoSceneLandmark, phase),
                             drawFallbackSky = !drewShader,
@@ -546,7 +558,7 @@ internal fun PlayerLyricThemeBackdrop(
                 }
                 if (hasSpatial && current != LyricTheme.TOKYO_CITYSCAPE) {
                     Canvas(Modifier.fillMaxSize()) {
-                        drawSpatialDepthMidPlane(current, phase, particles, spatialTilt)
+                        drawSpatialDepthMidPlane(current, phase, particles, latestSpatialTilt.value())
                     }
                 }
             }

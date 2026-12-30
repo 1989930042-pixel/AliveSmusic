@@ -58,6 +58,7 @@ import btm.m.auraplayer.data.ListeningArchiveSnapshot
 import btm.m.auraplayer.data.ListeningMbtiAnalyzer
 import btm.m.auraplayer.data.ListeningMbtiResult
 import btm.m.auraplayer.data.ListeningProfileAggregator
+import btm.m.auraplayer.data.highResArtworkUrl
 import btm.m.auraplayer.data.ListeningSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -159,6 +160,7 @@ internal fun ListeningStatsPage(
     padding: PaddingValues,
     posterRequest: Int = 0,
     onPosterRequestConsumed: () -> Unit = {},
+    onOpenReport: ((ListeningArchiveSnapshot, ListeningMbtiResult?, ArchivePeriod) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val settings = model.settings.value
@@ -169,6 +171,7 @@ internal fun ListeningStatsPage(
     var selectedPeriod by remember { mutableStateOf(ArchivePeriod.WEEK) }
     var snapshot by remember { mutableStateOf<ListeningArchiveSnapshot?>(null) }
     var posterOpen by remember { mutableStateOf(false) }
+    var reportOpen by remember { mutableStateOf(false) }
     var pendingPoster by remember { mutableStateOf(false) }
 
     val profileRev = model.app.listeningProfileStore.revision
@@ -287,19 +290,14 @@ internal fun ListeningStatsPage(
                         if (index in songs.indices) model.playFromListTap(songs, index)
                     },
                     onPlayArtist = { artist -> model.playFromListTap(listOf(artist.representativeSong), 0) },
+                    onOpenReport = {
+                        val openReport = onOpenReport
+                        if (openReport != null) openReport(data, mbti, selectedPeriod) else reportOpen = true
+                    },
                 )
             }
 
-            if (data.topArtists.isNotEmpty()) {
-                item(key = "artist_orbit") {
-                    StatsArtistOrbitCard(
-                        snapshot = data,
-                        period = selectedPeriod,
-                        onPlay = { artist -> model.playFromListTap(listOf(artist.representativeSong), 0) },
-                    )
-                }
-            }
-
+            // 歌手、歌单/节律与 MBTI 等详细内容统一收进全屏引导页式报告，统计页只保留周期摘要与常听单曲。
             item(key = "songs") {
                 StatsTopSongsCard(
                     snapshot = data,
@@ -310,32 +308,17 @@ internal fun ListeningStatsPage(
                     },
                 )
             }
-
-            item(key = "collection_rhythm") {
-                // 用 IntrinsicSize.Max 让左右两卡等高，标题基线、卡片上缘与下缘保持对齐。
-                Row(
-                    Modifier.fillMaxWidth().height(IntrinsicSize.Max),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    StatsPlaylistCard(
-                        snapshot = data,
-                        period = selectedPeriod,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    ) { playlist -> model.playFromListTap(listOf(playlist.representativeSong), 0) }
-                    StatsRhythmCard(
-                        snapshot = data,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
-                }
-            }
-
-            if (mbti != null) {
-                item(key = "mbti_detail") {
-                    StatsMbtiDetailCard(mbti)
-                }
-            }
         }
+    }
+
+    val reportData = snapshot
+    if (reportData != null && reportOpen) {
+        ListeningReportExperience(
+            show = reportOpen,
+            snapshot = reportData,
+            mbti = mbti,
+            onDismiss = { reportOpen = false },
+        )
     }
 
     if (posterOpen) {
@@ -436,10 +419,12 @@ private fun StatsPersonaHeroCard(
     palette: StatsPagePalette,
     onPlaySong: (Int) -> Unit,
     onPlayArtist: (ArchiveArtistStat) -> Unit,
+    onOpenReport: () -> Unit,
 ) {
     val copy = remember(snapshot) { statsPosterCopy(snapshot) }
     val white = Color.White
     val shape = RoundedCornerShape(AuraRadius.Sheet)
+    val reportSeamlessTrigger = rememberSeamlessTrigger(cornerRadius = AuraRadius.Sheet)
     val (figure, unit) = remember(snapshot.totalDurationSec) { durationFigure(snapshot.totalDurationSec) }
     val topSong = snapshot.topSongs.firstOrNull()
     val topArtist = snapshot.topArtists.firstOrNull()
@@ -559,7 +544,15 @@ private fun StatsPersonaHeroCard(
                     val cover = topSong?.song?.artwork?.takeIf { it.isNotBlank() }
                         ?: topArtist?.artwork?.takeIf { it.isNotBlank() }
                     if (cover != null) {
-                        Artwork(cover, Modifier.fillMaxSize(), circular = true)
+                        Artwork(
+                            highResArtworkUrl(cover, 768),
+                            Modifier.fillMaxSize(),
+                            circular = true,
+                            deferInSeamlessLite = false,
+                            fadeInOnLoad = true,
+                            requestSizePx = 768,
+                            placeholderColor = Color.White.copy(alpha = 0.08f),
+                        )
                     } else {
                         Text(
                             (topSong?.song?.title ?: topArtist?.name ?: "♪").take(1),
@@ -659,6 +652,36 @@ private fun StatsPersonaHeroCard(
                     )
                 }
             }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .then(reportSeamlessTrigger?.modifier ?: Modifier)
+                    .background(white.copy(alpha = 0.18f))
+                    .border(0.8.dp, white.copy(alpha = 0.24f), CircleShape)
+                    .clickable { reportSeamlessTrigger.runClick(onOpenReport) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "查看${copy.title}",
+                    color = white,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "进入报告 →",
+                    color = white.copy(alpha = 0.74f),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -717,7 +740,16 @@ private fun StatsArtworkBox(
         contentAlignment = Alignment.Center,
     ) {
         if (artwork.isNotBlank()) {
-            Artwork(artwork, Modifier.fillMaxSize(), circular = false)
+            Artwork(
+                highResArtworkUrl(artwork, 512),
+                Modifier.fillMaxSize(),
+                circular = false,
+                adaptIrregular = false,
+                deferInSeamlessLite = false,
+                fadeInOnLoad = true,
+                requestSizePx = 512,
+                placeholderColor = white.copy(alpha = 0.12f),
+            )
         } else {
             Text(fallbackText.ifBlank { "♪" }, color = white, fontSize = (size.value * 0.4f).sp, fontWeight = FontWeight.Bold)
         }
@@ -912,7 +944,16 @@ private fun OrbitAvatar(
         contentAlignment = Alignment.Center,
     ) {
         if (artist.artwork.isNotBlank()) {
-            Artwork(artist.artwork, Modifier.fillMaxSize(), circular = true)
+            Artwork(
+                highResArtworkUrl(artist.artwork, 512),
+                Modifier.fillMaxSize(),
+                circular = true,
+                adaptIrregular = false,
+                deferInSeamlessLite = false,
+                fadeInOnLoad = true,
+                requestSizePx = 512,
+                placeholderColor = white.copy(alpha = 0.12f),
+            )
         } else {
             Text(artist.name.take(1), color = white, fontSize = (size.value * 0.36f).sp, fontWeight = FontWeight.Black)
         }
@@ -958,7 +999,18 @@ private fun StatsSongRow(stat: ArchiveSongStat, rank: Int, onClick: () -> Unit) 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(46.dp).clip(RoundedCornerShape(13.dp)).background(colors.surfaceContainerHigh)) {
-            if (stat.song.artwork.isNotBlank()) Artwork(stat.song.artwork, Modifier.fillMaxSize(), circular = false)
+            if (stat.song.artwork.isNotBlank()) {
+                Artwork(
+                    highResArtworkUrl(stat.song.artwork, 512),
+                    Modifier.fillMaxSize(),
+                    circular = false,
+                    adaptIrregular = false,
+                    deferInSeamlessLite = false,
+                    fadeInOnLoad = true,
+                    requestSizePx = 512,
+                    placeholderColor = Color.White.copy(alpha = 0.08f),
+                )
+            }
             Box(
                 Modifier
                     .align(Alignment.BottomStart)
@@ -1013,7 +1065,16 @@ private fun StatsPlaylistCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (topPlaylist.artwork.isNotBlank()) {
-                        Artwork(topPlaylist.artwork, Modifier.fillMaxSize(), circular = false)
+                        Artwork(
+                            highResArtworkUrl(topPlaylist.artwork, 768),
+                            Modifier.fillMaxSize(),
+                            circular = false,
+                            adaptIrregular = false,
+                            deferInSeamlessLite = false,
+                            fadeInOnLoad = true,
+                            requestSizePx = 768,
+                            placeholderColor = colors.primary.copy(alpha = 0.12f),
+                        )
                     } else {
                         Box(
                             Modifier.fillMaxSize().background(colors.primary.copy(alpha = 0.12f)),
@@ -1048,7 +1109,16 @@ private fun StatsPlaylistCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (topAlbum.artwork.isNotBlank()) {
-                        Artwork(topAlbum.artwork, Modifier.fillMaxSize(), circular = false)
+                        Artwork(
+                            highResArtworkUrl(topAlbum.artwork, 768),
+                            Modifier.fillMaxSize(),
+                            circular = false,
+                            adaptIrregular = false,
+                            deferInSeamlessLite = false,
+                            fadeInOnLoad = true,
+                            requestSizePx = 768,
+                            placeholderColor = colors.primary.copy(alpha = 0.12f),
+                        )
                     } else {
                         Box(
                             Modifier.fillMaxSize().background(colors.primary.copy(alpha = 0.12f)),

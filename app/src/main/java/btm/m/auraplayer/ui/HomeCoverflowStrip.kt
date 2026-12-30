@@ -23,7 +23,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -38,7 +37,6 @@ import btm.m.auraplayer.data.CloudHomeItem
 import btm.m.auraplayer.data.CloudPlaylist
 import btm.m.auraplayer.data.Song
 import btm.m.auraplayer.ui.player.prefetchPlayerArtwork
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -527,11 +525,12 @@ private fun CoverflowSongCard(
             .clip(CoverflowCardShape)
             .background(MiuixTheme.colorScheme.surfaceContainer),
     ) {
-        AsyncImage(
-            model = song.artwork,
-            contentDescription = song.title,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop,
+        Artwork(
+            song.artwork,
+            Modifier.fillMaxSize(),
+            cornerRadius = 22.dp,
+            adaptIrregular = false,
+            requestSizePx = PlaylistCoverRequestPx,
         )
         CoverflowBottomScrim()
         Column(

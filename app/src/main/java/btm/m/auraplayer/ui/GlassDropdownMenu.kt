@@ -28,9 +28,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +62,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -223,27 +226,40 @@ fun GlassDropdownMenu(
                     animationSpec = m3ExpressiveSpatialSpring(),
                     label = "m3eDropdownChevron",
                 )
+                // 摘要始终放在标题下方；右侧只保留松手后的短值胶囊/箭头，
+                // 避免完整摘要挤进 trailing 后把标题列压成竖排（设置-云端音源显示错乱）。
+                val endValue = selectedSummary.takeIf { showValueOnEnd && !it.isNullOrBlank() }
                 MaterialExpressivePreferenceRow(
                     title = title,
-                    summary = selectedSummary.takeUnless { showValueOnEnd },
+                    summary = selectedSummary,
                     enabled = available,
                     onClick = { if (available) expanded.value = !expanded.value },
                     trailing = {
                         Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(scheme.secondaryContainer.copy(alpha = alpha))
-                                .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                .then(
+                                    if (endValue != null) {
+                                        Modifier
+                                            .clip(CircleShape)
+                                            .background(scheme.secondaryContainer.copy(alpha = alpha))
+                                            .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                                    } else {
+                                        Modifier.padding(end = 2.dp)
+                                    }
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (selectedSummary != null) {
+                            if (endValue != null) {
                                 Text(
-                                    text = selectedSummary,
+                                    text = endValue,
                                     color = scheme.onSecondaryContainer.copy(alpha = alpha),
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 104.dp),
                                 )
-                                Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(3.dp))
                             }
                             Image(
                                 imageVector = MaterialExpandMoreIcon,
@@ -251,7 +267,9 @@ fun GlassDropdownMenu(
                                 modifier = Modifier
                                     .size(18.dp)
                                     .graphicsLayer { rotationZ = chevronRotation },
-                                colorFilter = ColorFilter.tint(scheme.onSecondaryContainer.copy(alpha = alpha)),
+                                colorFilter = ColorFilter.tint(
+                                    (if (endValue != null) scheme.onSecondaryContainer else scheme.onSurfaceVariant).copy(alpha = alpha)
+                                ),
                             )
                         }
                     },
@@ -439,6 +457,11 @@ internal fun GlassDropdownPopup(
     val fraction = remember { Animatable(0f) }
     val alpha = remember { Animatable(0f) }
     var hostVisible by remember { mutableStateOf(false) }
+    // 毛玻璃首帧需要编译运行时着色器 / 录制 backdrop，可能比普通背景晚 1~2 帧；
+    // 如果从 show=true 就开始跑 spring，首帧还没画出来动画已经过半，观感就是「没有展开动效」。
+    // 因此等弹层真正完成首次布局后再从 0 开始播放入场动画。
+    var surfacePlaced by remember { mutableStateOf(false) }
+    val reducedMotion = LocalReduceMotion.current || AuraMotion.reduced
     val currentDismiss by rememberUpdatedState(onDismiss)
     val currentBack by rememberUpdatedState(onBack)
     val currentDismissFinished by rememberUpdatedState(onDismissFinished)
@@ -449,24 +472,48 @@ internal fun GlassDropdownPopup(
     LaunchedEffect(show) {
         if (show) {
             hostVisible = true
-            launch {
-                fraction.animateTo(
-                    1f,
-                    spring(dampingRatio = .78f, stiffness = 232f, visibilityThreshold = .0001f),
-                )
-            }
-            launch { alpha.animateTo(1f, tween(120)) }
+            // 上一次收起还没结束时再次打开：弹层仍在树上，直接重新播放动画；
+            // 否则等待新弹层完成首次布局回调。
+            surfacePlaced = popupSize != IntSize.Zero
         } else if (hostVisible) {
-            launch {
-                fraction.animateTo(
-                    0f,
-                    spring(dampingRatio = .78f, stiffness = 400f, visibilityThreshold = .0001f),
-                )
+            if (reducedMotion) {
+                fraction.snapTo(0f)
+                alpha.snapTo(0f)
+            } else {
+                val scaleJob = launch {
+                    fraction.animateTo(
+                        0f,
+                        spring(dampingRatio = .82f, stiffness = 420f, visibilityThreshold = .0001f),
+                    )
+                }
+                val alphaJob = launch { alpha.animateTo(0f, AuraMotion.scaledTween(260)) }
+                scaleJob.join()
+                alphaJob.join()
             }
-            alpha.animateTo(0f, AuraMotion.scaledTween(320))
             fraction.snapTo(0f)
+            surfacePlaced = false
             hostVisible = false
+            popupSize = IntSize.Zero
             currentDismissFinished?.invoke()
+        }
+    }
+
+    LaunchedEffect(show, surfacePlaced) {
+        if (show && surfacePlaced) {
+            fraction.snapTo(0f)
+            alpha.snapTo(0f)
+            if (reducedMotion) {
+                fraction.snapTo(1f)
+                alpha.snapTo(1f)
+            } else {
+                launch {
+                    fraction.animateTo(
+                        1f,
+                        spring(dampingRatio = .76f, stiffness = 260f, visibilityThreshold = .0001f),
+                    )
+                }
+                launch { alpha.animateTo(1f, tween(150)) }
+            }
         }
     }
 
@@ -508,6 +555,17 @@ internal fun GlassDropdownPopup(
         popupContentSize = popupSize,
     )
 
+    // PopupLayout(renderInRootScaffold = true) 会把弹层挂到根 Scaffold 子树，
+    // 那里拿不到页面内提供的 UI 风格/材质/调色板；先在外层捕获再显式传进弹层，
+    // 否则 Material 风格的下拉（如「定时关闭」）会退回默认 HYPER 分支，出现灰底蓝字蓝勾。
+    val popupUiStyle = LocalAppUiStyle.current
+    val popupGlassMaterial = LocalAppGlassMaterial.current
+    val popupOneUiPalette = LocalAuraOneUiPalette.current
+    val popupDialogBackdrop = LocalDialogBackdrop.current
+    val popupAdvancedMaterial = LocalAdvancedMaterialEnabled.current
+    val popupReducedMotion = LocalReduceMotion.current
+    val popupSeamlessLiteChrome = LocalSeamlessLiteChrome.current
+
     MiuixPopupUtils.Companion.PopupLayout(
         visible = remember(hostVisible) { mutableStateOf(hostVisible) }.also { it.value = hostVisible },
         enableWindowDim = false,
@@ -516,6 +574,15 @@ internal fun GlassDropdownPopup(
         exitTransition = androidx.compose.animation.ExitTransition.None,
         renderInRootScaffold = true,
     ) {
+        CompositionLocalProvider(
+            LocalAppUiStyle provides popupUiStyle,
+            LocalAppGlassMaterial provides popupGlassMaterial,
+            LocalAuraOneUiPalette provides popupOneUiPalette,
+            LocalDialogBackdrop provides popupDialogBackdrop,
+            LocalAdvancedMaterialEnabled provides popupAdvancedMaterial,
+            LocalReduceMotion provides popupReducedMotion,
+            LocalSeamlessLiteChrome provides popupSeamlessLiteChrome,
+        ) {
         BackHandler(enabled = show) { (currentBack ?: currentDismiss)() }
         Box(Modifier.fillMaxSize()) {
             Layout(
@@ -525,6 +592,7 @@ internal fun GlassDropdownPopup(
                         alpha = alpha.value,
                         backdrop = backdrop,
                         onSizeChanged = { popupSize = it },
+                        onSurfacePlaced = { if (!surfacePlaced) surfacePlaced = true },
                         growUpward = growUpward,
                     ) {
                         if (content != null) content() else GlassDropdownEntries(entries, dropdownColors) { entryIndex, itemIndex ->
@@ -600,6 +668,7 @@ internal fun GlassDropdownPopup(
                 }
             }
         }
+        }
     }
 }
 
@@ -609,37 +678,12 @@ private fun GlassPopupSurface(
     alpha: Float,
     backdrop: Backdrop?,
     onSizeChanged: (IntSize) -> Unit,
+    onSurfacePlaced: () -> Unit = {},
     growUpward: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     // 菜单向上展开时必须从底边生长，否则会先在上方完整出现再“掉”下来。
     val surfaceOrigin = if (growUpward) TransformOrigin(.5f, 1f) else TransformOrigin(.5f, 0f)
-    val uiStyle = LocalAppUiStyle.current
-    if (uiStyle == AppUiStyle.MATERIAL) {
-        val scheme = rememberActiveExpressiveScheme()
-        val m3Shape = RoundedCornerShape(24.dp)
-        val container = if (scheme.dark) scheme.surfaceContainerHigh else scheme.surfaceContainerLow
-        Box(Modifier.onGloballyPositioned { onSizeChanged(it.size) }.padding(GlassMenuShadowPadding)) {
-            Box(
-                Modifier
-                    .sizeIn(minWidth = 200.dp)
-                    .graphicsLayer {
-                        val scale = .88f + .12f * fraction
-                        scaleX = scale
-                        scaleY = scale
-                        this.alpha = alpha
-                        transformOrigin = surfaceOrigin
-                    }
-                    .shadow(12.dp, m3Shape, clip = false)
-                    .clip(m3Shape)
-                    .background(container, m3Shape)
-                    .border(BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = if (scheme.dark) .28f else .18f)), m3Shape),
-            ) {
-                content()
-            }
-        }
-        return
-    }
     val surface = MiuixTheme.colorScheme.surfaceContainer
     val isLightTheme = surface.luminance() > .5f
     val tint = (if (isLightTheme) Color(0xFFF8F8F8) else surface).copy(alpha = .80f)
@@ -662,22 +706,35 @@ private fun GlassPopupSurface(
     // Report the full popup bounds (including the shadow inset) to the position
     // provider. Reporting only the inner glass surface makes Miuix position the
     // popup as if it were shorter, leaving roughly one preference row of gap.
-    Box(Modifier.onGloballyPositioned { onSizeChanged(it.size) }.padding(GlassMenuShadowPadding)) {
+    Box(
+        Modifier
+            .onGloballyPositioned {
+                onSizeChanged(it.size)
+                onSurfacePlaced()
+            }
+            .padding(GlassMenuShadowPadding),
+    ) {
+        // 把缩放/透明度动效放在玻璃节点外层的独立图层上，让整个毛玻璃（含 backdrop 阴影、
+        // 离屏合成层）作为一张已经画好的纹理参与缩放，避免材质内部图层吞掉外层变换。
         Box(
-            Modifier
-                .sizeIn(minWidth = DropdownDefaults.MinWidth)
-                .graphicsLayer {
-                    val scale = .24f + .76f * fraction
-                    scaleX = scale
-                    scaleY = scale
-                    this.alpha = alpha
-                    transformOrigin = surfaceOrigin
-                }
-                .glassMenuSurface(backdrop, shape)
-                .then(touchHighlight.gestureModifier)
-                .then(touchHighlight.modifier),
+            Modifier.graphicsLayer {
+                val scale = .24f + .76f * fraction
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+                translationY = (1f - fraction) * (if (growUpward) 12f else -12f).dp.toPx()
+                transformOrigin = surfaceOrigin
+            },
         ) {
-            content()
+            Box(
+                Modifier
+                    .sizeIn(minWidth = DropdownDefaults.MinWidth)
+                    .glassMenuSurface(backdrop, shape)
+                    .then(touchHighlight.gestureModifier)
+                    .then(touchHighlight.modifier),
+            ) {
+                content()
+            }
         }
     }
 }
@@ -688,93 +745,83 @@ private fun GlassDropdownEntries(
     colors: DropdownColors,
     onItemClick: (Int, Int) -> Unit,
 ) {
-    if (LocalAppUiStyle.current == AppUiStyle.MATERIAL) {
-        val scheme = rememberActiveExpressiveScheme()
-        val itemSurface = if (scheme.dark) scheme.surfaceContainerHighest else scheme.surfaceContainer
-        ListPopupColumn {
-            entries.forEachIndexed { entryIndex, entry ->
-                entry.items.forEachIndexed { itemIndex, item ->
-                    val enabled = entry.enabled && item.enabled
-                    val selected = item.selected
-                    val isFirst = itemIndex == 0
-                    val isLast = itemIndex == entry.items.lastIndex
-                    val outerTop = if (isFirst && entryIndex == 0) 6.dp else 1.5.dp
-                    val outerBottom = if (isLast && entryIndex == entries.lastIndex) 6.dp else 1.5.dp
-                    val itemShape = when {
-                        isFirst && isLast -> RoundedCornerShape(18.dp)
-                        isFirst -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
-                        isLast -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
-                        else -> RoundedCornerShape(6.dp)
+    // 所有主题统一样式：白色毛玻璃上的深色行文字，避免 Hyper / OneUI 深色主题下白字落在白玻璃上。
+    val scheme = rememberActiveExpressiveScheme()
+    val uiStyle = LocalAppUiStyle.current
+    val accent = when (uiStyle) {
+        AppUiStyle.MATERIAL -> scheme.primary
+        AppUiStyle.ONE -> Color(rememberActiveOneUiPalette().accentDeep)
+        else -> MiuixTheme.colorScheme.primary
+    }
+    val selectedTint = when {
+        uiStyle == AppUiStyle.MATERIAL && scheme.dark -> Color(0xFFE91E63)
+        accent.luminance() > 0.62f -> Color(0xFF0A84FF)
+        else -> accent
+    }
+    val glassInk = Color(0xFF17161C)
+    val glassSubInk = Color(0xFF66636F)
+    val itemSurface = Color.Transparent
+    ListPopupColumn {
+        entries.forEachIndexed { entryIndex, entry ->
+            entry.items.forEachIndexed { itemIndex, item ->
+                val enabled = entry.enabled && item.enabled
+                val selected = item.selected
+                val isFirst = itemIndex == 0
+                val isLast = itemIndex == entry.items.lastIndex
+                val outerTop = if (isFirst && entryIndex == 0) 6.dp else 1.5.dp
+                val outerBottom = if (isLast && entryIndex == entries.lastIndex) 6.dp else 1.5.dp
+                val itemShape = when {
+                    isFirst && isLast -> RoundedCornerShape(18.dp)
+                    isFirst -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+                    isLast -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+                    else -> RoundedCornerShape(6.dp)
+                }
+                val rowBg = if (selected) selectedTint.copy(alpha = 0.14f) else itemSurface
+                val rowFg = when {
+                    !enabled -> glassSubInk.copy(alpha = .45f)
+                    else -> glassInk
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 6.dp, top = outerTop, bottom = outerBottom)
+                        .defaultMinSize(minHeight = 46.dp)
+                        .clip(itemShape)
+                        .background(rowBg)
+                        .clickable(enabled = enabled) { onItemClick(entryIndex, itemIndex) }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    item.icon?.let { iconContent ->
+                        iconContent(Modifier.padding(end = 10.dp))
                     }
-                    val rowBg = if (selected) scheme.secondaryContainer else itemSurface
-                    val rowFg = when {
-                        !enabled -> scheme.onSurface.copy(alpha = .38f)
-                        selected -> scheme.onSecondaryContainer
-                        else -> scheme.onSurface
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 6.dp, end = 6.dp, top = outerTop, bottom = outerBottom)
-                            .defaultMinSize(minHeight = 46.dp)
-                            .clip(itemShape)
-                            .background(rowBg)
-                            .clickable(enabled = enabled) { onItemClick(entryIndex, itemIndex) }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        item.icon?.let { iconContent ->
-                            iconContent(Modifier.padding(end = 10.dp))
-                        }
-                        Text(
-                            text = item.text,
-                            color = rowFg,
-                            fontSize = 14.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (selected) {
-                            Spacer(Modifier.width(12.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(scheme.primary),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Canvas(Modifier.size(12.dp)) {
-                                    val stroke = 2.dp.toPx()
-                                    drawLine(scheme.onPrimary, Offset(size.width * .18f, size.height * .52f), Offset(size.width * .42f, size.height * .76f), strokeWidth = stroke, cap = StrokeCap.Round)
-                                    drawLine(scheme.onPrimary, Offset(size.width * .42f, size.height * .76f), Offset(size.width * .84f, size.height * .26f), strokeWidth = stroke, cap = StrokeCap.Round)
-                                }
+                    Text(
+                        text = item.text,
+                        color = rowFg,
+                        fontSize = 14.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (selected) {
+                        Spacer(Modifier.width(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(selectedTint),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Canvas(Modifier.size(12.dp)) {
+                                val stroke = 2.dp.toPx()
+                                drawLine(Color.White, Offset(size.width * .18f, size.height * .52f), Offset(size.width * .42f, size.height * .76f), strokeWidth = stroke, cap = StrokeCap.Round)
+                                drawLine(Color.White, Offset(size.width * .42f, size.height * .76f), Offset(size.width * .84f, size.height * .26f), strokeWidth = stroke, cap = StrokeCap.Round)
                             }
                         }
                     }
                 }
-                if (entryIndex != entries.lastIndex) {
-                    Spacer(Modifier.padding(vertical = 3.dp))
-                }
-            }
-        }
-        return
-    }
-    ListPopupColumn {
-        entries.forEachIndexed { entryIndex, entry ->
-            entry.items.forEachIndexed { itemIndex, item ->
-                DropdownImpl(
-                    item = item,
-                    optionSize = entry.items.size,
-                    isSelected = item.selected,
-                    index = itemIndex,
-                    dropdownColors = colors,
-                    enabled = entry.enabled && item.enabled,
-                    isFirst = entryIndex == 0 && itemIndex == 0,
-                    isLast = entryIndex == entries.lastIndex && itemIndex == entry.items.lastIndex,
-                    onSelectedIndexChange = { onItemClick(entryIndex, it) },
-                )
             }
             if (entryIndex != entries.lastIndex) {
-                HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), thickness = 1.5.dp)
+                Spacer(Modifier.padding(vertical = 3.dp))
             }
         }
     }

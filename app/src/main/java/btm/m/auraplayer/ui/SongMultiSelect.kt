@@ -745,6 +745,7 @@ internal fun BatchPlaylistPickerSheet(
 @Composable
 internal fun PlaylistToolbarMenu(
     model: AuraViewModel,
+    forceGlassButton: Boolean = false,
     isLocalUserPlaylist: Boolean,
     cloud: CloudPlaylistContent?,
     isDailyCollection: Boolean,
@@ -811,11 +812,16 @@ internal fun PlaylistToolbarMenu(
         ),
     )
     Box {
-        GlassToolbarIconButton(AuraMoreHorizontalIcon, tr("more", "更多")) {
-            if (pendingAction == null) {
-                if (menuOpen) dismiss() else menuOpen = true
-            }
-        }
+        GlassToolbarIconButton(
+            icon = AuraMoreHorizontalIcon,
+            description = tr("more", "更多"),
+            collapsedFraction = if (forceGlassButton) ({ 1f }) else LocalToolbarCollapsed.current,
+            onClick = {
+                if (pendingAction == null) {
+                    if (menuOpen) dismiss() else menuOpen = true
+                }
+            },
+        )
         GlassDropdownPopup(
             entries = emptyList(),
             show = menuOpen,

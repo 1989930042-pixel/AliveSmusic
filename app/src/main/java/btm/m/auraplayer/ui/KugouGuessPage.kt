@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import btm.m.auraplayer.AuraViewModel
+import btm.m.auraplayer.KUGOU_ROAMING_PROVIDER
 import btm.m.auraplayer.data.HeartbeatFeedMerge
 import btm.m.auraplayer.data.Song
 import kotlinx.coroutines.CancellationException
@@ -79,6 +80,9 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues, onLogi
     var loadingMore by remember { mutableStateOf(false) }
     var moreFailed by remember { mutableStateOf(false) }
     val songs = remember(model.kugouGuessSongs, extraSongs) { model.kugouGuessSongs + extraSongs }
+    LaunchedEffect(model.kugouLoggedIn) {
+        if (model.kugouFmPreviewSong == null) model.refreshKugouFmPreview()
+    }
     val loadMore: () -> Unit = {
         if (!loadingMore && !moreFailed && !refreshing && !model.kugouGuessLoading && songs.isNotEmpty()) {
             loadingMore = true
@@ -149,6 +153,14 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues, onLogi
             loadMore()
         }
     }
+    val pageMargin = LocalAuraLayout.current.pageMargin
+    val railBleed = LocalRailContentInset.current
+    val fmHorizontalPadding = pageMargin + railBleed
+    // 与首页统一：列表只保留上下内距，FM 舞台按整屏宽度布局，其余内容自己补左右 pageMargin。
+    val listPadding = PaddingValues(
+        top = padding.calculateTopPadding(),
+        bottom = padding.calculateBottomPadding(),
+    )
     AuraBlurRevealHost(
         state = veil,
         modifier = Modifier.fillMaxSize(),
@@ -161,14 +173,17 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues, onLogi
         modifier = Modifier
             .fillMaxSize()
             .then(if (pageScroll != null) Modifier.nestedScroll(pageScroll.nestedScrollConnection) else Modifier),
-        contentPadding = padding,
+        contentPadding = listPadding,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         item("heartbeat_personal_fm_kugou") {
             PersonalFmHomeCardSection(
                 model = model,
-                horizontalPadding = 0.dp,
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp),
+                horizontalPadding = fmHorizontalPadding,
+                endPadding = pageMargin,
+                edgeFadeEnabled = true,
+                provider = KUGOU_ROAMING_PROVIDER,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 16.dp),
                 onLoginNeeded = onLogin,
             )
         }
@@ -176,7 +191,7 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues, onLogi
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp)
+                    .padding(horizontal = pageMargin)
                     .padding(bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
@@ -193,7 +208,7 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues, onLogi
         if (songs.isEmpty()) {
             item("guess_state") {
                 when {
-                    model.kugouGuessLoading -> SongListSkeleton(rows = 6, horizontalPadding = 18.dp)
+                    model.kugouGuessLoading -> SongListSkeleton(rows = 6, horizontalPadding = pageMargin)
                     else -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(
                             if (model.kugouGuessFailed) tr("heartbeat_failed", "获取心动推荐失败，点「换一批」重试")
@@ -205,15 +220,17 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues, onLogi
             }
         } else {
             itemsIndexed(songs, key = { index, song -> "guess-$index-${song.key}" }) { index, song ->
-                SongRow(
-                    song = song,
-                    model = model,
-                    onClick = { model.playFromListTap(songs, index) },
-                )
+                Box(Modifier.fillMaxWidth().padding(horizontal = pageMargin)) {
+                    SongRow(
+                        song = song,
+                        model = model,
+                        onClick = { model.playFromListTap(songs, index) },
+                    )
+                }
             }
             item("guess_more") {
                 when {
-                    loadingMore -> SongListSkeleton(rows = 2, horizontalPadding = 18.dp)
+                    loadingMore -> SongListSkeleton(rows = 2, horizontalPadding = pageMargin)
                     moreFailed -> Box(
                         Modifier.fillMaxWidth().padding(vertical = 16.dp),
                         contentAlignment = Alignment.Center,

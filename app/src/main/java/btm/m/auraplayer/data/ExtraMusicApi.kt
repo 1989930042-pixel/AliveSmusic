@@ -2,6 +2,8 @@ package btm.m.auraplayer.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
+import java.io.File
 import java.util.Base64
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -13,12 +15,20 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
 
 internal const val PROVIDER_SODA = "soda"
 internal const val PROVIDER_BODIAN = "bodian"
 internal const val PROVIDER_KUWO = "kuwo"
+/** 汽水 passport 网页接口使用的官方 PC 客户端 UA（对齐 myMusic 最新纯 HTTP 登录通道）。 */
+internal const val SODA_PASSPORT_USER_AGENT = "LunaPC/3.0.0(290101097)"
+/** 汽水 PC 端取流 / 加密音频下载使用的客户端 UA（与 Luna PC 业务接口保持一致）。 */
+internal const val SODA_PLAYER_USER_AGENT = "LunaPC/3.7.0(452316191)"
 internal val EXTRA_MUSIC_PROVIDERS = listOf(PROVIDER_SODA, PROVIDER_BODIAN, PROVIDER_KUWO)
 
 internal fun isExtraMusicProvider(provider: String?): Boolean = provider in EXTRA_MUSIC_PROVIDERS
@@ -30,6 +40,10 @@ data class ExtraAccount(
     val avatar: String,
     val session: String,
     val likedId: String = "",
+    /** 账号会员档位文案，如 VIP / SVIP；空串表示未识别或无会员。 */
+    val vipLabel: String = "",
+    /** 会员到期时间（毫秒），0 表示未知/无。 */
+    val vipExpireAt: Long = 0L,
 )
 
 data class ExtraHomeSongSection(val id: String, val title: String, val songs: List<Song>)
@@ -39,12 +53,43 @@ data class ExtraHome(
     val playlists: List<ExtraHomePlaylistSection> = emptyList(),
 )
 
+/** 扩展音源首页在「首页排序 / 逐卡片 CoverFlow / 隐藏」里使用的一个分区。 */
+data class ExtraHomeSectionRef(
+    val layoutId: String,
+    val title: String,
+    val songSection: ExtraHomeSongSection? = null,
+    val playlistSection: ExtraHomePlaylistSection? = null,
+) {
+    val itemCount: Int get() = songSection?.songs?.size ?: playlistSection?.items?.size ?: 0
+}
+
+internal fun ExtraHome.sectionRefs(): List<ExtraHomeSectionRef> =
+    songs.map { ExtraHomeSectionRef("song:${it.id}", it.title.ifBlank { "推荐歌曲" }, songSection = it) } +
+        playlists.map { ExtraHomeSectionRef("playlist:${it.id}", it.title.ifBlank { "推荐歌单" }, playlistSection = it) }
+
+internal fun ExtraHome.layoutIdOrder(): List<String> = sectionRefs().map { it.layoutId }
+
+internal fun ExtraHome.sectionTitleFor(layoutId: String): String =
+    sectionRefs().firstOrNull { it.layoutId == layoutId }?.title.orEmpty()
+
+/** 按用户保存的顺序和隐藏集合排列首页分区；隐藏项不返回，未记录的动态分区按接口原顺序追加。 */
+internal fun ExtraHome.applyLayout(layout: HomeSectionLayoutConfig, target: HomeSectionTarget): List<ExtraHomeSectionRef> {
+    val refs = sectionRefs()
+    val available = refs.map { it.layoutId }
+    val normalized = layout.normalized(target, available)
+    val order = normalized.order + available.filter { it !in normalized.order }
+    val byId = refs.associateBy { it.layoutId }
+    return order.mapNotNull { id -> byId[id] }.filter { it.layoutId !in normalized.hidden }
+}
+
 data class ExtraQr(
     val provider: String,
     val token: String,
     val imageBase64: String = "",
     val url: String = "",
     val extra: String = "",
+    /** 服务端返回的扫码提示文案，例如「请使用「抖音 APP」扫码验证」。 */
+    val hint: String = "",
 )
 
 sealed interface ExtraLoginPoll {
@@ -52,8 +97,59 @@ sealed interface ExtraLoginPoll {
     data object Scanned : ExtraLoginPoll
     data object Expired : ExtraLoginPoll
     data class Confirmed(val account: ExtraAccount) : ExtraLoginPoll
+    /** 手机已确认，正在同步登录 Cookie / 校验账号资料。 */
+    data object Confirming : ExtraLoginPoll
     data class Failed(val message: String) : ExtraLoginPoll
+    /** 服务端要求二次验证（如汽水 2046），需要用户按文案完成验证后重新取码。 */
+    data class Verification(val message: String, val url: String = "") : ExtraLoginPoll
+    /** 触发临时限流（如汽水 7 号），应冷却后继续轮询。 */
+    data class RateLimited(val message: String, val retryAfterSeconds: Int = 10) : ExtraLoginPoll
 }
+
+/** 汽水音乐「VIP天天送」任务中心状态（全部来自服务端）。 */
+data class SodaWelfareInfo(
+    val statusCode: Int = -1,
+    val statusMsg: String = "",
+    val entranceAuthorized: Boolean = true,
+    val activityActive: Boolean = false,
+    val activityStartDate: String = "",
+    val activityEndDate: String = "",
+    val appliedCount: Int = 0,
+    val latestApplyDate: String = "",
+    val todayClaimed: Boolean = false,
+    val pendingDays: Int = 0,
+    val rulesTitle: String = "",
+    val rules: String = "",
+    val taskMinutes: List<Int> = emptyList(),
+    val tasksFinished: Int = 0,
+    val vipActive: Boolean = false,
+    val vipType: String = "",
+    val vipExpireAt: Long = 0L,
+) {
+    val notLoggedIn: Boolean get() = statusCode == 1000003
+    val ok: Boolean get() = statusCode == 0
+    val claimable: Boolean get() = ok && entranceAuthorized && activityActive && !todayClaimed
+    val activityPeriod: String
+        get() = when {
+            activityStartDate.isNotBlank() && activityEndDate.isNotBlank() -> "$activityStartDate ~ $activityEndDate"
+            activityActive -> "活动进行中"
+            else -> ""
+        }
+    val vipLabel: String
+        get() = when {
+            !vipActive -> "无 VIP"
+            vipType.equals("free_vip", true) -> "免费 VIP"
+            vipType.equals("svip", true) -> "SVIP"
+            vipType.isNotBlank() -> vipType.uppercase()
+            else -> "VIP"
+        }
+}
+
+data class SodaApplyFreeVipResult(
+    val success: Boolean,
+    val message: String,
+    val applyStatus: Int? = null,
+)
 
 internal fun extraProviderLabel(provider: String): String = when (provider) {
     PROVIDER_SODA -> "汽水音乐"
@@ -77,6 +173,123 @@ private fun bodyText(response: okhttp3.Response): String = response.body?.string
  * 协议实现参考 Tingchuan-Standard（汽水 PC 端、波点 bd-api、酷我移动/网页端），
  * 数据层只保留 AliveSmusic 当前架构需要的搜索、首页、榜单歌单、取流、歌词与扫码登录。
  */
+internal data class SodaPlayCandidate(
+    val url: String,
+    val backupUrl: String = "",
+    val quality: String = "",
+    val bitrate: Long = 0L,
+    val size: Long = 0L,
+    val playAuth: String = "",
+)
+
+internal fun sodaQualityRank(quality: String, bitrate: Long): Int {
+    val q = quality.lowercase()
+    if (q.contains("lossless") || q.contains("flac") || q.contains("hi_res") ||
+        q.contains("hires") || q == "hi-res") return 100
+    if (q.contains("spatial") || q.contains("highest") || q.contains("atmos")) return 90
+    if (q.contains("higher") || q.contains("exhigh") || q.contains("320")) return 80
+    if (q.contains("medium") || q.contains("standard") || q.contains("128")) return 40
+    if (bitrate >= 900_000L) return 100
+    if (bitrate >= 300_000L) return 90
+    if (bitrate >= 200_000L) return 80
+    if (bitrate >= 100_000L) return 40
+    return 20
+}
+
+private fun sodaFirstString(vararg values: String?): String =
+    values.firstOrNull { !it.isNullOrBlank() }.orEmpty()
+
+internal fun sodaPlayCandidatesFromRoot(root: JSONObject?): List<SodaPlayCandidate> {
+    if (root == null) return emptyList()
+    val arrays = listOfNotNull(
+        root.optJSONArray("video_list"),
+        root.optJSONArray("VideoList"),
+        root.optJSONArray("play_info_list"),
+        root.optJSONArray("PlayInfoList"),
+        root.optJSONObject("data")?.optJSONArray("video_list"),
+        root.optJSONObject("data")?.optJSONArray("play_info_list"),
+        root.optJSONObject("data")?.optJSONArray("PlayInfoList"),
+        root.optJSONObject("Result")?.optJSONObject("Data")?.optJSONArray("PlayInfoList"),
+        root.optJSONObject("result")?.optJSONObject("data")?.optJSONArray("play_info_list"),
+    )
+    val list = arrays.firstOrNull { it.length() > 0 } ?: return emptyList()
+    val out = ArrayList<SodaPlayCandidate>(list.length())
+    for (i in 0 until list.length()) {
+        val item = list.optJSONObject(i) ?: continue
+        val meta = item.optJSONObject("video_meta") ?: item.optJSONObject("VideoMeta") ?: JSONObject()
+        val enc = item.optJSONObject("encrypt_info") ?: item.optJSONObject("EncryptInfo") ?: JSONObject()
+        val main = sodaFirstString(
+            item.optString("MainPlayUrl"),
+            item.optString("main_play_url"),
+            item.optString("main_url"),
+            item.optString("MainUrl"),
+            item.optString("BackupPlayUrl"),
+            item.optString("backup_play_url"),
+            item.optString("backup_url"),
+        )
+        if (main.isBlank()) continue
+        val backup = sodaFirstString(
+            item.optString("BackupPlayUrl"),
+            item.optString("backup_play_url"),
+            item.optString("backup_url"),
+        )
+        val quality = sodaFirstString(
+            meta.optString("quality"),
+            item.optString("Quality"),
+            item.optString("quality"),
+        )
+        val bitrate = meta.optLong("bitrate").takeIf { it > 0L }
+            ?: meta.optLong("real_bitrate").takeIf { it > 0L }
+            ?: item.optLong("Bitrate").takeIf { it > 0L }
+            ?: item.optLong("bitrate")
+        val size = meta.optLong("size").takeIf { it > 0L }
+            ?: item.optLong("Size").takeIf { it > 0L }
+            ?: item.optLong("size")
+        val playAuth = sodaFirstString(
+            enc.optString("spade_a"),
+            item.optString("PlayAuth"),
+            item.optString("play_auth"),
+            item.optString("PlayAuthToken"),
+            item.optString("spade_a"),
+        )
+        out.add(SodaPlayCandidate(main, backup, quality, bitrate, size, playAuth))
+    }
+    return out
+}
+
+internal fun sodaPlayCandidatesFromVideoModel(videoModel: Any?): List<SodaPlayCandidate> = when (videoModel) {
+    is JSONObject -> sodaPlayCandidatesFromRoot(videoModel)
+    is String -> if (videoModel.isBlank()) emptyList() else runCatching {
+        sodaPlayCandidatesFromRoot(JSONObject(videoModel))
+    }.getOrDefault(emptyList())
+    else -> emptyList()
+}
+
+internal fun sodaTrackPlayerJson(payload: JSONObject?): JSONObject? {
+    payload ?: return null
+    return payload.optJSONObject("track_player")
+        ?: payload.optJSONObject("trackPlayer")
+        ?: payload.optJSONObject("data")?.optJSONObject("track_player")
+        ?: payload.optJSONObject("data")?.optJSONObject("trackPlayer")
+}
+
+internal fun sodaOrderPlayCandidates(candidates: List<SodaPlayCandidate>, level: String): List<SodaPlayCandidate> {
+    if (candidates.isEmpty()) return emptyList()
+    val sorted = candidates.sortedWith(
+        compareByDescending<SodaPlayCandidate> { sodaQualityRank(it.quality, it.bitrate) }
+            .thenByDescending { it.size },
+    )
+    val wanted = when (level) {
+        "flac", "lossless", "hires", "master" -> 100
+        "320", "higher", "exhigh" -> 80
+        else -> 40
+    }
+    val selected = if (wanted >= 100) sorted.first() else {
+        sorted.firstOrNull { sodaQualityRank(it.quality, it.bitrate) <= wanted } ?: sorted.last()
+    }
+    return listOf(selected) + sorted.filterNot { it === selected }
+}
+
 internal object ExtraMusicApi {
     @Volatile private var appContext: Context? = null
     @Volatile private var boundContext: Context? = null
@@ -96,6 +309,17 @@ internal object ExtraMusicApi {
             .build()
     }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val sodaAudioClient: OkHttpClient by lazy {
+        CloudHttpClient.api.newBuilder()
+            .callTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            // CloudHttpClient.api 默认关闭重定向；播放信息/音频 CDN 会 302，必须跟随。
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     private val homeCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, ExtraHome>>()
     private val catalogCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<CloudPlaylist>>>()
@@ -116,7 +340,7 @@ internal object ExtraMusicApi {
         testPrefs = prefs
     }
 
-    private fun context(): Context = boundContext ?: appContext ?: throw IllegalStateException("ExtraMusicApi not bound")
+    internal fun context(): Context = boundContext ?: appContext ?: throw IllegalStateException("ExtraMusicApi not bound")
 
     private fun prefs(): SharedPreferences =
         testPrefs ?: context().getSharedPreferences("aura.cloud", Context.MODE_PRIVATE)
@@ -287,7 +511,7 @@ internal object ExtraMusicApi {
             else -> "128"
         }
         return when (provider) {
-            PROVIDER_SODA -> sodaAudio(id)
+            PROVIDER_SODA -> sodaAudio(id, normalized)
             PROVIDER_BODIAN -> bodianAudio(id, normalized)
             PROVIDER_KUWO -> kuwoAudio(id, normalized)
             else -> null
@@ -331,15 +555,33 @@ internal object ExtraMusicApi {
 
     private data class SodaDevice(val deviceId: String, val installId: String, val cookie: String)
 
+    private val sodaRandom = SecureRandom()
+
+    private fun validSodaDeviceId(value: String): Boolean = value.matches(Regex("[1-9][0-9]{9,23}"))
+
+    private fun newSodaDeviceId(length: Int): String = buildString {
+        append(('1'.code + sodaRandom.nextInt(8)).toChar())
+        repeat(length - 1) { append(('0'.code + sodaRandom.nextInt(10)).toChar()) }
+    }
+
+    /** 护照设备身份跨登录持久化；没有或损坏时才生成新的 16/15 位数字身份。 */
+    private fun ensureSodaDeviceIdentity(): Pair<String, String> {
+        val p = prefs()
+        var did = p.getString("extra.soda.did", "").orEmpty().trim()
+        var iid = p.getString("extra.soda.iid", "").orEmpty().trim()
+        if (!validSodaDeviceId(did) || !validSodaDeviceId(iid)) {
+            did = newSodaDeviceId(16)
+            iid = newSodaDeviceId(15)
+            p.edit().putString("extra.soda.did", did).putString("extra.soda.iid", iid)
+                .putString("extra.soda.cookie", "").apply()
+        }
+        return did to iid
+    }
+
     private fun sodaDevice(): SodaDevice {
         val p = prefs()
-        val did = p.getString("extra.soda.did", "").orEmpty()
-        val iid = p.getString("extra.soda.iid", "").orEmpty()
-        return if (did.matches(Regex("[0-9]{10,24}")) && iid.matches(Regex("[0-9]{10,24}"))) {
-            SodaDevice(did, iid, p.getString("extra.soda.cookie", "").orEmpty())
-        } else {
-            SodaDevice("7293846150283746", "7293846150283747", "")
-        }
+        val (did, iid) = ensureSodaDeviceIdentity()
+        return SodaDevice(did, iid, p.getString("extra.soda.cookie", "").orEmpty())
     }
 
     private fun saveSodaDevice(device: SodaDevice) {
@@ -681,17 +923,174 @@ internal object ExtraMusicApi {
         return CloudPage(page, offset + page.size, offset + page.size < matches.size, matches.size)
     }
 
-    private fun sodaAudio(id: String): String? {
+    private fun sodaAudio(id: String, level: String = "128"): String? {
         if (!id.matches(Regex("[0-9]{8,24}"))) return null
+        val device = sodaDevice()
+        val cookie = accountSession(PROVIDER_SODA).orEmpty().ifBlank { device.cookie }.trim()
+        if (cookie.isNotBlank()) {
+            // 已登录（含 VIP）优先走 PC 端 track_v2：返回完整曲流（可能带 spade_a 加密），
+            // 不再依赖分享页的 60 秒试听/encrypt 拒绝逻辑。
+            val fromPc = runCatching { sodaPcTrackAudio(id, level, cookie, device) }
+                .onFailure { Log.w("AuraSoda", "PC track_v2 audio failed: ${it.message}") }
+                .getOrNull()
+            if (!fromPc.isNullOrBlank()) return fromPc
+        }
+        // 未登录或 PC 取流失败：回退分享页可解码的免费/试听流。
         val info = sodaTrackInfo(id) ?: return null
-        val duration = info.optDouble("duration", 0.0)
-        if (duration <= 0.0 || !duration.isFinite()) return null
+        return sodaAudioUrlFromInfo(info, ::cleanAvatar)
+    }
+
+    private fun sodaNormalizeMediaUrl(raw: String): String {
+        val value = raw.trim()
+        return when {
+            value.startsWith("//") -> "https:$value"
+            value.startsWith("http://") -> "https://" + value.removePrefix("http://")
+            value.startsWith("/") -> "https://api.qishui.com$value"
+            else -> value
+        }
+    }
+
+    private fun sodaPcGetJson(url: String, cookie: String): JSONObject? {
+        val normalized = sodaNormalizeMediaUrl(url)
+        if (!normalized.startsWith("https://")) return null
+        val builder = Request.Builder().url(normalized)
+            .header("Accept", "application/json")
+            .header("User-Agent", SODA_PLAYER_USER_AGENT)
+        if (cookie.isNotBlank()) builder.header("Cookie", cookie)
+        sodaAudioClient.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val text = bodyText(response)
+            if (text.isBlank()) return null
+            return runCatching { JSONObject(text) }.getOrNull()
+        }
+    }
+
+    private fun sodaPcTrackAudio(id: String, level: String, cookie: String, device: SodaDevice): String? {
+        val body = JSONObject()
+            .put("media_type", "track")
+            .put("queue_type", "search_one_track")
+            .put("scene_name", "search")
+            .put("track_id", id)
+        val payload = sodaPcRequest("/luna/pc/track_v2", cookie, device, body = body)
+        val player = sodaTrackPlayerJson(payload)
+        var candidates = sodaPlayCandidatesFromVideoModel(player?.opt("video_model") ?: player?.opt("videoModel"))
+        if (candidates.isEmpty()) {
+            val infoUrl = player?.optString("url_player_info").orEmpty().ifBlank {
+                player?.optString("urlPlayerInfo").orEmpty()
+            }.ifBlank {
+                payload.optJSONObject("data")?.optJSONObject("track_player")?.optString("url_player_info").orEmpty()
+            }
+            if (infoUrl.isNotBlank()) {
+                val playerInfo = runCatching { sodaPcGetJson(infoUrl, cookie) }.getOrNull()
+                candidates = sodaPlayCandidatesFromRoot(playerInfo)
+            }
+        }
+        if (candidates.isEmpty()) return null
+        for (candidate in sodaOrderPlayCandidates(candidates, level).take(3)) {
+            val resolved = runCatching { sodaResolveCandidate(id, candidate, cookie) }
+                .onFailure { Log.w("AuraSoda", "resolve candidate failed: ${it.message}") }
+                .getOrNull()
+            if (!resolved.isNullOrBlank()) return resolved
+        }
+        return null
+    }
+
+    private fun sodaResolveCandidate(id: String, candidate: SodaPlayCandidate, cookie: String): String? {
+        val direct = sodaNormalizeMediaUrl(candidate.url.ifBlank { candidate.backupUrl })
+        if (candidate.playAuth.isBlank()) {
+            return direct.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        }
+        val cacheDir = sodaCacheDir() ?: return null
+        val cached = sodaFindCachedAudio(cacheDir, id, candidate.quality)
+        val file = cached ?: run {
+            if (direct.isBlank()) return null
+            val encrypted = sodaDownloadBytes(direct, cookie)
+            val decrypted = SodaAudioDecryptor.decryptAudio(encrypted, candidate.playAuth)
+            val ext = if (decrypted.size >= 4 && decrypted[0] == 'f'.code.toByte() &&
+                decrypted[1] == 'L'.code.toByte() && decrypted[2] == 'a'.code.toByte() &&
+                decrypted[3] == 'C'.code.toByte()) "flac" else "m4a"
+            val target = File(cacheDir, sodaCacheFileName(id, candidate.quality, ext))
+            val tmp = File(cacheDir, target.name + ".tmp")
+            tmp.writeBytes(decrypted)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            pruneSodaAudioCache(cacheDir)
+            target
+        }
+        return SodaLocalAudioServer.urlFor(cacheDir, file)
+    }
+
+    private fun sodaDownloadBytes(url: String, cookie: String): ByteArray {
+        val builder = Request.Builder().url(url)
+            .header("User-Agent", SODA_PLAYER_USER_AGENT)
+        if (cookie.isNotBlank()) builder.header("Cookie", cookie)
+        sodaAudioClient.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("SODA_AUDIO_${response.code}")
+            val bytes = response.body?.bytes() ?: throw IOException("SODA_AUDIO_EMPTY")
+            if (bytes.size < 1024) throw IOException("SODA_AUDIO_SHORT")
+            if (bytes.size > 120 * 1024 * 1024) throw IOException("SODA_AUDIO_TOO_LARGE")
+            return bytes
+        }
+    }
+
+    private fun sodaCacheDir(): File? = runCatching {
+        context().cacheDir.resolve("soda_decrypted").apply { if (!exists()) mkdirs() }
+    }.getOrNull()
+
+    private fun sodaQualityKey(quality: String): String =
+        quality.lowercase().replace(Regex("[^a-z0-9]"), "").take(16).ifBlank { "audio" }
+
+    private fun sodaCacheFileName(id: String, quality: String, ext: String): String =
+        "soda_${id}_${sodaQualityKey(quality)}.$ext"
+
+    private fun sodaFindCachedAudio(dir: File, id: String, quality: String): File? {
+        val base = sodaCacheFileName(id, quality, "m4a").removeSuffix(".m4a")
+        return listOf(File(dir, "$base.m4a"), File(dir, "$base.flac")).firstOrNull {
+            it.isFile && it.length() > 64L * 1024L
+        }
+    }
+
+    private fun pruneSodaAudioCache(dir: File) {
+        runCatching {
+            val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }
+                ?.sortedByDescending { it.lastModified() } ?: return
+            var total = 0L
+            files.forEachIndexed { index, file ->
+                total += file.length()
+                if (index >= 24 || total > 320L * 1024 * 1024) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    /**
+     * 汽水分享页会为大部分歌曲返回免费的 60 秒试听片段（group_playable_level=pay，
+     * URL 本身就是 previewStart..previewEnd 的片段），此前把非 free 或 previewStart!=0 的歌曲全部拒绝，
+     * 导致绝大多数汽水歌曲永远解析不到 URL、播放卡在 0。这里接受可解码的完整曲与合法试听片段，
+     * 仅拒绝加密流、无版权/状态异常以及无效地址。
+     */
+    internal fun sodaAudioUrlFromInfo(
+        info: JSONObject,
+        normalizeUrl: (String) -> String = { raw ->
+            raw.trim().let { if (it.startsWith("//")) "https:$it" else if (it.startsWith("http://")) "https://" + it.removePrefix("http://") else it }
+        },
+    ): String? {
         if (info.optInt("status_code", -1) != 0 || !info.optBoolean("hasCopyright")) return null
         if (info.optBoolean("encrypt", true)) return null
-        if (info.optString("group_playable_level") != "free") return null
-        if (info.optDouble("previewStart", -1.0) != 0.0) return null
-        if (info.optDouble("previewEnd", 0.0) < duration - 0.05) return null
-        return cleanAvatar(info.optString("url")).takeIf { it.startsWith("https://") }
+        val duration = info.optDouble("duration", 0.0)
+        if (duration <= 0.0 || !duration.isFinite()) return null
+        val previewStart = info.optDouble("previewStart", 0.0)
+        val previewEnd = info.optDouble("previewEnd", duration)
+        val fullFree = info.optString("group_playable_level") == "free" &&
+            previewStart <= 0.05 && previewEnd >= duration - 0.05
+        val validPreview = previewStart.isFinite() && previewEnd.isFinite() &&
+            previewStart >= 0.0 && previewEnd > previewStart + 0.5
+        if (!fullFree && !validPreview) return null
+        return normalizeUrl(info.optString("url")).takeIf { it.startsWith("https://") }
     }
 
     private fun sodaLyrics(id: String): String? {
@@ -1138,22 +1537,25 @@ internal object ExtraMusicApi {
         return CloudPage(songs, next, songs.isNotEmpty() && (total?.let { next < it } ?: (rows.length() >= size)), total)
     }
 
+    private val kuwoPlaylistSigs = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun kuwoCloudListUrl(uid: String, sid: String, op: String, devid: String = kuwoDevId()): String {
+        val ttime = System.currentTimeMillis().toString()
+        // op 里的 &pid=&sig=&pn= 是协议的一部分，不能做 URL 编码；其余字段按普通 query 编码。
+        return "https://nplserver.kuwo.cn/pl.svc?op=$op&encode=utf-8&plat=pc&corp=kuwo" +
+            "&uid=${encode(uid)}&sid=${encode(sid)}&devid=${encode(devid)}" +
+            "&prod=${encode("MUSIC_9.6.0.0_UG1")}&ttime=$ttime&source=%20"
+    }
+
     private fun kuwoProfileAndPlaylists(session: String): List<CloudPlaylist> {
         val uid = session.substringBefore(':')
         val sid = session.substringAfter(':', "")
         if (uid.isBlank() || sid.isBlank()) return emptyList()
-        val url = "https://nplserver.kuwo.cn/pl.svc".toHttpUrlBuilder()
-            .addQueryParameter("encode", "utf-8").addQueryParameter("plat", "pc")
-            .addQueryParameter("corp", "kuwo").addQueryParameter("uid", uid)
-            .addQueryParameter("sid", sid).addQueryParameter("devid", "0")
-            .addQueryParameter("prod", "MUSIC_9.6.0.0_UG1")
-            .addQueryParameter("ttime", System.currentTimeMillis().toString())
-            .addQueryParameter("source", " ")
-            .addQueryParameter("op", "pl3_getuserlists")
-            .build().toString()
+        val url = kuwoCloudListUrl(uid, sid, "pl3_getuserlists")
         val req = Request.Builder().url(url).header("User-Agent", "kwmusic/9.6.0.0").build()
         val body = client.newCall(req).execute().use { if (it.isSuccessful) bodyText(it) else "" }
-        val json = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val json = parseLooseKuwoJson(body) ?: return emptyList()
+        if (json.optString("errcode", json.optInt("errcode", -1).toString()).toIntOrNull() != 0) return emptyList()
         val rows = json.optJSONObject("data")?.optJSONArray("plist") ?: json.optJSONArray("plist") ?: return emptyList()
         return (0 until rows.length()).mapNotNull { i ->
             val row = rows.optJSONObject(i) ?: return@mapNotNull null
@@ -1161,10 +1563,11 @@ internal object ExtraMusicApi {
             val liked = type.equals("MYFAVORITE", true)
             val name = row.str("title", "name", "dissname", "specialname")
             if (name.isBlank() && !liked) return@mapNotNull null
-            val id = row.str("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val id = row.str("id", "pid").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            kuwoPlaylistSigs[id] = row.str("sig", "sign")
             CloudPlaylist(
                 id = stableId("kuwo:own:$id"), name = name.ifBlank { "我喜欢" },
-                count = row.optString("musicnum").toIntOrNull() ?: 0,
+                count = row.optString("musicnum").ifBlank { row.optString("musicnum", row.optString("music_num")) }.toIntOrNull() ?: 0,
                 artwork = normalizeImage(row.str("pic", "img", "cover", "web_albumpic_short")),
                 specialType = if (liked) 5 else 0,
                 provider = PROVIDER_KUWO, remoteId = "own:$id",
@@ -1179,22 +1582,21 @@ internal object ExtraMusicApi {
         val uid = session.substringBefore(':')
         val sid = session.substringAfter(':', "")
         if (uid.isBlank() || sid.isBlank() || !id.matches(Regex("[0-9A-Za-z_-]{1,32}"))) return CloudPage(emptyList(), offset, false)
-        val url = "https://nplserver.kuwo.cn/pl.svc".toHttpUrlBuilder()
-            .addQueryParameter("encode", "utf-8").addQueryParameter("plat", "pc")
-            .addQueryParameter("corp", "kuwo").addQueryParameter("uid", uid)
-            .addQueryParameter("sid", sid).addQueryParameter("devid", "0")
-            .addQueryParameter("prod", "MUSIC_9.6.0.0_UG1")
-            .addQueryParameter("ttime", System.currentTimeMillis().toString())
-            .addQueryParameter("source", " ")
-            .addQueryParameter("op", "pl3_getlist").addQueryParameter("pid", id)
-            .addQueryParameter("sig", "0").addQueryParameter("pn", "0")
-            .build().toString()
+        var sig = kuwoPlaylistSigs[id]
+        if (sig == null) {
+            runCatching { kuwoProfileAndPlaylists(session) }
+            sig = kuwoPlaylistSigs[id].orEmpty()
+        }
+        val op = "pl3_getlist&pid=$id&sig=${sig.orEmpty()}&pn="
+        val url = kuwoCloudListUrl(uid, sid, op)
         val req = Request.Builder().url(url).header("User-Agent", "kwmusic/9.6.0.0").build()
         val body = client.newCall(req).execute().use { if (it.isSuccessful) bodyText(it) else "" }
-        val json = runCatching { JSONObject(body) }.getOrNull() ?: return CloudPage(emptyList(), offset, false)
+        val json = parseLooseKuwoJson(body) ?: return CloudPage(emptyList(), offset, false)
+        if (json.optString("errcode", json.optInt("errcode", -1).toString()).toIntOrNull() != 0) return CloudPage(emptyList(), offset, false)
         val rows = json.optJSONObject("info")?.optJSONArray("musiclist")
             ?: json.optJSONObject("data")?.optJSONObject("info")?.optJSONArray("musiclist")
             ?: json.optJSONObject("data")?.optJSONArray("musiclist")
+            ?: json.optJSONArray("musiclist")
             ?: return CloudPage(emptyList(), offset, false)
         val all = (0 until rows.length()).mapNotNull { i ->
             val row = rows.optJSONObject(i) ?: return@mapNotNull null
@@ -1268,8 +1670,8 @@ internal object ExtraMusicApi {
 
     // ───────────────────────── 扫码登录 ─────────────────────────
 
-    fun startLogin(provider: String): ExtraQr = when (provider) {
-        PROVIDER_SODA -> sodaQrCreate()
+    fun startLogin(provider: String, useWebSigner: Boolean = false): ExtraQr = when (provider) {
+        PROVIDER_SODA -> if (useWebSigner) sodaWebQrCreate() else sodaQrCreate()
         PROVIDER_BODIAN -> bodianQrCreate()
         PROVIDER_KUWO -> kuwoQrCreate()
         else -> throw IOException("UNSUPPORTED_PROVIDER")
@@ -1277,166 +1679,844 @@ internal object ExtraMusicApi {
 
     fun pollLogin(provider: String, qr: ExtraQr): ExtraLoginPoll = runCatching {
         when (provider) {
-            PROVIDER_SODA -> sodaQrPoll(qr)
+            PROVIDER_SODA -> {
+                val channel = runCatching { JSONObject(qr.extra).optString("channel") }.getOrNull()
+                if (channel == "web") sodaWebQrPoll(qr) else sodaQrPoll(qr)
+            }
             PROVIDER_BODIAN -> bodianQrPoll(qr)
             PROVIDER_KUWO -> kuwoQrPoll(qr)
             else -> ExtraLoginPoll.Failed("不支持的音源")
         }
     }.getOrElse { ExtraLoginPoll.Failed(it.message ?: "网络异常，请稍后重试") }
 
-    private fun sodaRegisterDevice(): SodaDevice {
-        val common = listOf("aid" to "386088", "channel" to "official", "os" to "Windows",
-            "os_version" to "Windows 10: 10.0", "device_platform" to "PC", "app_version" to "3.7.0")
-            .joinToString("&") { "${it.first}=${encode(it.second)}" }
-        val header = JSONObject()
-            .put("aid", 386088).put("channel", "official").put("os", "Windows")
-            .put("os_version", "Windows 10: 10.0").put("device_platform", "PC").put("app_version", "3.7.0")
-            .put("device_id", "").put("install_id", "").put("sdk_version", "1.0").put("sdk_version_code", 1)
-            .put("mc", "00:00:00:00:00:00").put("package", "com.soda.music").put("language", "zh-CN")
-            .put("device_model", "no detected").put("time_zone", "Asia/Shanghai").put("tz_name", "Asia/Shanghai")
-            .put("tz_offset", 0).put("resolution", "no detected").put("app_region", "cn").put("app_language", "zh-CN")
-            .put("display_name", "汽水音乐").put("pc_uuid", UUID.randomUUID().toString()).put("pc_serial", "")
-        val body = JSONObject().put("header", header).put("gen_time", System.currentTimeMillis()).put("magic_tag", "ss_app_log")
-        val req = Request.Builder().url("https://api.qishui.com/service/2/desktop/device_register/?$common")
-            .header("User-Agent", "LunaPC/3.7.0(official)").header("Content-Type", "application/json")
-            .post(body.toString().toRequestBody(jsonMedia)).build()
+    /** 结束扫码/取消登录时释放汽水隐藏 WebView 签名页。 */
+    fun closeLogin(provider: String) {
+        if (provider == PROVIDER_SODA) SodaWebSigner.close()
+    }
+
+    /** 导入已有会话：汽水用于绕过扫码频繁/二次验证，也支持从浏览器复制整段 Cookie。 */
+    fun importCookie(provider: String, rawCookie: String): ExtraAccount {
+        if (provider != PROVIDER_SODA) throw IOException("该音源暂不支持 Cookie 导入")
+        val cookie = normalizeCookieInput(rawCookie)
+        if (!hasSodaSession(cookie)) throw IOException("Cookie 中缺少 sessionid 等登录字段")
+        val saved = prefs()
+        val (did, iid) = ensureSodaDeviceIdentity()
+        val device = SodaDevice(did, iid, saved.getString("extra.soda.cookie", "").orEmpty())
+        val merged = mergeCookies(pruneSodaSessionCookies(device.cookie), cookie.split(';').map { it.trim() })
+        val account = sodaProfile(merged, device.copy(cookie = merged))
+        saveSodaSession(merged)
+        return account
+    }
+
+    fun sendKuwoSmsCode(mobile: String): String {
+        val normalized = mobile.trim()
+        if (!normalized.matches(Regex("1[0-9]{10}"))) throw IOException("请输入正确的 11 位手机号")
+        val plain = "mobile=$normalized&type=1${kuwoLoginTail()}"
+        val url = "http://pc.i.kuwo.cn/US_NEW/kuwo/send_sms?${kuwoLoginQuery(plain)}"
+        val json = runCatching { JSONObject(kuwoText(url)) }.getOrNull() ?: throw IOException("验证码发送响应无效")
+        val result = json.str("result")
+        val msg = json.str("msg", "message")
+        if (result.equals("succ", true)) return msg.ifBlank { "验证码已发送" }
+        throw IOException(msg.ifBlank { "验证码发送失败（$result）" })
+    }
+
+    fun loginKuwoSms(mobile: String, code: String): ExtraAccount {
+        val normalized = mobile.trim()
+        val smsCode = code.trim()
+        if (!normalized.matches(Regex("1[0-9]{10}"))) throw IOException("请输入正确的 11 位手机号")
+        if (!smsCode.matches(Regex("[0-9]{4,8}"))) throw IOException("请输入短信验证码")
+        val plain = "mobile=$normalized&code=$smsCode&tm=${System.currentTimeMillis() / 1000}${kuwoLoginTail()}"
+        val url = "http://pc.i.kuwo.cn/US_NEW/kuwo/login_sms?${kuwoLoginQuery(plain)}"
+        return parseKuwoLogin(kuwoText(url), "酷我短信登录")
+    }
+
+    fun loginKuwoPassword(username: String, password: String, captcha: String = ""): ExtraAccount {
+        val user = username.trim()
+        if (user.isBlank() || password.isBlank()) throw IOException("请输入账号和密码")
+        val plain = buildString {
+            append("username=").append(user).append("&password=").append(password).append("&loginType=1")
+            if (captcha.isNotBlank()) append("&code=").append(captcha.trim())
+            append(kuwoLoginTail())
+        }
+        val url = "http://pc.i.kuwo.cn/US_NEW/kuwo/login_kw?${kuwoLoginQuery(plain)}"
+        return parseKuwoLogin(kuwoText(url), "酷我账号登录")
+    }
+
+    /** 酷我会话自动续期；失败返回 null，由调用方保留原会话。 */
+    fun renewKuwoSession(session: String): ExtraAccount? {
+        val uid = session.substringBefore(':')
+        val sid = session.substringAfter(':', "")
+        if (uid.isBlank() || sid.isBlank()) return null
+        val plain = "uid=$uid&sid=$sid${kuwoLoginTail()}"
+        val url = "http://pc.i.kuwo.cn/US_NEW/kuwo/login/auto_login?${kuwoLoginQuery(plain)}"
+        return runCatching { parseKuwoLogin(kuwoText(url), "酷我自动续期", fallbackUid = uid, fallbackSid = sid) }.getOrNull()
+    }
+
+    private fun kuwoLoginTail(): String =
+        "&from=pc&dev_id=${kuwoDevId()}&dev_name=酷我音乐PC端&version=MUSIC_9.3.4.0_MBOX" +
+            "&src=mbox&sx=${kuwoSx()}"
+
+    private fun kuwoSx(): String {
+        val p = prefs()
+        p.getString("extra.kuwo.sx", "")?.takeIf { it.length == 16 }?.let { return it }
+        val sx = UUID.randomUUID().toString().replace("-", "").take(16)
+        p.edit().putString("extra.kuwo.sx", sx).apply()
+        return sx
+    }
+
+    private fun kuwoDesEncode(plain: String, key: String): String {
+        val keyBytes = key.toByteArray(Charsets.UTF_8).copyOf(8)
+        val raw = plain.toByteArray(Charsets.UTF_8)
+        val paddedLen = ((raw.size + 7) / 8).coerceAtLeast(1) * 8
+        val input = raw.copyOf(paddedLen)
+        val cipher = Cipher.getInstance("DES/ECB/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "DES"))
+        return Base64.getEncoder().encodeToString(cipher.doFinal(input))
+    }
+
+    private fun kuwoLoginQuery(plain: String): String =
+        "type=login&f=pc&q=${encode(kuwoDesEncode(plain, "kw@#d09b"))}"
+
+    private fun parseKuwoLogin(raw: String, action: String, fallbackUid: String = "", fallbackSid: String = ""): ExtraAccount {
+        val json = parseLooseKuwoJson(raw) ?: throw IOException("$action 响应无效")
+        val result = json.str("result")
+        val uid = json.str("uid", "userid").ifBlank { fallbackUid }
+        val sid = json.str("sid").ifBlank { fallbackSid }
+        if (!result.equals("succ", true) || uid.isBlank() || uid == "0" || sid.isBlank()) {
+            val msg = json.str("msg", "message").ifBlank { result }.ifBlank { "未知错误" }
+            throw IOException("$action 失败：$msg")
+        }
+        val info = json.optJSONObject("userInfo") ?: json.optJSONObject("userinfo") ?: JSONObject()
+        val nickname = info.str("nickName", "nickname", "name").ifBlank { "酷我用户" }
+        val avatar = listOf("pic120", "pic", "headImg", "avatar").firstNotNullOfOrNull { key ->
+            info.optString(key).takeIf { it.isNotBlank() && it != "null" }?.let(::normalizeImage)?.takeIf(String::isNotBlank)
+        }.orEmpty()
+        val vip = info.optInt("vip", 0) > 0 || info.optBoolean("isVip", false)
+        return ExtraAccount(
+            PROVIDER_KUWO, uid, nickname, avatar, "$uid:$sid",
+            vipLabel = if (vip) "VIP" else "",
+        )
+    }
+
+    /** 汽水「VIP 天天送」：读取活动状态。 */
+    fun sodaWelfare(cookie: String): SodaWelfareInfo {
+        if (!hasSodaSession(cookie)) return SodaWelfareInfo(statusCode = 1000003, statusMsg = "未登录汽水音乐")
+        val device = sodaDevice().let { it.copy(cookie = cookie) }
+        val url = sodaWelfareUrl("/luna/commerce/v2/commerce_info", device)
+        val body = """{"includes":["treasure","play_entitlements","activity_free_vip","membership"]}"""
+        val response = sodaWelfareRequest(url, body, cookie)
+        return parseSodaWelfareInfo(response)
+    }
+
+    /** 汽水「VIP 天天送」：领取今天 1 天免费 VIP。 */
+    fun applySodaFreeVip(cookie: String): SodaApplyFreeVipResult {
+        if (!hasSodaSession(cookie)) return SodaApplyFreeVipResult(false, "请先登录汽水音乐", 1000003)
+        val device = sodaDevice().let { it.copy(cookie = cookie) }
+        val url = sodaWelfareUrl("/luna/commerce/v2/apply_free_vip", device)
+        val response = sodaWelfareRequest(url, "{}", cookie)
+        return parseSodaFreeVipResult(response)
+    }
+
+    private fun sodaWelfareUrl(path: String, device: SodaDevice): String {
+        val query = listOf(
+            "aid" to "386088", "app_name" to "luna_pc", "region" to "cn", "geo_region" to "cn",
+            "os_region" to "cn", "sim_region" to "", "device_id" to device.deviceId,
+            "cdid" to "", "iid" to device.installId, "version_name" to "3.3.0",
+            "version_code" to "30030000", "channel" to "official", "build_mode" to "master",
+            "network_carrier" to "", "ac" to "wifi", "tz_name" to "Asia/Shanghai", "resolution" to "",
+            "device_platform" to "windows", "device_type" to "Windows", "os_version" to "Windows 11",
+            "fp" to device.deviceId,
+        ).joinToString("&") { "${encode(it.first)}=${encode(it.second)}" }
+        return "https://api.qishui.com$path?$query"
+    }
+
+    private fun sodaWelfareRequest(url: String, payload: String, cookie: String): String {
+        val req = Request.Builder().url(url)
+            .header("Content-Type", "application/json; charset=utf-8")
+            .header("Accept", "application/json")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36")
+            .header("x-luna-background-type", "foreground")
+            .header("x-luna-is-background-req", "0")
+            .header("x-luna-is-local-user", "1")
+            .header("Cookie", cookie)
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
         client.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("SODA_DEVICE_HTTP_${response.code}")
-            val json = JSONObject(bodyText(response))
-            val did = json.optString("device_id_str").ifBlank { json.optString("device_id") }
-            val iid = json.optString("install_id_str").ifBlank { json.optString("install_id") }
-            if (did.isBlank() || iid.isBlank()) throw IOException("SODA_DEVICE_EMPTY")
-            val cookie = response.headers.values("Set-Cookie").mapNotNull { raw ->
-                val pair = raw.substringBefore(';').trim()
-                val name = pair.substringBefore('=', "").trim()
-                val value = pair.substringAfter('=', "").trim()
-                if (name.isBlank() || value.isBlank() || value == "null" || name.startsWith("reg-store")) null else "$name=$value"
-            }.joinToString("; ")
-            return SodaDevice(did, iid, cookie)
+            val text = bodyText(response)
+            if (!response.isSuccessful) throw IOException("汽水服务请求失败（HTTP ${response.code}）")
+            return text
         }
     }
 
-    private fun sodaQrCreate(): ExtraQr {
-        val saved = prefs()
-        val device = prefs().getString("extra.soda.did", "").orEmpty().let { did ->
-            val iid = saved.getString("extra.soda.iid", "").orEmpty()
-            if (did.matches(Regex("[0-9]{10,24}")) && iid.matches(Regex("[0-9]{10,24}"))) {
-                SodaDevice(did, iid, saved.getString("extra.soda.cookie", "").orEmpty())
-            } else sodaRegisterDevice().also(::saveSodaDevice)
+    internal fun parseSodaWelfareInfo(raw: String, todayDate: String = java.time.LocalDate.now().toString()): SodaWelfareInfo {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return SodaWelfareInfo(statusMsg = "返回无法解析")
+        val statusCode = root.optInt("status_code", 0)
+        val statusMsg = root.str("status_info", "status_msg")
+        if (statusCode != 0) return SodaWelfareInfo(statusCode = statusCode, statusMsg = statusMsg)
+        val treasure = root.optJSONObject("treasure")
+        val entitlement = root.optJSONObject("play_entitlements")
+        val activity = root.optJSONObject("activity_free_vip")
+        val membership = root.optJSONObject("membership")
+        val nowSec = System.currentTimeMillis() / 1000
+        val startSec = activity?.optLong("start_time_sec", 0L) ?: 0L
+        val endSec = activity?.optLong("end_time_sec", 0L) ?: 0L
+        val startDate = activity?.str("start_date").orEmpty()
+        val endDate = activity?.str("end_date").orEmpty()
+        val activeByDate = runCatching {
+            if (startDate.length >= 10 && endDate.length >= 10) {
+                val today = java.time.LocalDate.parse(todayDate.take(10))
+                val start = java.time.LocalDate.parse(startDate.take(10))
+                val end = java.time.LocalDate.parse(endDate.take(10))
+                !today.isBefore(start) && !today.isAfter(end)
+            } else false
+        }.getOrDefault(false)
+        val activeByTime = startSec > 0L && endSec > 0L && nowSec in startSec..endSec
+        val calendar = activity?.optJSONArray("calendar_dates")
+        var pending = 0
+        var claimedInCalendar = false
+        if (calendar != null) {
+            for (i in 0 until calendar.length()) {
+                val row = calendar.optJSONObject(i) ?: continue
+                when (row.optInt("status", 0)) {
+                    5 -> pending++
+                    8 -> claimedInCalendar = true
+                }
+            }
         }
-        val query = listOf(
-            "aid" to "386088", "passport_jssdk_version" to "2.4.13", "passport_jssdk_type" to "normal",
-            "is_from_ttaccountsdk" to "1", "account_sdk_source" to "web", "language" to "zh",
-            "device_platform" to "PC", "version_code" to "3.7.0", "is_new_login" to "1",
-            "is_from_iesaccountsaas" to "1", "device_id" to device.deviceId, "did" to device.deviceId,
-            "install_id" to device.installId, "iid" to device.installId,
-            "next" to "https://api.qishui.com", "need_logo" to "false", "need_short_url" to "false", "is_new_login" to "1",
-        ).joinToString("&") { "${encode(it.first)}=${encode(it.second)}" }
-        val builder = Request.Builder().url("https://api.qishui.com/passport/web/get_qrcode/?$query")
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .header("Accept", "application/json, text/plain, */*").get()
-        if (device.cookie.isNotBlank()) builder.header("Cookie", device.cookie)
-        client.newCall(builder.build()).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("SODA_QR_${response.code}")
-            val root = JSONObject(bodyText(response))
-            val data = root.optJSONObject("data") ?: root
-            val token = data.optString("token").ifBlank { root.optString("token") }
-            val indexUrl = data.optString("qrcode_index_url")
-            if (token.isBlank() || indexUrl.isBlank()) throw IOException("汽水未返回完整二维码")
-            val scanToken = runCatching { indexUrl.toHttpUrl().queryParameter("token") }.getOrNull().orEmpty().ifBlank { token }
-            val cookie = mergeCookies(device.cookie, response.headers.values("Set-Cookie").mapNotNull { raw ->
-                val pair = raw.substringBefore(';').trim()
-                val name = pair.substringBefore('=', "").trim(); val value = pair.substringAfter('=', "").trim()
-                if (name.isBlank() || value.isBlank() || value == "null" || name.startsWith("reg-store")) null else "$name=$value"
-            })
-            val deviceJson = JSONObject().put("did", device.deviceId).put("iid", device.installId).put("cookie", cookie)
-            val scanUrl = "https://bff-pc.qishui.com/light/invoke/scan_login?token=${encode(scanToken).replace("+", "%20")}&os=Windows&computer_name=Android"
-            return ExtraQr(PROVIDER_SODA, token, url = scanUrl, extra = deviceJson.toString())
+        val latestApply = activity?.str("latest_apply_date").orEmpty()
+        val claimedToday = latestApply == todayDate || claimedInCalendar
+        val tasks = entitlement?.optJSONArray("reward_tasks_time_ms")
+        val minutes = buildList {
+            if (tasks != null) for (i in 0 until tasks.length()) {
+                val ms = tasks.optLong(i, 0L)
+                if (ms > 0L) add((ms / 60_000L).toInt().coerceAtLeast(1))
+            }
+        }.distinct().sorted()
+        val vipActive = membership?.optBoolean("is_membership", false) == true || membership?.optBoolean("is_vip", false) == true
+        return SodaWelfareInfo(
+            statusCode = statusCode,
+            statusMsg = statusMsg,
+            entranceAuthorized = treasure?.optJSONObject("config")?.optBoolean("entrance_authorize", true) ?: true,
+            activityActive = if (startSec > 0L && endSec > 0L) activeByTime else activeByDate,
+            activityStartDate = startDate,
+            activityEndDate = endDate,
+            appliedCount = activity?.optInt("applied_cnt", 0) ?: 0,
+            latestApplyDate = latestApply,
+            todayClaimed = claimedToday,
+            pendingDays = pending,
+            rulesTitle = activity?.optJSONObject("activity_rules")?.str("title").orEmpty(),
+            rules = activity?.optJSONObject("activity_rules")?.str("content").orEmpty(),
+            taskMinutes = minutes,
+            tasksFinished = entitlement?.optInt("reward_tasks_finished", 0) ?: 0,
+            vipActive = vipActive,
+            vipType = membership?.str("membership_type").orEmpty(),
+            vipExpireAt = (membership?.optLong("expire_time", 0L) ?: 0L) * 1000L,
+        )
+    }
+
+    internal fun parseSodaFreeVipResult(raw: String): SodaApplyFreeVipResult {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return SodaApplyFreeVipResult(false, "返回无法解析")
+        val statusCode = root.optInt("status_code", 0)
+        val statusMsg = root.str("status_info", "status_msg")
+        val data = root.optJSONObject("data")
+        val applyStatus = when {
+            root.has("apply_status") -> root.optInt("apply_status")
+            data?.has("apply_status") == true -> data.optInt("apply_status")
+            else -> null
         }
+        val toast = root.str("toast").ifBlank { data?.str("toast").orEmpty() }
+        val success = statusCode == 0 && applyStatus == 0
+        val message = when {
+            toast.isNotBlank() -> toast
+            success -> "已领取免费 VIP"
+            statusCode == 1000003 -> "未登录汽水音乐"
+            applyStatus == 3 -> "今天已经领过了"
+            applyStatus == 13 -> "活动已结束"
+            applyStatus == 2 -> "当前设备已达到领取上限"
+            applyStatus == 1 -> "账号存在风控限制，暂时无法领取"
+            statusMsg.isNotBlank() -> statusMsg
+            else -> "领取失败（$statusCode）"
+        }
+        return SodaApplyFreeVipResult(success, message, applyStatus)
+    }
+
+    private fun normalizeCookieInput(raw: String): String {
+        val text = raw.trim().removePrefix("Cookie:").removePrefix("cookie:").trim()
+        val pairs = text.split(';', '\n', '\r').mapNotNull { part ->
+            val pair = part.trim()
+            val idx = pair.indexOf('=')
+            if (idx <= 0) null else {
+                val name = pair.substring(0, idx).trim()
+                val value = pair.substring(idx + 1).trim()
+                if (name.isBlank() || value.isBlank()) null else "$name=$value"
+            }
+        }
+        return pairs.joinToString("; ")
+    }
+
+    private val SODA_SESSION_COOKIE_NAMES = setOf(
+        "sessionid", "sessionid_ss", "sid_guard", "sid_tt", "uid_tt", "uid_tt_ss",
+        "passport_auth_status", "passport_auth_status_ss",
+    )
+
+    private fun pruneSodaSessionCookies(cookie: String): String =
+        cookie.split(';').map { it.trim() }.filter { '=' in it }
+            .filterNot { it.substringBefore('=').trim().lowercase() in SODA_SESSION_COOKIE_NAMES }
+            .joinToString("; ")
+
+    /**
+     * 汽水扫码登录的二维码必须原样编码服务端返回的 qrcode_index_url。
+     * 改写成 bff-pc.qishui.com/light/invoke/scan_login 只会上报「已扫码」，手机端确认落不了地，
+     * 表现为官方 App 提示已登录 PC，但 PC 轮询始终收不到确认态和 session。
+     */
+    internal fun sodaOfficialScanUrl(indexUrl: String): String {
+        val raw = indexUrl.trim()
+        require(raw.isNotBlank() && raw.contains("token=")) { "汽水二维码地址无效" }
+        return raw
+    }
+
+    /** 汽水 copywriting 是带富文本标签的 JSON 字符串，解析成可读提示；失败时回退原文本。 */
+    internal fun parseSodaQrHint(raw: String): String {
+        val text = raw.trim()
+        if (text.isBlank()) return ""
+        val json = runCatching { JSONObject(text) }.getOrNull()
+        val source = json?.str("desc", "description", "title").orEmpty().ifBlank { text }
+        return source.replace(Regex("\\[[^\\]]+\\]"), "").trim()
+    }
+
+    private val sodaQrSessionCookies = ConcurrentHashMap<String, String>()
+    private val sodaQrValidateAttempts = ConcurrentHashMap<String, Int>()
+
+    internal fun sodaRandomHex(length: Int): String {
+        val chars = "0123456789abcdef"
+        return buildString(length) { repeat(length) { append(chars[sodaRandom.nextInt(chars.length)]) } }
+    }
+
+    internal fun sodaNewMsToken(): String {
+        val bytes = ByteArray(88)
+        sodaRandom.nextBytes(bytes)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) + "=="
+    }
+
+    /** 对齐护照 JS-SDK 公共参数：完整参数、按 key 排序，并带上与 Cookie 一致的 msToken。 */
+    internal fun sodaPassportQuery(deviceId: String, installId: String, msToken: String, bizTraceId: String): String {
+        val params = linkedMapOf(
+            "passport_jssdk_version" to "2.4.13",
+            "passport_jssdk_type" to "normal",
+            "is_from_ttaccountsdk" to "1",
+            "aid" to "386088",
+            "language" to "zh",
+            "account_sdk_source" to "web",
+            "p_js_v" to "2.4.13",
+            "p_js_t" to "pro",
+            "p_zt" to "3.3.5",
+            "p_ver" to "1.0.29",
+            "request_host" to "app%3A%2F%2Fresources",
+            "p_bd" to "1.0.0.41",
+            "is_new_login" to "1",
+            "is_from_iesaccountsaas" to "1",
+            "device_platform" to "PC",
+            "version_code" to "3.5.2",
+            "account_sdk_source_info" to "00",
+            "biz_trace_id" to bizTraceId,
+            "device_id" to deviceId,
+            "install_id" to installId,
+            "did" to deviceId,
+            "iid" to installId,
+            "msToken" to msToken,
+        )
+        return params.toSortedMap().entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }
+    }
+
+    private val SODA_COOKIE_ATTRIBUTES = setOf(
+        "path", "domain", "expires", "max-age", "samesite", "secure", "httponly",
+    )
+
+    private fun parseSodaCookieMap(cookie: String): LinkedHashMap<String, String> {
+        val map = LinkedHashMap<String, String>()
+        cookie.split(';').forEach { raw ->
+            val pair = raw.trim()
+            val idx = pair.indexOf('=')
+            if (idx <= 0) return@forEach
+            val name = pair.substring(0, idx).trim()
+            val value = pair.substring(idx + 1).trim()
+            if (name.isBlank() || name.lowercase() in SODA_COOKIE_ATTRIBUTES) return@forEach
+            if (value.isBlank() || value == "null" || name.startsWith("reg-store")) return@forEach
+            map[name] = value
+        }
+        return map
     }
 
     private fun mergeCookies(existing: String, additions: List<String>): String {
-        val map = LinkedHashMap<String, String>()
-        existing.split(';').map { it.trim() }.filter { '=' in it }.forEach { map[it.substringBefore('=')] = it.substringAfter('=') }
-        additions.forEach { pair -> if ('=' in pair) map[pair.substringBefore('=')] = pair.substringAfter('=') }
+        val map = parseSodaCookieMap(existing)
+        additions.forEach { raw ->
+            parseSodaCookieMap(raw).forEach { (name, value) -> map[name] = value }
+        }
         return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     private fun cookiePairs(setCookies: List<String>): List<String> = setCookies.mapNotNull { raw ->
-        val pair = raw.substringBefore(';').trim()
-        val name = pair.substringBefore('=', "").trim(); val value = pair.substringAfter('=', "").trim()
-        if (name.isBlank() || value.isBlank() || value == "null" || name.startsWith("reg-store")) null else "$name=$value"
+        parseSodaCookieMap(raw).entries.firstOrNull()?.let { "${it.key}=${it.value}" }
     }
 
-    private fun hasSodaSession(cookie: String): Boolean = cookie.split(';').map { it.trim() }.any { pair ->
-        val name = pair.substringBefore('=').trim().lowercase()
-        val value = pair.substringAfter('=', "").trim()
-        name in setOf("sessionid", "sessionid_ss", "sid_guard", "sid_tt") && value.isNotBlank() && value != "null"
+    private val SODA_LOGIN_COOKIE_NAMES = setOf("sessionid", "sessionid_ss", "sid_guard", "sid_tt")
+
+    internal fun sodaSessionSignature(cookie: String): String {
+        val map = parseSodaCookieMap(cookie)
+        return SODA_LOGIN_COOKIE_NAMES.sorted().mapNotNull { name ->
+            map[name]?.takeIf { it.isNotBlank() }?.let { "$name=$it" }
+        }.joinToString(";")
+    }
+
+    /** 判断轮询响应是否新下发了会话 Cookie；即使同响应带 error_code=7 也必须视为已登录。 */
+    internal fun sodaHasNewSessionCookie(cookie: String, baseline: String): Boolean {
+        val current = parseSodaCookieMap(cookie)
+        val base = parseSodaCookieMap(baseline)
+        return SODA_LOGIN_COOKIE_NAMES.any { name ->
+            val value = current[name].orEmpty().trim()
+            value.isNotBlank() && value != "null" && value != base[name].orEmpty().trim()
+        }
+    }
+
+    private fun hasSodaSession(cookie: String): Boolean = SODA_LOGIN_COOKIE_NAMES.any { name ->
+        val value = parseSodaCookieMap(cookie)[name].orEmpty().trim()
+        value.isNotBlank() && value != "null"
+    }
+
+    /**
+     * 轮询表单：字段顺序与取值对齐 myMusic / libresoda。
+     * is_frontier 必须回传服务端出码时的原始值（当前接口返回 false），本地写死 true 会被护照风控拦成 error_code=7。
+     */
+    internal fun sodaQrPollForm(token: String, isFrontier: Boolean): String = listOf(
+        "need_logo" to "false",
+        "need_short_url" to "false",
+        "is_frontier" to if (isFrontier) "true" else "false",
+        "token" to token,
+        "is_new_login" to "1",
+        "next" to "https://api.qishui.com",
+    ).sortedBy { it.first }.joinToString("&") { "${encode(it.first)}=${encode(it.second)}" }
+
+    internal data class SodaQrProbe(
+        val cookie: String,
+        val hasNewSession: Boolean,
+        val confirmed: Boolean,
+        val errorCode: Int,
+        val status: String,
+        val message: String,
+        val redirectUrl: String,
+        val verifyUrl: String,
+        val location: String,
+        val payloadValid: Boolean,
+    )
+
+    /**
+     * 解析一次 check_qrconnect 响应：先合并 Set-Cookie 并识别新会话，再读取状态/错误码。
+     * 服务端可能在 error_code=7 的同一响应里下发 sessionid，顺序反了就会丢掉登录态。
+     */
+    internal fun sodaEvaluateQrResponse(
+        httpCode: Int,
+        setCookies: List<String>,
+        location: String,
+        body: String,
+        currentCookie: String,
+        sessionBaseline: String,
+    ): SodaQrProbe {
+        var cookie = mergeCookies(currentCookie, cookiePairs(setCookies))
+        val root = runCatching { JSONObject(body) }.getOrNull()
+        val data = root?.optJSONObject("data") ?: root
+        val errorCode = data?.optInt("error_code", root?.optInt("error_code", 0) ?: 0) ?: 0
+        val message = data?.str("description", "message").orEmpty().ifBlank { root?.str("message", "status_info").orEmpty() }
+        val status = data?.optString("status").orEmpty().trim().lowercase()
+        val redirect = data?.optString("redirect_url").orEmpty().ifBlank { data?.optString("redirectUrl").orEmpty() }
+            .ifBlank { root?.optString("redirect_url").orEmpty() }
+        val verifyUrl = data?.str("verify_url", "url", "verify_h5_url").orEmpty()
+            .ifBlank { data?.optString("redirect_url").takeIf { errorCode == 2046 }.orEmpty() }
+        val bodySession = listOf(
+            data?.str("session_cookie").orEmpty(), data?.str("sessionid").orEmpty(), data?.str("session_id").orEmpty(),
+            root?.str("session_cookie").orEmpty(), root?.str("sessionid").orEmpty(),
+            data?.optJSONObject("auth")?.str("sessionid", "session_cookie", "session_id").orEmpty(),
+            data?.optJSONObject("data")?.str("session_cookie", "sessionid").orEmpty(),
+        ).firstOrNull { it.isNotBlank() && it != "0" && !it.equals("null", true) && !it.equals("false", true) }.orEmpty()
+        if (bodySession.isNotBlank()) {
+            cookie = if ('=' in bodySession) mergeCookies(cookie, listOf(bodySession))
+            else mergeCookies(cookie, listOf("sessionid=$bodySession"))
+        }
+        // 只认服务端状态（status=3/confirmed/success、logged_in、session_cookie/会话字段），
+        // 不能仅凭 cookie jar 里新出现的 sessionid 就提前判成功。
+        val confirmed = status in setOf("3", "confirmed", "success", "logged_in") ||
+            data?.optBoolean("logged_in", false) == true ||
+            root?.optBoolean("logged_in", false) == true ||
+            bodySession.isNotBlank()
+        return SodaQrProbe(
+            cookie = cookie,
+            hasNewSession = bodySession.isNotBlank() || sodaHasNewSessionCookie(cookie, sessionBaseline),
+            confirmed = confirmed,
+            errorCode = errorCode,
+            status = status,
+            message = message,
+            redirectUrl = redirect,
+            verifyUrl = verifyUrl,
+            location = location.trim(),
+            payloadValid = root != null,
+        )
+    }
+
+    private fun isSodaCallbackHost(host: String): Boolean {
+        val h = host.lowercase()
+        return h == "qishui.com" || h.endsWith(".qishui.com") ||
+            h == "douyin.com" || h.endsWith(".douyin.com") ||
+            h == "zijieapi.com" || h.endsWith(".zijieapi.com") ||
+            h == "snssdk.com" || h.endsWith(".snssdk.com")
+    }
+
+    /** 只跟随汽水/抖音/字节登录域名的回调，收集整个回调链下发的会话 Cookie。 */
+    private fun sodaFollowCallback(startUrl: String, session: String, maxHops: Int = 6): String {
+        var merged = session
+        var next: okhttp3.HttpUrl? = runCatching {
+            if ("://" in startUrl) startUrl.toHttpUrl() else "https://api.qishui.com/".toHttpUrl().resolve(startUrl)
+        }.getOrNull() ?: return merged
+        var hop = 0
+        while (next != null && hop < maxHops) {
+            val current = next
+            if (!isSodaCallbackHost(current.host)) break
+            hop++
+            val req = Request.Builder().url(current)
+                .header("Accept", "application/json, text/html, */*")
+                .header("User-Agent", SODA_PASSPORT_USER_AGENT)
+                .apply { if (merged.isNotBlank()) header("Cookie", merged) }
+                .get().build()
+            val response = runCatching { noRedirectClient.newCall(req).execute() }.getOrNull() ?: break
+            var following: okhttp3.HttpUrl? = null
+            response.use {
+                merged = mergeCookies(merged, cookiePairs(it.headers.values("Set-Cookie")))
+                val location = it.header("Location").orEmpty()
+                if (location.isNotBlank()) {
+                    following = runCatching { current.resolve(location) }.getOrNull()
+                }
+            }
+            next = following
+        }
+        return merged
+    }
+
+    private fun finishSodaLogin(session: String, device: SodaDevice, token: String, callbackUrl: String): ExtraLoginPoll {
+        var merged = session
+        if (callbackUrl.isNotBlank()) {
+            merged = sodaFollowCallback(callbackUrl, merged)
+            sodaQrSessionCookies[token] = merged
+        }
+        if (!hasSodaSession(merged)) return ExtraLoginPoll.Confirming
+        val attempt = (sodaQrValidateAttempts[token] ?: 0) + 1
+        sodaQrValidateAttempts[token] = attempt
+        val account = runCatching { sodaProfile(merged, device.copy(cookie = merged)) }.getOrElse { error ->
+            // 会话刚在风控响应的同包里下发时，资料接口可能还需要几拍才能识别；多给两次轮询。
+            if (attempt >= 5) {
+                sodaQrSessionCookies.remove(token)
+                sodaQrValidateAttempts.remove(token)
+                return ExtraLoginPoll.Failed("汽水登录校验失败：${error.message ?: "网络异常"}，请重新获取二维码")
+            }
+            // 保留刚拿到的会话 Cookie，下一轮继续用完整 Cookie 校验一次。
+            sodaQrSessionCookies[token] = merged
+            return ExtraLoginPoll.Confirming
+        }
+        sodaQrValidateAttempts.remove(token)
+        sodaQrSessionCookies.remove(token)
+        saveSodaSession(merged)
+        return ExtraLoginPoll.Confirmed(account)
+    }
+
+    private fun sodaQrCreate(): ExtraQr {
+        val (did, iid) = ensureSodaDeviceIdentity()
+        val msToken = sodaNewMsToken()
+        val verifyPortrait = UUID.randomUUID().toString() + ".login"
+        val traceId = sodaRandomHex(16)
+        val query = sodaPassportQuery(did, iid, msToken, traceId) + "&" +
+            listOf(
+                "next" to "https://api.qishui.com",
+                "need_logo" to "false",
+                "need_short_url" to "false",
+            ).sortedBy { it.first }.joinToString("&") { "${encode(it.first)}=${encode(it.second)}" }
+        // 每次出码都使用全新登录 Cookie（xmst/xmsty 为本会话 msToken），旧账号 sessionid 不带进新会话；
+        // 设备身份 did/iid 持久化复用，避免被护照风控视为新设备。
+        val seedCookie = "xmst=$msToken; xmsty=$msToken"
+        val builder = Request.Builder().url("https://api.qishui.com/passport/web/get_qrcode/?$query")
+            .header("User-Agent", SODA_PASSPORT_USER_AGENT)
+            .header("Accept", "application/json, text/javascript")
+            .header("x-tt-passport-verify-portrait", verifyPortrait)
+            .header("x-tt-passport-trace-id", traceId)
+            .header("Cookie", seedCookie)
+            .get()
+        client.newCall(builder.build()).execute().use { response ->
+            val text = bodyText(response)
+            if (!response.isSuccessful) throw IOException("获取汽水二维码失败（HTTP ${response.code}）")
+            val root = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("获取汽水二维码失败（响应无效）")
+            val data = root.optJSONObject("data") ?: root
+            val token = data.optString("token").ifBlank { root.optString("token") }
+            val indexUrl = data.optString("qrcode_index_url")
+            if (token.isBlank() || indexUrl.isBlank()) {
+                throw IOException(root.str("message", "description").ifBlank { "汽水未返回完整二维码" })
+            }
+            val initialCookie = mergeCookies(seedCookie, cookiePairs(response.headers.values("Set-Cookie")))
+            val sessionBase = sodaSessionSignature(initialCookie)
+            val scanUrl = sodaOfficialScanUrl(indexUrl)
+            // 官方 get_qrcode 直接返回与 sdk-next 一致的 PNG 二维码，优先展示官方图，避免长 URL 二次编码误差。
+            val officialQr = data.optString("qrcode").trim().takeIf {
+                it.startsWith("data:image", true) || (it.length > 64 && it.none { ch -> ch.isWhitespace() })
+            }.orEmpty()
+            val hint = parseSodaQrHint(data.str("copywriting").ifBlank { root.str("copywriting", "description") })
+            // 保留服务端出码时的 is_frontier（当前接口返回 false），轮询时原样回传。
+            val isFrontier = data.optBoolean("is_frontier", root.optBoolean("is_frontier", false))
+            sodaQrSessionCookies.clear()
+            sodaQrValidateAttempts.clear()
+            sodaQrSessionCookies[token] = initialCookie
+            val deviceJson = JSONObject()
+                .put("did", did).put("iid", iid).put("cookie", initialCookie)
+                .put("sessionBase", sessionBase)
+                .put("msToken", msToken)
+                .put("verifyPortrait", verifyPortrait)
+                .put("isFrontier", isFrontier)
+            return ExtraQr(PROVIDER_SODA, token, url = scanUrl, imageBase64 = officialQr, extra = deviceJson.toString(), hint = hint)
+        }
+    }
+
+    /**
+     * 汽水 WebView 兼容出码：走隐藏 WebView 里的官方安全组件签名，再以同源 XHR 请求
+     * 护照接口，避开纯 HTTP 通道被风控返回 error_code=7 的情况。二维码与纯 HTTP 通道完全同源。
+     */
+    private fun sodaWebQrCreate(): ExtraQr {
+        val (did, iid) = ensureSodaDeviceIdentity()
+        val msToken = sodaNewMsToken()
+        val verifyPortrait = UUID.randomUUID().toString() + ".login"
+        val traceId = sodaRandomHex(16)
+        val query = sodaPassportQuery(did, iid, msToken, traceId) + "&" +
+            listOf(
+                "next" to "https://api.qishui.com",
+                "need_logo" to "false",
+                "need_short_url" to "false",
+            ).sortedBy { it.first }.joinToString("&") { "${encode(it.first)}=${encode(it.second)}" }
+        val seedCookie = "xmst=$msToken; xmsty=$msToken"
+        SodaWebSigner.beginSession(msToken)
+        val resp = SodaWebSigner.request(
+            "GET",
+            "https://api.qishui.com/passport/web/get_qrcode/?$query",
+            linkedMapOf(
+                "Accept" to "application/json, text/javascript",
+                "x-tt-passport-verify-portrait" to verifyPortrait,
+                "x-tt-passport-trace-id" to traceId,
+            ),
+            null,
+        )
+        val text = resp.body
+        if (resp.status !in 200..299) throw IOException("获取汽水二维码失败（HTTP ${resp.status}）")
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("获取汽水二维码失败（响应无效）")
+        val data = root.optJSONObject("data") ?: root
+        val token = data.optString("token").ifBlank { root.optString("token") }
+        val indexUrl = data.optString("qrcode_index_url")
+        if (token.isBlank() || indexUrl.isBlank()) {
+            throw IOException(root.str("message", "description").ifBlank { "汽水未返回完整二维码" })
+        }
+        val initialCookie = mergeCookies(seedCookie, listOf(resp.cookieHeader))
+        val sessionBase = sodaSessionSignature(initialCookie)
+        val scanUrl = sodaOfficialScanUrl(indexUrl)
+        val officialQr = data.optString("qrcode").trim().takeIf {
+            it.startsWith("data:image", true) || (it.length > 64 && it.none { ch -> ch.isWhitespace() })
+        }.orEmpty()
+        val hint = parseSodaQrHint(data.str("copywriting").ifBlank { root.str("copywriting", "description") })
+        val isFrontier = data.optBoolean("is_frontier", root.optBoolean("is_frontier", false))
+        sodaQrSessionCookies.clear()
+        sodaQrValidateAttempts.clear()
+        sodaQrSessionCookies[token] = initialCookie
+        val deviceJson = JSONObject()
+            .put("did", did).put("iid", iid).put("cookie", initialCookie)
+            .put("sessionBase", sessionBase)
+            .put("msToken", msToken)
+            .put("verifyPortrait", verifyPortrait)
+            .put("isFrontier", isFrontier)
+            .put("channel", "web")
+        return ExtraQr(PROVIDER_SODA, token, url = scanUrl, imageBase64 = officialQr, extra = deviceJson.toString(), hint = hint)
+    }
+
+    private fun sodaWebQrPoll(qr: ExtraQr): ExtraLoginPoll {
+        val deviceJson = runCatching { JSONObject(qr.extra) }.getOrNull()
+            ?: return ExtraLoginPoll.Failed("二维码信息无效")
+        val fallbackIdentity = ensureSodaDeviceIdentity()
+        val did = deviceJson.optString("did").ifBlank { fallbackIdentity.first }
+        val iid = deviceJson.optString("iid").ifBlank { fallbackIdentity.second }
+        val cookie = sodaQrSessionCookies[qr.token] ?: deviceJson.optString("cookie")
+        val sessionBase = deviceJson.optString("sessionBase")
+        val device = SodaDevice(did, iid, cookie)
+        val verifyPortrait = deviceJson.optString("verifyPortrait").ifBlank { UUID.randomUUID().toString() + ".login" }
+        val msToken = deviceJson.optString("msToken").ifBlank {
+            parseSodaCookieMap(cookie)["xmst"].orEmpty().ifBlank { sodaNewMsToken() }
+        }
+        val traceId = sodaRandomHex(16)
+        val query = sodaPassportQuery(did, iid, msToken, traceId)
+        val isFrontier = deviceJson.optBoolean("isFrontier", false)
+        val form = sodaQrPollForm(qr.token, isFrontier)
+        val stub = MessageDigest.getInstance("MD5").digest(form.toByteArray())
+            .joinToString("") { "%02X".format(it) }
+        val requestUrl = "https://api.qishui.com/passport/web/check_qrconnect/?$query"
+        val resp = runCatching {
+            SodaWebSigner.request(
+                "POST",
+                requestUrl,
+                linkedMapOf(
+                    "Accept" to "application/json, text/javascript",
+                    "Content-Type" to "application/x-www-form-urlencoded",
+                    "x-ss-stub" to stub,
+                    "x-tt-passport-verify-portrait" to verifyPortrait,
+                    "x-tt-passport-trace-id" to traceId,
+                ),
+                form,
+            )
+        }.getOrElse {
+            return ExtraLoginPoll.Failed("汽水 WebView 签名请求失败：${it.message ?: "未知错误"}")
+        }
+        val merged = mergeCookies(cookie, listOf(resp.cookieHeader))
+        var session = merged
+        if (session.isNotBlank()) sodaQrSessionCookies[qr.token] = session
+        val probe = sodaEvaluateQrResponse(
+            resp.status, emptyList(), "", resp.body, session, sessionBase,
+        )
+        session = probe.cookie
+        if (session.isNotBlank()) sodaQrSessionCookies[qr.token] = session
+        if (probe.confirmed) {
+            val callback = probe.redirectUrl.ifBlank {
+                if (resp.responseUrl.isNotBlank() && resp.responseUrl != requestUrl &&
+                    !resp.responseUrl.startsWith("https://api.qishui.com/passport/web/check_qrconnect")
+                ) resp.responseUrl else ""
+            }
+            return finishSodaLogin(session, device, qr.token, callback)
+        }
+        // 轮询响应（包括 error_code=7 限流同包）已经下发新的 sessionid：先拿这份会话去校验资料，
+        // 校验成功才算登录；不能因为 error_code=7 就永远停在「正在确认」里吞掉已经落地的登录态。
+        if (probe.hasNewSession) {
+            val callback = probe.redirectUrl.ifBlank {
+                if (resp.responseUrl.isNotBlank() && resp.responseUrl != requestUrl &&
+                    !resp.responseUrl.startsWith("https://api.qishui.com/passport/web/check_qrconnect")
+                ) resp.responseUrl else ""
+            }
+            return finishSodaLogin(session, device, qr.token, callback)
+        }
+        if (probe.errorCode == 2046) {
+            return ExtraLoginPoll.Verification(
+                "汽水要求二次安全验证，请稍后重试或改用「导入 Cookie 登录」",
+                probe.verifyUrl,
+            )
+        }
+        if (probe.errorCode == 7) {
+            return ExtraLoginPoll.RateLimited("汽水正在确认登录，请稍候…", 5)
+        }
+        if (probe.errorCode == 1049 || resp.status == 429 || probe.message.contains("频繁") || probe.message.contains("访问")) {
+            return ExtraLoginPoll.RateLimited("汽水登录请求过于频繁，稍后继续查询登录状态…", 10)
+        }
+        if (probe.errorCode == 2 || probe.status in setOf("expired", "expire", "timeout", "5", "refused", "canceled", "cancelled", "4")) {
+            sodaQrSessionCookies.remove(qr.token)
+            sodaQrValidateAttempts.remove(qr.token)
+            return ExtraLoginPoll.Expired
+        }
+        if (resp.status !in 200..399) {
+            return ExtraLoginPoll.Failed("汽水扫码服务异常（HTTP ${resp.status}）")
+        }
+        if (!probe.payloadValid) return ExtraLoginPoll.Failed("扫码状态响应无效")
+        if (probe.errorCode != 0) {
+            return ExtraLoginPoll.Failed(probe.message.ifBlank { "汽水扫码异常（${probe.errorCode}）" })
+        }
+        return when (probe.status) {
+            "scanned", "2", "scaned" -> ExtraLoginPoll.Scanned
+            "new", "1", "" -> ExtraLoginPoll.Waiting
+            else -> ExtraLoginPoll.Waiting
+        }
     }
 
     private fun sodaQrPoll(qr: ExtraQr): ExtraLoginPoll {
         val deviceJson = runCatching { JSONObject(qr.extra) }.getOrNull() ?: return ExtraLoginPoll.Failed("二维码信息无效")
-        val did = deviceJson.optString("did"); val iid = deviceJson.optString("iid")
-        val cookie = deviceJson.optString("cookie")
+        val fallbackIdentity = ensureSodaDeviceIdentity()
+        val did = deviceJson.optString("did").ifBlank { fallbackIdentity.first }
+        val iid = deviceJson.optString("iid").ifBlank { fallbackIdentity.second }
+        val cookie = sodaQrSessionCookies[qr.token] ?: deviceJson.optString("cookie")
+        val sessionBase = deviceJson.optString("sessionBase")
         val device = SodaDevice(did, iid, cookie)
-        val query = listOf(
-            "aid" to "386088", "passport_jssdk_version" to "2.4.13", "passport_jssdk_type" to "normal",
-            "is_from_ttaccountsdk" to "1", "account_sdk_source" to "web", "language" to "zh",
-            "device_platform" to "PC", "version_code" to "3.7.0", "is_new_login" to "1",
-            "is_from_iesaccountsaas" to "1", "device_id" to did, "did" to did,
-            "install_id" to iid, "iid" to iid,
-        ).joinToString("&") { "${encode(it.first)}=${encode(it.second)}" }
-        val fields = listOf("next" to "https://api.qishui.com", "need_logo" to "false", "need_short_url" to "false",
-            "is_new_login" to "1", "token" to qr.token, "is_frontier" to "true")
-        val form = fields.joinToString("&") { "${encode(it.first)}=${encode(it.second)}" }
-        val csrf = cookie.split(';').map { it.trim() }.firstOrNull { it.startsWith("passport_csrf_token=") }?.substringAfter('=').orEmpty()
-            .ifBlank { cookie.split(';').map { it.trim() }.firstOrNull { it.startsWith("passport_csrf_token_default=") }?.substringAfter('=').orEmpty() }
-        val req = Request.Builder().url("https://api.qishui.com/passport/web/check_qrconnect/?$query")
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .header("Accept", "application/json")
-            .header("x-tt-passport-csrf-token", csrf)
-            .header("Cookie", cookie)
+        val verifyPortrait = deviceJson.optString("verifyPortrait").ifBlank { UUID.randomUUID().toString() + ".login" }
+        val msToken = deviceJson.optString("msToken").ifBlank {
+            parseSodaCookieMap(cookie)["xmst"].orEmpty().ifBlank { sodaNewMsToken() }
+        }
+        val traceId = sodaRandomHex(16)
+        val query = sodaPassportQuery(did, iid, msToken, traceId)
+        val isFrontier = deviceJson.optBoolean("isFrontier", false)
+        val form = sodaQrPollForm(qr.token, isFrontier)
+        val stub = MessageDigest.getInstance("MD5").digest(form.toByteArray())
+            .joinToString("") { "%02X".format(it) }
+        val builder = Request.Builder().url("https://api.qishui.com/passport/web/check_qrconnect/?$query")
+            .header("User-Agent", SODA_PASSPORT_USER_AGENT)
+            .header("Accept", "application/json, text/javascript")
+            .header("x-tt-passport-verify-portrait", verifyPortrait)
+            .header("x-tt-passport-trace-id", traceId)
+            .header("x-ss-stub", stub)
             .header("Content-Type", "application/x-www-form-urlencoded")
-            .post(form.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
-            .build()
+        if (cookie.isNotBlank()) builder.header("Cookie", cookie)
+        val req = builder.post(form.toRequestBody("application/x-www-form-urlencoded".toMediaType())).build()
         noRedirectClient.newCall(req).execute().use { response ->
             val text = bodyText(response)
-            if (!response.isSuccessful) return ExtraLoginPoll.Waiting
-            val root = runCatching { JSONObject(text) }.getOrNull() ?: return ExtraLoginPoll.Failed("扫码状态响应无效")
-            val data = root.optJSONObject("data") ?: root
-            val status = data.optString("status").lowercase()
-            val redirect = data.optString("redirect_url").ifBlank { data.optString("redirectUrl") }
-                .ifBlank { root.optString("redirect_url") }
-            var session = mergeCookies(cookie, cookiePairs(response.headers.values("Set-Cookie")))
-            when (status) {
-                "scanned", "2" -> return ExtraLoginPoll.Scanned
-                "expired", "expire", "timeout" -> return ExtraLoginPoll.Expired
+            val location = response.header("Location").orEmpty()
+            val probe = sodaEvaluateQrResponse(
+                response.code, response.headers.values("Set-Cookie"), location, text, cookie, sessionBase,
+            )
+            var session = probe.cookie
+            if (session.isNotBlank()) sodaQrSessionCookies[qr.token] = session
+
+            // 只认服务端确认态（status=3/confirmed/success、logged_in、session_cookie/会话字段）；
+            // 其余响应（含 error_code=7）先合并且保留 Cookie，再继续轮询，避免提前拿未完成会话去校验。
+            if (probe.confirmed) {
+                val callback = probe.redirectUrl.ifBlank { if (response.code in 300..399) probe.location else "" }
+                return finishSodaLogin(session, device, qr.token, callback)
             }
-            val confirmed = status in setOf("confirmed", "success", "3", "logged_in") || redirect.isNotBlank() || hasSodaSession(session)
-            if (!confirmed) return ExtraLoginPoll.Waiting
-            var next: okhttp3.HttpUrl? = if (redirect.isNotBlank()) runCatching {
-                "https://api.qishui.com/".toHttpUrl().resolve(redirect)
-            }.getOrNull() else null
-            var hop = 0
-            while (!hasSodaSession(session) && next != null && hop < 5) {
-                hop++
-                val target = next
-                val host = target.host.lowercase()
-                if (!(host == "qishui.com" || host.endsWith(".qishui.com") || host == "douyin.com" || host.endsWith(".douyin.com"))) break
-                val builder = Request.Builder().url(target).header("Accept", "application/json")
-                    .header("User-Agent", "LunaPC/3.0.0(290101097)").get()
-                if (target.host.equals("api.qishui.com", true)) builder.header("Cookie", session)
-                val res = runCatching { noRedirectClient.newCall(builder.build()).execute() }.getOrNull() ?: break
-                res.use {
-                    val loc = it.header("Location").orEmpty()
-                    session = mergeCookies(session, cookiePairs(it.headers.values("Set-Cookie")))
-                    next = if (loc.isBlank()) null else runCatching { target.resolve(loc) }.getOrNull()
+            if (probe.location.isNotBlank() && response.code in 300..399) {
+                session = sodaFollowCallback(probe.location, session)
+                sodaQrSessionCookies[qr.token] = session
+                if (sodaHasNewSessionCookie(session, sessionBase)) {
+                    return finishSodaLogin(session, device, qr.token, "")
                 }
             }
-            if (!hasSodaSession(session)) return ExtraLoginPoll.Failed("已确认但未取得会话，请重试")
-            saveSodaSession(session)
-            val account = sodaProfile(session, device)
-            return ExtraLoginPoll.Confirmed(account)
+            // 即使响应带 error_code=7（限流）或非 confirmed 状态，只要同包/回调已经下发新会话
+            // cookie，也应该进入资料校验；校验失败会继续保留 Cookie 并在后续轮询重试，
+            // 绝不能把已经从「已扫码/已确认」用户手里拿到的登录态卡在 RateLimited 里丢掉。
+            if (probe.hasNewSession) {
+                return finishSodaLogin(session, device, qr.token, probe.redirectUrl)
+            }
+            if (probe.errorCode == 2046) {
+                return ExtraLoginPoll.Verification(
+                    "汽水要求二次安全验证，请稍后重试或改用「导入 Cookie 登录」",
+                    probe.verifyUrl,
+                )
+            }
+            // 7 是临时限流：冷却 5 秒后继续轮询，绝不能终止；Cookie 已在上面合并保存。
+            if (probe.errorCode == 7) {
+                return ExtraLoginPoll.RateLimited("汽水正在确认登录，请稍候…", 5)
+            }
+            if (probe.errorCode == 1049 || response.code == 429 || probe.message.contains("频繁") || probe.message.contains("访问")) {
+                return ExtraLoginPoll.RateLimited("汽水登录请求过于频繁，稍后继续查询登录状态…", 10)
+            }
+            if (probe.errorCode == 2 || probe.status in setOf("expired", "expire", "timeout", "5", "refused", "canceled", "cancelled", "4")) {
+                sodaQrSessionCookies.remove(qr.token)
+                sodaQrValidateAttempts.remove(qr.token)
+                return ExtraLoginPoll.Expired
+            }
+            if (response.code in 300..399 && !probe.payloadValid) {
+                return ExtraLoginPoll.Confirming
+            }
+            if (response.code !in 200..399) {
+                return ExtraLoginPoll.Failed("汽水扫码服务异常（HTTP ${response.code}）")
+            }
+            if (!probe.payloadValid) return ExtraLoginPoll.Failed("扫码状态响应无效")
+            if (probe.errorCode != 0) {
+                return ExtraLoginPoll.Failed(probe.message.ifBlank { "汽水扫码异常（${probe.errorCode}）" })
+            }
+            when (probe.status) {
+                "scanned", "2", "scaned" -> return ExtraLoginPoll.Scanned
+                "new", "1", "" -> return ExtraLoginPoll.Waiting
+            }
+            return ExtraLoginPoll.Waiting
         }
     }
 
@@ -1446,15 +2526,50 @@ internal object ExtraMusicApi {
     }
 
     private fun sodaProfile(cookie: String, device: SodaDevice): ExtraAccount {
-        val root = runCatching { sodaPcRequest("/luna/pc/me", cookie, device) }.getOrNull()
-        val data = root?.let { sodaRoot(it) }
-        val user = data?.optJSONObject("user") ?: data?.optJSONObject("user_info") ?: data
-        val uid = user?.str("id", "user_id", "uid").orEmpty().ifBlank { md5Upper(cookie).take(16) }
-        val nickname = user?.str("nickname", "name", "user_name").orEmpty().ifBlank { "汽水用户" }
-        val avatar = sodaCover(user?.optJSONObject("avatar_url"))
-            .ifBlank { sodaCover(user?.optJSONObject("medium_avatar_url")) }
-            .ifBlank { cleanAvatar(user?.optString("avatar").orEmpty()) }
-        return ExtraAccount(PROVIDER_SODA, uid, nickname, avatar, cookie)
+        val root = runCatching { sodaPcRequest("/luna/pc/me", cookie, device) }.getOrElse {
+            throw IOException("汽水会话校验失败：${it.message ?: "网络异常"}")
+        }
+        val statusCode = root.optInt("status_code", 0)
+        if (statusCode != 0) {
+            val msg = root.str("status_info", "status_msg").ifBlank { "SODA_$statusCode" }
+            throw IOException("汽水会话无效：$msg")
+        }
+        val data = sodaRoot(root)
+        val user = data.optJSONObject("my_info") ?: data.optJSONObject("myInfo")
+            ?: data.optJSONObject("user") ?: data.optJSONObject("user_info")
+            ?: data.optJSONObject("userInfo") ?: data.optJSONObject("account")
+            ?: data.optJSONObject("me") ?: data
+        val uid = user.str("id", "user_id", "userId", "uid", "sec_uid", "open_id").ifBlank {
+            data.str("user_id", "userId", "uid", "id")
+        }.ifBlank { md5Upper(cookie).take(16) }
+        val nickname = user.str("nickname", "nick_name", "nickName", "display_name", "name", "public_name")
+            .ifBlank { data.str("nickname", "nick_name", "name") }.ifBlank { "汽水用户" }
+        val avatar = sodaCover(user.optJSONObject("avatar_url") ?: user.optJSONObject("avatarUrl"))
+            .ifBlank { sodaCover(user.optJSONObject("medium_avatar_url")) }
+            .ifBlank { cleanAvatar(user.str("avatar", "avatar_url", "larger_avatar_url", "medium_avatar_url")) }
+            .ifBlank { cleanAvatar(data.str("avatar", "avatar_url")) }
+        val vipStage = user.str("vip_stage", "vipStage", "vip_level", "vipLevel", "membership_type")
+            .ifBlank { data.str("vip_stage", "vipStage") }
+            .ifBlank { data.optJSONObject("membership")?.str("membership_type", "vip_stage").orEmpty() }
+        val vipActive = vipStage.equals("vip", true) || vipStage.equals("svip", true) ||
+            user.optBoolean("is_vip", false) || user.optBoolean("isVip", false) ||
+            data.optBoolean("is_vip", false) ||
+            data.optJSONObject("membership")?.optBoolean("is_membership", false) == true
+        val vipLabel = when {
+            !vipActive && vipStage.isBlank() -> ""
+            vipStage.equals("svip", true) -> "SVIP"
+            vipStage.equals("vip", true) -> "VIP"
+            vipActive -> "VIP"
+            else -> ""
+        }
+        val vipExpireSec = user.optLong("vip_expire_time", user.optLong("expire_time", 0L))
+            .takeIf { it > 0L }
+            ?: data.optJSONObject("membership")?.optLong("expire_time", 0L)?.takeIf { it > 0L } ?: 0L
+        return ExtraAccount(
+            PROVIDER_SODA, uid, nickname, avatar, cookie,
+            vipLabel = vipLabel,
+            vipExpireAt = if (vipExpireSec > 10_000_000_000L) vipExpireSec else vipExpireSec * 1000L,
+        )
     }
 
     private fun sodaAccountPlaylists(cookie: String): List<CloudPlaylist> {
@@ -1492,8 +2607,16 @@ internal object ExtraMusicApi {
     }
 
     private fun bodianQrPoll(qr: ExtraQr): ExtraLoginPoll {
-        val json = bodianCall("ucenter/login/qrCodeStatus", listOf("qrCode" to qr.token))
-        return when (json.optInt("status", -1)) {
+        val json = try {
+            bodianCall("ucenter/login/qrCodeStatus", listOf("qrCode" to qr.token))
+        } catch (e: IOException) {
+            return when (e.message) {
+                "BODIAN_11027" -> ExtraLoginPoll.Scanned
+                "BODIAN_11028" -> ExtraLoginPoll.Expired
+                else -> ExtraLoginPoll.Failed(e.message ?: "波点扫码状态查询失败")
+            }
+        }
+        return when (val status = json.optInt("status", -1)) {
             1 -> ExtraLoginPoll.Waiting
             2 -> ExtraLoginPoll.Expired
             3 -> {
@@ -1502,14 +2625,14 @@ internal object ExtraMusicApi {
                 val uid = data.optString("id")
                 if (token.isBlank() || uid.isBlank()) return ExtraLoginPoll.Failed("授权信息不完整")
                 val user = data.optJSONObject("userInfo") ?: JSONObject()
-                val avatar = listOf("avatar", "avatarUrl", "headImg", "headimg", "pic", "image", "photo")
+                val avatar = listOf("avatar", "avatarUrl", "headImg", "headimg", "headImage", "pic", "image", "photo")
                     .firstNotNullOfOrNull { key -> user.optString(key).takeIf { it.isNotBlank() && it != "null" }?.let(::normalizeImage)?.takeIf(String::isNotBlank) }
                     .orEmpty()
                 val nickname = listOf("nickname", "nickName", "name", "userName")
                     .firstNotNullOfOrNull { key -> user.optString(key).takeIf { it.isNotBlank() && it != "null" } }.orEmpty()
                 ExtraLoginPoll.Confirmed(ExtraAccount(PROVIDER_BODIAN, uid, nickname.ifBlank { "波点用户" }, avatar, "$uid:$token"))
             }
-            else -> if (json.has("status")) ExtraLoginPoll.Waiting else ExtraLoginPoll.Failed("扫码状态响应无效")
+            else -> ExtraLoginPoll.Failed("波点扫码状态异常（$status）")
         }
     }
 
@@ -1542,19 +2665,37 @@ internal object ExtraMusicApi {
     private fun kuwoQrPoll(qr: ExtraQr): ExtraLoginPoll {
         val raw = kuwoText("https://i.kuwo.cn/qrlogin/check/${qr.token}")
         val json = runCatching { JSONObject(raw) }.getOrElse { return ExtraLoginPoll.Failed("扫码状态响应无效") }
-        val uid = json.optString("uid")
-        val sid = json.optString("sid")
-        if (uid.isNotBlank() && sid.isNotBlank()) {
-            val nickname = listOf("nickname", "nickName", "name", "userName")
-                .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() && it != "null" } }.orEmpty()
-            val avatar = listOf("avatar", "avatarUrl", "headimg", "headImg", "pic", "logo")
-                .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() && it != "null" }?.let(::normalizeImage)?.takeIf(String::isNotBlank) }.orEmpty()
-            return ExtraLoginPoll.Confirmed(ExtraAccount(PROVIDER_KUWO, uid, nickname.ifBlank { "酷我用户" }, avatar, "$uid:$sid"))
+        val payload = json.optJSONObject("data") ?: json
+        val uid = payload.str("uid", "userid").ifBlank { json.str("uid", "userid") }
+        val sid = payload.str("sid").ifBlank { json.str("sid") }
+        if (uid.isNotBlank() && sid.isNotBlank() && uid != "0" && sid != "0") {
+            val info = json.optJSONObject("userInfo") ?: payload.optJSONObject("userInfo")
+                ?: json.optJSONObject("userinfo") ?: payload.optJSONObject("userinfo") ?: JSONObject()
+            val nickname = info.str("nickName", "nickname", "name", "userName")
+                .ifBlank { json.str("nickname", "nickName", "name", "userName") }
+            val avatar = listOf("pic120", "pic", "headImg", "headimg", "avatar", "avatarUrl", "logo")
+                .firstNotNullOfOrNull { key ->
+                    (info.optString(key).takeIf { it.isNotBlank() && it != "null" }
+                        ?: json.optString(key).takeIf { it.isNotBlank() && it != "null" })
+                        ?.let(::normalizeImage)?.takeIf(String::isNotBlank)
+                }.orEmpty()
+            val vip = info.optInt("vip", 0) > 0 || info.optBoolean("isVip", false)
+            return ExtraLoginPoll.Confirmed(
+                ExtraAccount(PROVIDER_KUWO, uid, nickname.ifBlank { "酷我用户" }, avatar, "$uid:$sid", vipLabel = if (vip) "VIP" else ""),
+            )
         }
-        return when (json.optInt("ret", -1)) {
+        val ret = json.optInt("ret", Int.MIN_VALUE)
+        return when (ret) {
+            1001 -> {
+                val scan = runCatching { JSONObject(kuwoText("https://i.kuwo.cn/qrlogin/check/checkScan/${qr.token}")) }.getOrNull()
+                if (scan != null && scan.optInt("ret", -1) == 0 && scan.optString("token") == qr.token) return ExtraLoginPoll.Scanned
+                val cancel = runCatching { JSONObject(kuwoText("https://i.kuwo.cn/qrlogin/check/checkCancel/${qr.token}")) }.getOrNull()
+                if (cancel != null && cancel.optInt("ret", -1) == 0 && cancel.optString("token") == qr.token) return ExtraLoginPoll.Expired
+                ExtraLoginPoll.Waiting
+            }
             1002 -> ExtraLoginPoll.Scanned
-            1003, 1004 -> ExtraLoginPoll.Expired
-            else -> ExtraLoginPoll.Waiting
+            1003, 1004, -1 -> ExtraLoginPoll.Expired
+            else -> ExtraLoginPoll.Failed("酷我扫码状态异常（$ret）")
         }
     }
 }

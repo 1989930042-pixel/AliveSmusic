@@ -87,6 +87,62 @@ class AggregateLibraryStoreTest {
         assertFalse(decoded.favoriteSongs.isEmpty())
     }
 
+    @Test fun removingSongsFromAggregatePlaylistsKeepsOrderAndHandlesEmptySnapshot() {
+        val a = song(1L, "kugou", "A", "https://kugou/a")
+        val b = song(2L, "qq", "B", "https://qq/b")
+        val collected = AggregatePlaylist("r1", "收藏歌单", songs = listOf(a, b), cloudId = 9L, playableCount = 2)
+        val afterOne = removeSongsFromAggregatePlaylist(collected, setOf(a.key), markLocalEdited = true)
+        assertEquals(listOf(b.key), afterOne.songs.map { it.key })
+        assertTrue(afterOne.localEdited)
+        val afterAll = removeSongsFromAggregatePlaylist(afterOne, setOf(b.key), markLocalEdited = true)
+        assertTrue(afterAll.songs.isEmpty())
+        assertEquals(0, afterAll.displayCount)
+        // 删除不存在的 key 不改变原快照。
+        assertTrue(removeSongsFromAggregatePlaylist(afterAll, setOf("missing"), markLocalEdited = true) === afterAll)
+    }
+
+    @Test fun removingSongsFromAggregateAlbumKeepsAlbumTracksInSync() {
+        val a = song(1L, "kugou", "A", "https://kugou/a")
+        val b = song(2L, "qq", "B", "https://qq/b")
+        val album = CatalogAlbum(
+            id = 42L, title = "专辑", artwork = "", artistId = 7L, artist = "歌手",
+            count = 2, tracks = listOf(a, b),
+        )
+        val entry = AggregateAlbum(key = "cloud:album:qq:42", album = album, songs = listOf(a, b))
+        val afterOne = removeSongsFromAggregateAlbum(entry, setOf(a.key))
+        assertEquals(listOf(b.key), afterOne.songs.map { it.key })
+        assertEquals(listOf(b.key), afterOne.album.tracks.map { it.key })
+        assertTrue(afterOne.localEdited)
+        val afterAll = removeSongsFromAggregateAlbum(afterOne, setOf(b.key))
+        assertTrue(afterAll.songs.isEmpty())
+        assertTrue(afterAll.album.tracks.isEmpty())
+        assertEquals(0, afterAll.displayCount)
+    }
+
+    @Test fun aggregateDataJsonRoundTripPreservesLocalEditedSnapshots() {
+        val a = song(1L, "kugou", "A", "https://kugou/a")
+        val data = AggregateData(
+            collectedPlaylists = listOf(
+                AggregatePlaylist("r1", "已编辑歌单", songs = listOf(a), cloudId = 9L, localEdited = true),
+            ),
+            collectedAlbums = listOf(
+                AggregateAlbum(
+                    key = "cloud:album:qq:42",
+                    album = CatalogAlbum(
+                        id = 42L, title = "专辑", artwork = "", artistId = 7L, artist = "歌手",
+                        count = 1, tracks = listOf(a),
+                    ),
+                    songs = listOf(a),
+                    localEdited = true,
+                ),
+            ),
+        )
+        val decoded = decodeAggregateData(encodeAggregateData(data))
+        assertTrue(decoded.collectedPlaylists.single().localEdited)
+        assertTrue(decoded.collectedAlbums.single().localEdited)
+        assertEquals(listOf(a.key), decoded.collectedPlaylists.single().songs.map { it.key })
+    }
+
     @Test fun bottomNavigationIncludesAggregateWithStableLegacyOrdinals() {
         assertEquals(0, BottomNavigationTab.HOME.ordinal)
         assertEquals(1, BottomNavigationTab.CLOUD.ordinal)

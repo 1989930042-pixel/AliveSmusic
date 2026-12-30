@@ -1,4 +1,5 @@
 package btm.m.auraplayer.ui.player
+import btm.m.auraplayer.ui.auraRoundedShape
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -82,7 +83,7 @@ internal fun PlaylistSongMenuSheet(
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(auraRoundedShape(24.dp))
                         .background(expressive.surfaceContainerHigh)
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,

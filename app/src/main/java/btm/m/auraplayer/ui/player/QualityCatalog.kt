@@ -32,7 +32,8 @@ internal fun qualityCatalog(provider: String): List<StreamQuality> = when (provi
         StreamQuality.HIGHER,
         StreamQuality.LOSSLESS,
     )
-    PROVIDER_SODA, PROVIDER_BODIAN, PROVIDER_KUWO -> listOf(StreamQuality.STANDARD)
+    PROVIDER_SODA -> listOf(StreamQuality.STANDARD)
+    PROVIDER_BODIAN, PROVIDER_KUWO -> listOf(StreamQuality.STANDARD, StreamQuality.HIGHER, StreamQuality.LOSSLESS)
     else -> listOf(
         // 网易云的 song/music/detail 会额外给出杜比全景声与超清母带。
         StreamQuality.STANDARD,
@@ -59,3 +60,4 @@ internal fun canonicalQualityOrder(levels: List<btm.m.auraplayer.playback.CloudQ
 internal fun neteaseQualityCatalog(): List<StreamQuality> = qualityCatalog("")
 internal fun qqQualityCatalog(): List<StreamQuality> = qualityCatalog(PROVIDER_QQ)
 internal fun kugouQualityCatalog(): List<StreamQuality> = qualityCatalog(PROVIDER_KUGOU)
+internal fun extraQualityCatalog(provider: String): List<StreamQuality> = qualityCatalog(provider)

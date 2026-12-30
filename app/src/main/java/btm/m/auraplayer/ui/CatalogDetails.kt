@@ -1,7 +1,15 @@
 package btm.m.auraplayer.ui
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+
 import android.widget.Toast
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -17,10 +25,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,7 +52,10 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.size.Precision
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.ceil
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.basic.*
@@ -514,11 +529,12 @@ private fun AlbumHeroActions(
                     .background(iconButtonFill),
                 contentAlignment = Alignment.Center,
             ) {
-                Image(
-                    painterResource(if (isFavorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite),
-                    tr("favorite_album", "收藏专辑"),
-                    Modifier.size(18.dp),
-                    colorFilter = ColorFilter.tint(if (isFavorite) accent else foreground),
+                CollectStarIcon(
+                    checked = isFavorite,
+                    tint = if (isFavorite) accent else foreground,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .semantics { contentDescription = tr("favorite_album", "收藏专辑") },
                 )
             }
             Box(
@@ -559,6 +575,7 @@ internal fun CatalogDetailPage(
     artistLogoUrl: String? = null,
     artistMotionVideoPath: String? = null,
     appleMusicRecordLabel: String? = null,
+    active: Boolean = true,
 ) {
     val artist = collection.isArtist()
     val immersiveAlbum = shouldShowImmersiveAlbumHero(artist, nowPlayingConfig.albumAnimatedCover, motionVideoPath)
@@ -567,6 +584,159 @@ internal fun CatalogDetailPage(
     val songActionsBackdrop = LocalToolbarBackdrop.current
     val catalogListState = rememberLazyListState()
     val tracks = cloud?.songs ?: collection.songs
+    // ---------- 专辑详情悬浮定位按钮：与歌单详情共用根壳层浮层与滚动定位逻辑 ----------
+    val locateDensity = LocalDensity.current
+    val locateScope = rememberCoroutineScope()
+    val seamlessSettled = LocalSeamlessSettled.current
+    val locateController = LocalCollectionLocateController.current
+    val locateOwner = remember(collection.key) { Any() }
+    var locateBusy by remember(collection.key) { mutableStateOf(false) }
+    var locateGeneration by remember(collection.key) { mutableIntStateOf(0) }
+    val locateJob = remember(collection.key) { arrayOfNulls<Job>(1) }
+    var locateExtraBottomPx by remember(collection.key) { mutableIntStateOf(0) }
+    val locateExtraBottom = with(locateDensity) { locateExtraBottomPx.coerceAtLeast(0).toDp() }
+    var locateExtraTopPx by remember(collection.key) { mutableIntStateOf(0) }
+    val locateExtraTop = with(locateDensity) { locateExtraTopPx.coerceAtLeast(0).toDp() }
+    var locateFlashKey by remember(collection.key) { mutableStateOf<String?>(null) }
+    val locateFlash = remember(collection.key) { Animatable(0f) }
+    val locateStatusTopPx = WindowInsets.statusBars.getTop(locateDensity).toFloat()
+    val locateTopInsetPx = locateStatusTopPx + with(locateDensity) { AuraTopBarRowHeight.toPx() }
+    val locateBottomPadding = padding.calculateBottomPadding()
+    val locateBottomInsetPx = remember(locateDensity, locateBottomPadding) {
+        with(locateDensity) { locateBottomPadding.toPx() }
+    }
+    val currentSongKey = if (artist) null else model.current?.key
+    val currentTrackIndex = if (currentSongKey == null) -1 else tracks.indexOfFirst { it.key == currentSongKey }
+    val currentRowFullyVisible by remember(catalogListState, currentSongKey, locateTopInsetPx, locateBottomInsetPx) {
+        derivedStateOf {
+            val songKey = currentSongKey ?: return@derivedStateOf false
+            val listInfo = catalogListState.layoutInfo
+            val viewport = listInfo.viewportSize.height
+            if (viewport <= 0) return@derivedStateOf false
+            listInfo.visibleItemsInfo.any { item ->
+                collectionLocateRowKeyMatches(item.key, songKey) &&
+                    item.offset >= locateTopInsetPx &&
+                    item.offset + item.size <= viewport - locateBottomInsetPx
+            }
+        }
+    }
+    val locateAvailable = currentSongKey != null && currentTrackIndex >= 0 &&
+        active && seamlessSettled
+    val locateVisible = locateAvailable && !currentRowFullyVisible
+    val locateInvokerRef = remember(collection.key) { arrayOfNulls<() -> Unit>(1) }
+    val stableLocateClick: () -> Unit = remember(collection.key) { { locateInvokerRef[0]?.invoke() } }
+    val performLocate: () -> Unit = {
+        val songKey = currentSongKey
+        if (songKey != null && !locateBusy) {
+            locateJob[0]?.cancel()
+            val generation = ++locateGeneration
+            locateBusy = true
+            locateJob[0] = locateScope.launch {
+                try {
+                    locateFlashKey = null
+                    locateFlash.snapTo(0f)
+                    if (locateExtraBottomPx != 0 || locateExtraTopPx != 0) {
+                        locateExtraBottomPx = 0
+                        locateExtraTopPx = 0
+                        withFrameNanos { }
+                        withFrameNanos { }
+                    }
+                    val trackIndex = tracks.indexOfFirst { it.key == songKey }
+                    if (trackIndex < 0) return@launch
+                    val itemIndex = 1 + trackIndex
+                    catalogListState.animateScrollToItem(itemIndex)
+                    withFrameNanos { }
+                    var centered = false
+                    for (attempt in 0 until 5) {
+                        val listInfo = catalogListState.layoutInfo
+                        val viewportH = listInfo.viewportSize.height.toFloat()
+                        val item = listInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
+                        if (item == null) {
+                            catalogListState.animateScrollToItem(itemIndex)
+                            withFrameNanos { }
+                            continue
+                        }
+                        val delta = item.offset + item.size / 2f - viewportH / 2f
+                        if (abs(delta) <= 1f) {
+                            centered = true
+                            break
+                        }
+                        catalogListState.animateScrollBy(delta, tween(300, easing = FastOutSlowInEasing))
+                        withFrameNanos { }
+                        val after = catalogListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
+                            ?: continue
+                        val remaining = after.offset + after.size / 2f - viewportH / 2f
+                        if (abs(remaining) <= 1f) {
+                            centered = true
+                            break
+                        }
+                        if (remaining > 1f) {
+                            locateExtraBottomPx += ceil(remaining).toInt() + 2
+                            withFrameNanos { }
+                            withFrameNanos { }
+                        } else {
+                            locateExtraTopPx += ceil(-remaining).toInt() + 2
+                            withFrameNanos { }
+                            withFrameNanos { }
+                        }
+                    }
+                    if (!centered) {
+                        val listInfo = catalogListState.layoutInfo
+                        val viewportH = listInfo.viewportSize.height.toFloat()
+                        val item = listInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
+                        if (item != null) {
+                            val delta = item.offset + item.size / 2f - viewportH / 2f
+                            if (delta > 1f) {
+                                locateExtraBottomPx += ceil(delta).toInt() + 2
+                                withFrameNanos { }
+                                withFrameNanos { }
+                                catalogListState.animateScrollBy(delta, tween(200, easing = FastOutSlowInEasing))
+                                withFrameNanos { }
+                            } else if (delta < -1f) {
+                                locateExtraTopPx += ceil(-delta).toInt() + 2
+                                withFrameNanos { }
+                                withFrameNanos { }
+                                catalogListState.animateScrollBy(delta, tween(200, easing = FastOutSlowInEasing))
+                                withFrameNanos { }
+                            }
+                        }
+                    }
+                    val flashItem = catalogListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
+                    if (flashItem != null) {
+                        locateFlashKey = songKey
+                        locateFlash.snapTo(0f)
+                        locateFlash.animateTo(1f, tween(110))
+                        locateFlash.animateTo(0f, tween(560, easing = LinearOutSlowInEasing))
+                        if (locateFlashKey == songKey) locateFlashKey = null
+                    }
+                } finally {
+                    if (locateGeneration == generation) {
+                        locateBusy = false
+                        locateJob[0] = null
+                    }
+                }
+            }
+        }
+    }
+    locateInvokerRef[0] = performLocate
+    LaunchedEffect(collection.key, currentSongKey, active) {
+        if (!active || locateBusy || locateExtraBottomPx != 0 || locateExtraTopPx != 0 || locateFlashKey != null) {
+            locateGeneration++
+            locateJob[0]?.cancel()
+            locateJob[0] = null
+            locateBusy = false
+            if (locateExtraBottomPx != 0) locateExtraBottomPx = 0
+            if (locateExtraTopPx != 0) locateExtraTopPx = 0
+            if (locateFlashKey != null) locateFlashKey = null
+            locateFlash.snapTo(0f)
+        }
+    }
+    SideEffect {
+        locateController?.update(locateOwner, locateVisible, stableLocateClick)
+    }
+    DisposableEffect(locateController, locateOwner) {
+        onDispose { locateController?.clear(locateOwner) }
+    }
     val info = cloud?.catalog
     val albumArtist = remember(info?.artist, collection.subtitle, tracks) {
         resolveAlbumArtist(info?.artist, collection.subtitle, tracks)
@@ -638,10 +808,17 @@ internal fun CatalogDetailPage(
     ) {
         cloud?.let(model::loadMoreCloudSongsFor)
     }
-    WheelLazyColumn(pageContentModifier(), state = catalogListState, contentPadding = PaddingValues(bottom = padding.calculateBottomPadding()),
+    Box(Modifier.fillMaxSize()) {
+    WheelLazyColumn(pageContentModifier(), state = catalogListState, contentPadding = PaddingValues(top = locateExtraTop, bottom = padding.calculateBottomPadding() + locateExtraBottom),
         verticalArrangement = Arrangement.spacedBy(0.dp)) {
         if (artist) item("hero") {
             val heroHeight = (LocalAuraLayout.current.width.dp / .95f).coerceIn(360.dp, 500.dp) * ArtistHeroHeightScale
+            val heroReveal = rememberSeamlessHeroReveal()
+            val markHeroReady = LocalSeamlessHeroReady.current
+            val invalidateHero = LocalSeamlessContentInvalidator.current
+            LaunchedEffect(collection.artwork) {
+                if (collection.artwork.isBlank()) markHeroReady?.invoke()
+            }
             Box(Modifier.fillMaxWidth().height(heroHeight).then(heroArtworkSource?.modifier ?: Modifier)) {
                 val heroLiveBlur = LocalAdvancedMaterialEnabled.current && !LocalSeamlessAnimationActive.current.value
                 val heroBackdrop = if (heroLiveBlur) rememberMiuixLayerBackdrop { drawContent() } else null
@@ -663,7 +840,17 @@ internal fun CatalogDetailPage(
                         },
                 ) {
                     Box(Modifier.matchParentSize().then(if (heroBackdrop != null) Modifier.miuixLayerBackdrop(heroBackdrop) else Modifier)) {
-                        if (collection.artwork.isNotBlank()) AsyncImage(collection.artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        if (collection.artwork.isNotBlank()) AsyncImage(
+                            collection.artwork,
+                            null,
+                            Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            onSuccess = {
+                                invalidateHero?.invoke()
+                                markHeroReady?.invoke()
+                            },
+                            onError = { markHeroReady?.invoke() },
+                        )
                         if (nowPlayingConfig.artistAnimatedCover && !artistMotionVideoPath.isNullOrBlank()) {
                             AnimatedMotionCoverVideo(
                                 videoPath = artistMotionVideoPath,
@@ -710,7 +897,18 @@ internal fun CatalogDetailPage(
                             ),
                     )
                 }
-                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = margin, vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = margin, vertical = 20.dp)
+                        .graphicsLayer {
+                            val reveal = heroReveal.value
+                            alpha = reveal
+                            translationY = (1f - reveal) * 16.dp.toPx()
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     val effectiveLogoUrl = if (nowPlayingConfig.artistWordmarkLogo) artistLogoUrl else null
                     var logoLoaded by remember(effectiveLogoUrl) { mutableStateOf(false) }
                     var logoFailed by remember(effectiveLogoUrl) { mutableStateOf(false) }
@@ -766,8 +964,13 @@ internal fun CatalogDetailPage(
                             },
                             modifier = Modifier.size(42.dp).background(heroCardFill, CircleShape),
                         ) {
-                            Image(painterResource(if (artistFavorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite),
-                                tr("favorite_artist", "收藏艺术家"), Modifier.size(24.dp), colorFilter = ColorFilter.tint(foreground))
+                            CollectStarIcon(
+                                checked = artistFavorite,
+                                tint = if (artistFavorite) accent else foreground,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .semantics { contentDescription = tr("favorite_artist", "收藏艺术家") },
+                            )
                         }
                     }
                 }
@@ -907,7 +1110,7 @@ internal fun CatalogDetailPage(
         }
         if (artist && related.isNotEmpty()) item("new_release") {
             val release = related.maxByOrNull { it.published }!!
-            Row(Modifier.padding(horizontal = margin, vertical = 8.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            Row(Modifier.padding(horizontal = margin, vertical = 8.dp).fillMaxWidth().clip(auraRoundedShape(20.dp))
                 .background(heroCardFill).clickable { openAlbum(release) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Artwork(release.artwork, Modifier.size(74.dp), cornerRadius = 20.dp - 12.dp)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -1014,7 +1217,7 @@ internal fun CatalogDetailPage(
             }
         }
         if (!artist && related.isNotEmpty()) item("related_albums") {
-            Column(Modifier.padding(horizontal = margin, vertical = 12.dp).clip(RoundedCornerShape(24.dp))
+            Column(Modifier.padding(horizontal = margin, vertical = 12.dp).clip(auraRoundedShape(24.dp))
                 .background(foreground.copy(alpha = .07f)).padding(vertical = 18.dp)) {
                 Text(if (artist) tr("albums", "专辑") else tr("more_by_artist", "更多该艺术家的作品"), color = foreground, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 14.dp)) {
@@ -1027,6 +1230,28 @@ internal fun CatalogDetailPage(
                 }
             }
         }
+    }
+    if (locateFlashKey != null) {
+        Canvas(
+            Modifier
+                .matchParentSize()
+                .zIndex(8f),
+        ) {
+            val songKey = locateFlashKey ?: return@Canvas
+            val alpha = locateFlash.value
+            if (alpha <= 0f) return@Canvas
+            val row = catalogListState.layoutInfo.visibleItemsInfo.firstOrNull {
+                collectionLocateRowKeyMatches(it.key, songKey)
+            } ?: return@Canvas
+            val stroke = 1.5.dp.toPx()
+            drawRect(
+                color = CollectionLocateFlashColor.copy(alpha = 0.9f * alpha),
+                topLeft = Offset(stroke / 2f, row.offset + stroke / 2f),
+                size = Size(size.width - stroke, row.size - stroke),
+                style = Stroke(width = stroke),
+            )
+        }
+    }
     }
 }
 
@@ -1080,7 +1305,7 @@ private fun CatalogInfoArtworkCard(
         Artwork(
             artwork,
             Modifier.fillMaxWidth().aspectRatio(1f)
-                .clip(RoundedCornerShape(20.dp)).layerBackdrop(coverBackdrop),
+                .clip(auraRoundedShape(20.dp)).layerBackdrop(coverBackdrop),
         )
         if (showDownloadButton) {
             Box(Modifier.align(Alignment.BottomEnd).padding(14.dp)) {

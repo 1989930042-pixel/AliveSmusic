@@ -25,7 +25,10 @@ import btm.m.auraplayer.R
 import btm.m.auraplayer.lyrics.LyricSize
 import btm.m.auraplayer.lyrics.LyricsMatchSource
 import btm.m.auraplayer.playback.LyricTranslationSource
+import btm.m.auraplayer.ui.playerStatusCapsuleSurface
+import btm.m.auraplayer.ui.rememberKyantBackdropFromMiuix
 import btm.m.auraplayer.ui.tr
+import androidx.compose.ui.platform.LocalDensity
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 
@@ -84,14 +87,18 @@ internal fun LyricOptionsMenu(
     val baseMenuHeight = (if (showLyricSize) 348.dp else 92.dp) +
         (if (model.hasDualTranslationSources) 120.dp else 0.dp) +
         300.dp + // 歌词匹配来源（自动 + 5 个来源）
-        98.dp // 歌词偏移校准
+        98.dp + // 歌词偏移校准
+        56.dp // AI 逐字歌词开关
     val availableHeight = if (expandDownTo != null) expandDownTo - anchorY else anchorY + buttonSize - topInset
     val menuHeight = minOf(baseMenuHeight, availableHeight.coerceAtLeast(buttonSize))
     val width = buttonSize + (menuWidth - buttonSize) * p
     val height = buttonSize + (menuHeight - buttonSize) * p
     val menuX = if (expandDown) anchorX + buttonSize - width else anchorX
     val menuY = if (expandDown) anchorY else anchorY + buttonSize - height
-    val shape = RoundedCornerShape(22.dp + 4.dp * p)
+    val radius = 22.dp + 4.dp * p
+    val shape = RoundedCornerShape(radius)
+    val radiusPx = with(LocalDensity.current) { radius.toPx() }
+    val kyantBackdrop = rememberKyantBackdropFromMiuix(backdrop)
     Box(Modifier.fillMaxSize().then(modifier)) {
         if (expanded || p > 0f) Box(Modifier.fillMaxSize()
             .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
@@ -102,7 +109,15 @@ internal fun LyricOptionsMenu(
             Box(
                 Modifier
                     .matchParentSize()
-                    .playerMenuMaterial(backdrop, tint, 22.dp + 4.dp * p)
+                    .then(
+                        Modifier.playerStatusCapsuleSurface(
+                            navigationStyle = model.settings.value.navigation,
+                            shape = shape,
+                            backdrop = kyantBackdrop,
+                            miuixBackdrop = backdrop,
+                            aliveRadius = { size -> radiusPx.coerceAtMost(minOf(size.width, size.height) / 2f) },
+                        ),
+                    )
                     .clip(shape),
             )
             Box(
@@ -135,6 +150,10 @@ internal fun LyricOptionsMenu(
                         if (model.showTranslation) tr("hide_translation", "隐藏翻译") else tr("show_translation", "显示翻译"),
                         model.showTranslation, enabled = expanded, inkColor = menuInk,
                     ) { model.lyricsOptions(!model.showTranslation, model.showPronunciation) }
+                    OptionRow(
+                        if (model.aiWordLyrics) tr("ai_word_lyrics_on", "AI 逐字歌词：开") else tr("ai_word_lyrics_off", "AI 逐字歌词：关"),
+                        model.aiWordLyrics, enabled = expanded, inkColor = menuInk,
+                    ) { model.toggleAiWordLyrics(!model.aiWordLyrics) }
                     Box(Modifier.padding(horizontal = 16.dp, vertical = 7.dp).fillMaxWidth()
                         .height(1.dp).background(menuInk.copy(alpha = .16f)))
                     LyricOffsetCalibrationRow(

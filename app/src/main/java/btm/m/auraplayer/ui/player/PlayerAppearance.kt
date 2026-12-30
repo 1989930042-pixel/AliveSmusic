@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import btm.m.auraplayer.data.kugouArtworkAt
 import btm.m.auraplayer.playback.*
+import btm.m.auraplayer.ui.sharedBlurEffect
 import coil3.compose.AsyncImage
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
@@ -107,11 +109,11 @@ internal fun PlayerThemeBackground(
     artwork: String,
     palette: CorePalettes,
     config: NowPlayingConfig,
-    compactProgress: Float,
+    compactProgress: () -> Float,
     animate: Boolean,
     playing: Boolean = true,
-    queueBlend: Float = 0f,
-    spatialTilt: Offset = Offset.Zero,
+    queueBlend: () -> Float = { 0f },
+    spatialTilt: () -> Offset = { Offset.Zero },
     expressive: PlayerExpressiveColors? = null,
     oneUi: PlayerOneUiColors? = null,
     modifier: Modifier = Modifier,
@@ -217,10 +219,21 @@ internal fun PlayerThemeBackground(
     val usesFlowingArt = advancedMaterial && (config.theme == PlayerTheme.AURORA_BLUR ||
         (config.theme == PlayerTheme.MATERIAL && config.materialBackground == MaterialPlayerBackground.AURORA_BLUR))
     val usesMaterialWash = advancedMaterial && config.theme == PlayerTheme.MATERIAL && config.materialBackground == MaterialPlayerBackground.MATERIAL
-    val lyricOverlayBlend = if (!advancedMaterial || config.lyricTheme == LyricTheme.BLUR) {
-        0f
-    } else {
-        (compactProgress * (1f - queueBlend)).coerceIn(0f, 1f)
+    val latestCompactProgress = rememberUpdatedState(compactProgress)
+    val latestQueueBlend = rememberUpdatedState(queueBlend)
+    val latestSpatialTilt = rememberUpdatedState(spatialTilt)
+    fun resolvedParallaxTilt(): Offset =
+        if (config.spatialLyrics) latestSpatialTilt.value() else Offset.Zero
+    val lyricOverlayActive by remember(advancedMaterial, config.lyricTheme) {
+        derivedStateOf {
+            if (!advancedMaterial || config.lyricTheme == LyricTheme.BLUR) {
+                false
+            } else {
+                val blend = (latestCompactProgress.value().coerceIn(0f, 1f) *
+                    (1f - latestQueueBlend.value().coerceIn(0f, 1f))).coerceIn(0f, 1f)
+                blend > 0.001f
+            }
+        }
     }
     val continuousMotion = animate && playing && !rememberPlayerReducedMotion() && !lowPower
     val ambientMotionEnabled = visible && continuousMotion &&
@@ -237,24 +250,29 @@ internal fun PlayerThemeBackground(
     val backgroundSpec: FiniteAnimationSpec<Float> = if (visible) AuraMotion.scaledTween(AuraMotion.QuickFadeMs) else snap()
     val blur by animateFloatAsState(config.blurRadius, backgroundSpec, label = "playerBackgroundBlur")
     val materialMix by animateFloatAsState((config.materialColorMix / 100f).coerceIn(0f, 1f), backgroundSpec, label = "playerMaterialMix")
-    val baseSpatialWeight = if (config.spatialLyrics) (compactProgress * (1f - queueBlend)).coerceIn(0f, 1f) else 0f
     val ditherEffect = remember { rememberBackdropDitherRenderEffect() }
     PlayerBackgroundLayout(modifier, visibility) {
         Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    if (baseSpatialWeight > 0.001f) {
-                        val padX = 32.dp.toPx() / size.width.coerceAtLeast(1f)
-                        val padY = 24.dp.toPx() / size.height.coerceAtLeast(1f)
-                        val overscan = 1f + (max(0.048f, max(padX, padY)) + 0.04f) * baseSpatialWeight
-                        scaleX = overscan
-                        scaleY = overscan
-                        translationX = -spatialTilt.x * 16.dp.toPx() * baseSpatialWeight
-                        translationY = -spatialTilt.y * 12.dp.toPx() * baseSpatialWeight
-                        rotationY = -spatialTilt.x * 3.6f * baseSpatialWeight
-                        rotationX = spatialTilt.y * 2.8f * baseSpatialWeight
-                        cameraDistance = 12f * density
+                    if (config.spatialLyrics) {
+                        val cp = latestCompactProgress.value().coerceIn(0f, 1f)
+                        val qb = latestQueueBlend.value().coerceIn(0f, 1f)
+                        val baseSpatialWeight = (cp * (1f - qb)).coerceIn(0f, 1f)
+                        if (baseSpatialWeight > 0.001f) {
+                            val tilt = latestSpatialTilt.value()
+                            val padX = 32.dp.toPx() / size.width.coerceAtLeast(1f)
+                            val padY = 24.dp.toPx() / size.height.coerceAtLeast(1f)
+                            val overscan = 1f + (max(0.048f, max(padX, padY)) + 0.04f) * baseSpatialWeight
+                            scaleX = overscan
+                            scaleY = overscan
+                            translationX = -tilt.x * 16.dp.toPx() * baseSpatialWeight
+                            translationY = -tilt.y * 12.dp.toPx() * baseSpatialWeight
+                            rotationY = -tilt.x * 3.6f * baseSpatialWeight
+                            rotationX = tilt.y * 2.8f * baseSpatialWeight
+                            cameraDistance = 12f * density
+                        }
                     }
                 },
         ) {
@@ -302,7 +320,6 @@ internal fun PlayerThemeBackground(
                         (materialMode && materialBg == MaterialPlayerBackground.AURORA_BLUR)
                     val full = theme == PlayerTheme.FULLSCREEN
                     // 低功耗模式关闭全屏 40dp 背景模糊，避免每帧大半径离屏模糊合成。
-                    val radius = if (lowPower) 0f else if (full) 40f * compactProgress else blur
                     Box(Modifier.fillMaxSize().graphicsLayer {
                         if (flowing) {
                             val maxTxFrac = 0.07f
@@ -320,7 +337,19 @@ internal fun PlayerThemeBackground(
                             scaleX = if (full) 1.04f else 1.22f
                             scaleY = scaleX
                         }
-                    }.blur(radius.dp)) {
+                        val radius = when {
+                            lowPower -> 0f
+                            full -> 40f * latestCompactProgress.value().coerceIn(0f, 1f)
+                            else -> blur
+                        }
+                        val radiusPx = radius.dp.toPx()
+                        if (radiusPx > 0.5f && !AuraMotion.reduced) {
+                            clip = true
+                            renderEffect = sharedBlurEffect(radiusPx)
+                        } else {
+                            renderEffect = null
+                        }
+                    }) {
                         // The outgoing image stays fully opaque beneath the incoming image;
                         // fading both layers out would darken the background during the blend.
                         previousBackground?.let {
@@ -333,25 +362,24 @@ internal fun PlayerThemeBackground(
                     }
                     // Keep controls readable without turning clear negative-blur settings opaque.
                     val scrimScale = if (materialMode) 1f - materialMix * .6f else 1f
-                    val scrimColor = if (isDark) {
-                        Color.Black.copy(alpha = scrimScale * when {
-                            full -> .22f + .16f * compactProgress
-                            flowing -> .20f
-                            else -> .28f
-                        })
+                    val scrimBase = if (isDark) {
+                        Color.Black
                     } else {
-                        val lightVeilBase = when {
+                        when {
                             materialMode && expressive != null -> expressive.surface
                             oklabAmbient != null -> oklabAmbient.base
                             else -> Color(palette.neutral.tone(96))
                         }
-                        lightVeilBase.copy(alpha = scrimScale * when {
-                            full -> .14f + .48f * compactProgress
-                            flowing -> .56f
-                            else -> .64f
-                        })
                     }
-                    Box(Modifier.fillMaxSize().background(scrimColor))
+                    Box(Modifier.fillMaxSize().drawBehind {
+                        val cp = latestCompactProgress.value().coerceIn(0f, 1f)
+                        val alphaFactor = when {
+                            full -> if (isDark) .22f + .16f * cp else .14f + .48f * cp
+                            flowing -> if (isDark) .20f else .56f
+                            else -> if (isDark) .28f else .64f
+                        }
+                        drawRect(scrimBase.copy(alpha = scrimScale * alphaFactor))
+                    })
                 }
                 if (materialMode && materialBg != MaterialPlayerBackground.MATERIAL && expressive != null && materialMix > 0.001f) {
                     Box(Modifier.fillMaxSize().background(expressive.surface.copy(alpha = materialMix * .94f)))
@@ -359,13 +387,17 @@ internal fun PlayerThemeBackground(
             }
         }
         }
-        if (visible && lyricOverlayBlend > 0.001f) {
+        if (visible && lyricOverlayActive) {
             AnimatedPlayerLyricBackdrop(
                 config = config,
-                blend = lyricOverlayBlend,
+                blend = {
+                    val cp = latestCompactProgress.value().coerceIn(0f, 1f)
+                    val qb = latestQueueBlend.value().coerceIn(0f, 1f)
+                    (cp * (1f - qb)).coerceIn(0f, 1f)
+                },
                 animate = continuousMotion,
                 palette = palette,
-                spatialTilt = if (config.spatialLyrics) spatialTilt else Offset.Zero,
+                spatialTilt = { resolvedParallaxTilt() },
                 ambientFps = ambientFps,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -389,15 +421,20 @@ private fun PlayerBackgroundLayout(modifier: Modifier, visibility: State<Boolean
 @Composable
 private fun AnimatedPlayerLyricBackdrop(
     config: NowPlayingConfig,
-    blend: Float,
+    blend: () -> Float,
     animate: Boolean,
     palette: CorePalettes,
-    spatialTilt: Offset,
+    spatialTilt: () -> Offset,
     ambientFps: Int = PLAYER_FRAME_30_FPS,
     modifier: Modifier,
 ) {
     val reducedMotion = rememberPlayerReducedMotion()
-    val lyricBackdropMotion = animate && !reducedMotion && config.lyricTheme != LyricTheme.BLUR && blend > 0.005f
+    val latestBlend = rememberUpdatedState(blend)
+    val lyricBackdropMotion by remember(animate, reducedMotion, config.lyricTheme) {
+        derivedStateOf {
+            animate && !reducedMotion && config.lyricTheme != LyricTheme.BLUR && latestBlend.value() > 0.005f
+        }
+    }
     var phase by remember { mutableFloatStateOf(0f) }
     var phaseFrameAt by remember { mutableLongStateOf(0L) }
     LaunchedEffect(lyricBackdropMotion) {
@@ -797,7 +834,7 @@ internal fun CatalogNowPlayingBackground(
             artwork = artwork,
             palette = palette,
             config = resolvedConfig,
-            compactProgress = 0f,
+            compactProgress = { 0f },
             animate = true,
             expressive = if (resolvedConfig.theme == PlayerTheme.MATERIAL) expressive else null,
             oneUi = if (resolvedConfig.theme == PlayerTheme.ONE) oneUi else null,

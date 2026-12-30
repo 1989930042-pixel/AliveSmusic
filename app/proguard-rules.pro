@@ -43,3 +43,8 @@
 -keep class org.tensorflow.lite.gpu.** { *; }
 -keep class org.tensorflow.lite.nnapi.** { *; }
 -dontwarn org.tensorflow.lite.**
+
+
+# 跨网一起听 WebRTC DataChannel：JNI 回调 NativeObserver / PeerConnectionFactory 会按类名查找
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**

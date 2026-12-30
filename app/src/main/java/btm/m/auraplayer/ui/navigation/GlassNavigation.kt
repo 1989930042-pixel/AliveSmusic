@@ -2,6 +2,8 @@
 // Copyright 2026 btm_m
 package btm.m.auraplayer.ui.navigation
 
+import btm.m.auraplayer.ui.performAuraHapticFeedback
+
 import android.content.res.Configuration
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -337,7 +339,7 @@ internal fun CustomNavigation(
             LiquidBottomTabs(
                 selectedTabIndex = { selectedIndex.intValue.coerceIn(0, tabs.lastIndex) },
                 onTabSelected = { index ->
-                    view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                     tabs[index].onClick()
                 },
                 backdrop = backdrop,
@@ -368,7 +370,7 @@ internal fun CustomNavigation(
                 tabs.forEachIndexed { index, tab ->
                     LiquidBottomTab(
                         onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                             tab.onClick()
                         }
                     ) {
@@ -414,7 +416,7 @@ internal fun CustomNavigation(
             LiquidBottomTabs(
                 selectedTabIndex = { selectedIndex.intValue.coerceIn(0, tabs.lastIndex) },
                 onTabSelected = { index ->
-                    view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                     tabs[index].onClick()
                 },
                 backdrop = backdrop,
@@ -434,7 +436,7 @@ internal fun CustomNavigation(
                 tabs.forEachIndexed { index, tab ->
                     LiquidBottomTab(
                         onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                             tab.onClick()
                         }
                     ) {
@@ -643,7 +645,7 @@ private fun TrailingActionButton(
                 interactionSource = actionInteractionSource,
                 indication = null,
             ) {
-                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                 action.onClick()
             },
         contentAlignment = Alignment.Center
@@ -728,7 +730,7 @@ private fun HyperNavigation(
                     tabImageVector = tabImageVector,
                     tabIconContent = tabIconContent,
                     onTabSelected = { index ->
-                        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                        view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                         tabs[index].onClick()
                     }
                 )
@@ -766,7 +768,7 @@ private fun HyperNavigation(
                         modifier = Modifier.weight(1f),
                         fillAvailableWidth = true,
                         onTabSelected = { index ->
-                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                             tabs[index].onClick()
                         }
                     )
@@ -839,7 +841,7 @@ private fun HyperNavigation(
                         if (textOnly && !tab.iconOnly) {
                             FontNavigationItem(
                                 selected = selectedIndex.intValue == index,
-                                onClick = { view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); tab.onClick() },
+                                onClick = { view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); tab.onClick() },
                                 label = tab.label,
                                 modifier = Modifier.weight(1f),
                                 textOnly = true,
@@ -849,7 +851,7 @@ private fun HyperNavigation(
                         } else if (tabIconContent != null) {
                             FontNavigationItem(
                                 selected = selectedIndex.intValue == index,
-                                onClick = { view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); tab.onClick() },
+                                onClick = { view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); tab.onClick() },
                                 label = if (showLabels && !tab.iconOnly) tab.label else "",
                                 modifier = Modifier.weight(1f),
                                 selectedColor = accentColorOverride,
@@ -865,7 +867,7 @@ private fun HyperNavigation(
                         } else if (accentColorOverride != null) {
                             FontNavigationItem(
                                 selected = selectedIndex.intValue == index,
-                                onClick = { view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); tab.onClick() },
+                                onClick = { view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); tab.onClick() },
                                 label = if (showLabels && !tab.iconOnly) tab.label else "",
                                 modifier = Modifier.weight(1f), selectedColor = accentColorOverride,
                                 icon = { color ->
@@ -877,7 +879,7 @@ private fun HyperNavigation(
                         } else {
                             NavigationBarItem(
                                 selected = selectedIndex.intValue == index,
-                                onClick = { view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); tab.onClick() },
+                                onClick = { view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); tab.onClick() },
                                 icon = if (showIcons || tab.iconOnly) {
                                     tab.icon ?: tabImageVector?.invoke(index) ?: hyperIcon(tab.label)
                                 } else {

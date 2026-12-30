@@ -457,6 +457,26 @@ internal fun buildSettingsSearchEntries(
         }
         add(
             SettingsSearchEntry(
+                id = "haptic_strength",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("haptic_strength", "触感强度"),
+                path = listOf(appearance),
+                keywords = listOf(appearance, "haptic", "vibrate", "触感", "震动", "振动", "强度"),
+                target = SettingsSearchTarget.Route("appearance_settings"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
+                id = "smooth_corners",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("smooth_corner_cards", "平滑圆角"),
+                path = listOf(appearance),
+                keywords = listOf(appearance, "corner", "radius", "squircle", "圆角", "平滑"),
+                target = SettingsSearchTarget.Route("appearance_settings"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
                 id = "bottom_navigation_content",
                 category = SettingsSearchCategory.APPEARANCE,
                 title = tr("bottom_navigation_content", "底部导航栏内容"),
@@ -524,12 +544,34 @@ internal fun buildSettingsSearchEntries(
         )
         add(
             SettingsSearchEntry(
+                id = "seamless_parallel_takeover",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("seamless_parallel_takeover", "并行展开与第二条优先"),
+                summary = tr("seamless_parallel_takeover_summary", "开启后第二条一镜展开触发时，第一条自动从当前进度反向收缩，第二条优先展开并可并行收尾；关闭则恢复原来的串行逻辑"),
+                path = listOf(appearance, tr("seamless_animation", "一镜展开动画")),
+                keywords = listOf(appearance, "seamless", "parallel", "takeover", "一镜展开", "并行", "优先", "接管", "转场"),
+                target = SettingsSearchTarget.Route("appearance_settings"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
                 id = "seamless_backdrop_blur",
                 category = SettingsSearchCategory.APPEARANCE,
                 title = tr("seamless_backdrop_blur", "背景模糊"),
                 summary = tr("seamless_backdrop_blur_summary", "调节一镜展开与迷你播放器展开时的背景模糊程度，0% 即关闭"),
                 path = listOf(appearance, tr("seamless_animation", "一镜展开动画")),
                 keywords = listOf(appearance, "seamless", "blur", "background", "一镜展开", "背景模糊", "模糊", "展开"),
+                target = SettingsSearchTarget.Route("appearance_settings"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
+                id = "unlock_all_frame_rate_limits",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("unlock_all_frame_rate_limits", "解除所有帧率限制"),
+                summary = tr("unlock_all_frame_rate_limits_summary", "开启后自动关闭其余限帧开关，页面滑动、一镜转场、播放器与歌词跟随屏幕最高刷新率运行；关闭后恢复跟随系统，更耗电"),
+                path = listOf(appearance, tr("appearance_gestures_and_display", "手势与显示")),
+                keywords = listOf(appearance, "fps", "hz", "120hz", "refresh", "refresh rate", "frame rate", "帧率", "刷新率", "解除", "限制", "锁帧"),
                 target = SettingsSearchTarget.Route("appearance_settings"),
             ),
         )
@@ -792,6 +834,8 @@ internal fun buildSettingsSearchEntries(
                     floatingLyricsTitle,
                     tr("island_lyrics_title", "超级岛歌词"),
                     tr("player_lyric_copy_mode", "歌词复制方式"),
+                    tr("player_lyric_intro_dots", "前奏等待三点动画"),
+                    tr("ai_word_lyrics", "AI 逐字歌词（实验）"),
                     "lyrics", "lrc", "ttml", "歌词库", "歌词",
                 ),
                 target = SettingsSearchTarget.Route("lyrics_settings"),

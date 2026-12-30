@@ -2,6 +2,8 @@
 // Renderer adapter for HyperChanger's HyperMusicCover next/lyrics implementation.
 package btm.m.auraplayer.lyrics
 
+import btm.m.auraplayer.ui.performAuraHapticFeedback
+
 import android.content.Context
 import android.graphics.*
 import android.graphics.text.LineBreaker
@@ -251,6 +253,8 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
     private var browseSelected = -1
     private val browsePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val edgeMaskPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val introDotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var introDotsEnabled = true
     private var edgeMaskShader: LinearGradient? = null
     private var edgeMaskHeight = 0f
     private var edgeMaskFeather = 0f
@@ -260,6 +264,7 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
     private var lowPowerMode = false
     private var simulatedAodMode = false
     private var frameRateCap = 0
+    private var frameRateUnlocked = false
     private val blurDst = RectF()
     private val pvPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pvStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -278,7 +283,7 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
     private val longPressAction = Runnable {
         if (longPressRow >= 0 && !dragging && isAttachedToWindow) {
             longPressTriggered = true
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            performAuraHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             onLongPress(longPressRow)
             invalidate()
         }
@@ -436,6 +441,7 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
             return
         }
         val desiredFps = when {
+            frameRateUnlocked -> PLAYER_FRAME_120_FPS
             lowPowerMode -> PLAYER_FRAME_30_FPS
             frameRateCap > 0 -> frameRateCap
             else -> PLAYER_FRAME_60_FPS
@@ -478,6 +484,14 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
         cancelFrameSubscription()
         if (playing || dragging || scrollingAnimating || wheelSmoothing) ensureFrameSubscription()
     }
+    /** 解除所有帧率限制：歌词按共享帧驱动上限（屏幕最高刷新率，最高 120fps）派发。 */
+    fun setFrameRateUnlocked(unlocked: Boolean) {
+        if (frameRateUnlocked == unlocked) return
+        frameRateUnlocked = unlocked
+        cancelFrameSubscription()
+        if (playing || dragging || scrollingAnimating || wheelSmoothing) ensureFrameSubscription()
+    }
+
     fun submit(
         lines: List<LyricLine>,
         translation: Boolean,
@@ -515,6 +529,13 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
      * the same rate as the audio; extrapolating at 1x left the highlight behind the singing at
      * 1.25x/1.5x/2x until the next poll snapped it forward.
      */
+    /** 首句人声前的呼吸三点等待动画开关。 */
+    fun setLyricIntroDots(enabled: Boolean) {
+        if (introDotsEnabled == enabled) return
+        introDotsEnabled = enabled
+        invalidate()
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         val next = if (speed.isFinite() && speed > 0f) speed.coerceIn(0.25f, 4f) else 1f
         if (next == playbackSpeed) return
@@ -719,6 +740,9 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
         val index = source.indexOfLast { it.start <= ms }.coerceAtLeast(0)
         val previousCount = singing.count
         val browsingNow = !simulatedAodMode && browsing
+        val introActive = introDotsEnabled && !simulatedAodMode && !browsingNow && !dragging &&
+            !scrollingAnimating && !wheelSmoothing && now >= manualUntil && LyricIntro.active(source, ms)
+        val introHandoff = introActive && LyricIntro.handoff(source, ms)
         val groupChanged: Boolean
         if (browsingNow && focus >= 0) {
             // 浏览时冻结焦点与自动跟随：沿用上一帧布局，手指下的内容不会随切句漂移。
@@ -1155,6 +1179,10 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
             }
             canvas.restoreToCount(save)
         }
+        if (introActive) {
+            drawIntroDots(canvas, ms, introHandoff)
+            moving = true
+        }
         val feather = min(26f * d, height * .24f)
         if (feather > 0f) {
             val viewHeight = height.toFloat()
@@ -1186,7 +1214,9 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
         val wordAnimating = currentRow != null && !lowPowerMode && currentRow.line.hasWords() &&
             ms < rowWordTailEnd(currentRow.line)
         val themeTimeAnimated = !lowPowerMode && lyricTheme != LyricTheme.BLUR && browseAlpha < 0.95f
-        val continuousFrames = moving || pending.isNotEmpty() || (playing && (wordAnimating || themeTimeAnimated))
+        val introAnimating = introActive && playing && !lowPowerMode
+        val continuousFrames = moving || pending.isNotEmpty() ||
+            (playing && (wordAnimating || themeTimeAnimated || introAnimating))
         if (simulatedAodMode) {
             cancelFrameSubscription()
             if (playing) scheduleAodNextLine(ms)
@@ -1213,6 +1243,36 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
             } else if (browsing && !dragging && manualUntil > now) {
                 postInvalidateDelayed((manualUntil - now + 1).coerceAtLeast(1))
             }
+        }
+    }
+
+    /** 首句人声前的呼吸三点：进阶段逐点点亮，420ms 交接窗口脉冲渐隐。 */
+    private fun drawIntroDots(canvas: Canvas, positionMs: Int, handoff: Boolean) {
+        val firstStart = LyricIntro.firstSungStartMs(source).coerceAtLeast(1)
+        val remaining = (firstStart - positionMs).coerceAtLeast(0)
+        val progress = (positionMs.toFloat() / firstStart).coerceIn(0f, 1f)
+        val breath = 0.5f + 0.5f * kotlin.math.sin(
+            (positionMs % LyricIntro.BREATH_MS.toInt()) / LyricIntro.BREATH_MS * (Math.PI * 2.0),
+        ).toFloat()
+        val pulse = if (handoff) {
+            val t = 1f - remaining / LyricIntro.HANDOFF_MS.toFloat()
+            if (t < .45f) 1f + .28f * (t / .45f)
+            else (1.28f - .63f * ((t - .45f) / .55f)).coerceAtLeast(.65f)
+        } else {
+            .92f + .16f * breath
+        }
+        val fade = if (handoff) (remaining / LyricIntro.HANDOFF_MS.toFloat()).coerceIn(0f, 1f) else 1f
+        val radius = 5.4f * d * pulse
+        val gap = 16.5f * d
+        val originX = horizontalInsetDp * d + radius
+        val originY = height * .15f + radius + 6f * d
+        for (i in 0 until 3) {
+            val fill = ((progress * 3.15f) - i).coerceIn(0f, 1f)
+            val cx = originX + i * gap
+            introDotPaint.style = Paint.Style.FILL
+            introDotPaint.color = inkArgb
+            introDotPaint.alpha = ((.22f + .78f * fill) * fade * 255).toInt().coerceIn(0, 255)
+            canvas.drawCircle(cx, originY, radius, introDotPaint)
         }
     }
 

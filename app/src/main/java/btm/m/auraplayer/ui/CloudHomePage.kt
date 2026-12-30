@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -12,8 +13,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,6 +31,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PageSize
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -42,13 +48,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -61,9 +72,12 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import btm.m.auraplayer.playback.GlowProgressStyle
 import btm.m.auraplayer.ui.player.PLAYER_FRAME_30_FPS
 import btm.m.auraplayer.ui.player.PlayerFrameEffect
+import btm.m.auraplayer.ui.player.PlayerProgressBarPreview
 import btm.m.auraplayer.ui.player.homePressBloom
+import btm.m.auraplayer.ui.player.playerHyperPress
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -74,7 +88,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import btm.m.auraplayer.AuraViewModel
+import btm.m.auraplayer.KUGOU_ROAMING_PROVIDER
 import btm.m.auraplayer.R
 import btm.m.auraplayer.data.CatalogAlbum
 import btm.m.auraplayer.data.CloudPlaylist
@@ -87,12 +103,18 @@ import btm.m.auraplayer.data.LocalBannerStyle
 import btm.m.auraplayer.data.MusicCollection
 import btm.m.auraplayer.data.Song
 import btm.m.auraplayer.data.cloudSection
+import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.effects.blur as backdropBlur
 import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.isRuntimeShaderSupported
+import btm.m.auraplayer.ui.navigation.alive.AliveMaterial
+import btm.m.auraplayer.ui.navigation.alive.aliveSurface
+import btm.m.auraplayer.ui.navigation.alive.rememberAliveMaterialSettings
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
@@ -107,9 +129,9 @@ import kotlin.math.roundToInt
 /** 首页今日精选卡片封面的固定解码尺寸：与预热请求共用同一尺寸，命中 Coil 内存缓存后首帧即可同步直出。 */
 internal const val CloudHomeSpotlightArtworkPx = 560
 
-/** 私人 FM 卡片（96dp 封面）的实际解码尺寸：预热与卡片使用同一个 key，避免重复解码和揭罩后补图。 */
+/** 私人 FM 舞台唱片（132dp 封面）的实际解码尺寸：预热与舞台使用同一个 key，避免重复解码和揭罩后补图。 */
 internal fun personalFmArtworkRequestPx(density: Float): Int =
-    (96f * density).roundToInt().coerceIn(144, 512)
+    (132f * density).roundToInt().coerceIn(160, 720)
 
 /** NetEase home arranged as lightweight, horizontally scrolling sections. */
 @Composable
@@ -261,6 +283,7 @@ internal fun CloudHomePage(
                     PersonalFmHomeCardSection(
                         model = model,
                         horizontalPadding = itemHorizontalPadding,
+                        endPadding = pageMargin,
                         showTitle = showTitle,
                     )
                 }
@@ -2117,22 +2140,13 @@ internal fun KugouHomePage(
                     )
                 }
                 "personal_fm" -> item("kugou_personal_fm", contentType = "home_personal_fm") {
-                    val fmActive = model.roamingActiveProvider != null
-                    val fmPreview: Song = model.kugouFmPreviewSong
-                        ?: (if (fmActive) model.current else null) ?: return@item
-                    val fmSong = if (fmActive) model.current ?: fmPreview else fmPreview
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (showTitle) Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
-                            CloudHomeHeader(tr("personal_fm", "私人FM"))
-                        }
-                        PersonalFmGlassCard(
-                            model = model,
-                            song = fmSong,
-                            fmActive = fmActive,
-                            modifier = Modifier.padding(horizontal = itemHorizontalPadding),
-                            onStart = { model.startKugouRoamingMode() },
-                        )
-                    }
+                    PersonalFmHomeCardSection(
+                        model = model,
+                        horizontalPadding = itemHorizontalPadding,
+                        endPadding = pageMargin,
+                        showTitle = showTitle,
+                        provider = KUGOU_ROAMING_PROVIDER,
+                    )
                 }
                 "today_pick" -> if (kugouSpotlightCards.isNotEmpty()) item("kugou_home_today_pick", contentType = "home_spotlight") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2672,7 +2686,565 @@ private fun PersonalFmGlassCard(
     }
 }
 
-/** 首页私人 FM 提取色玻璃卡分区；心动页顶部直接复用同一份实现，保持样式与播放状态一致。 */
+/** 私人 FM 玻璃舞台几何：圆心 X 恒等于玻璃右缘，封面左半在玻璃内被模糊、右半在玻璃外保持清晰。 */
+private val FmStageInsetY = 12.dp
+private val FmGlassHeight = 174.dp
+private val FmStageHeight = FmGlassHeight + FmStageInsetY * 2
+private val FmGlassCorner = 36.dp
+private val FmCoverDiameter = 132.dp
+private val FmCoverGap = 10.dp
+private val FmPageSize = FmCoverDiameter + FmCoverGap
+private val FmGlassMinWidth = 204.dp
+private val FmGlassMaxWidth = 252.dp
+
+/** 卡片宽度随屏幕宽度伸缩：手机约 62% 屏宽（360dp 屏约 223dp），上限 252dp。 */
+private fun fmGlassWidth(stageWidth: Dp): Dp {
+    val preferred = (stageWidth * .62f).coerceIn(FmGlassMinWidth, FmGlassMaxWidth)
+    return preferred.coerceAtMost((stageWidth - 8.dp).coerceAtLeast(120.dp))
+}
+
+/** 私人 FM 舞台的统一 Alive 单表面：直接采样板块局部 backdrop，与底层封面共用同一套光学参数。 */
+@Composable
+private fun Modifier.fmStageAliveSurface(
+    backdrop: Backdrop,
+    shape: androidx.compose.ui.graphics.Shape,
+): Modifier {
+    val fallback = MiuixTheme.colorScheme.surfaceContainer
+    val advanced = LocalAdvancedMaterialEnabled.current && isRuntimeShaderSupported()
+    val material = rememberAliveMaterialSettings().material().copy(shadowAlpha = 0f)
+    val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
+    if (!advanced || LocalSeamlessLiteChrome.current) {
+        return this.fmFallbackGlowSurface(shape, dark, material, fallback)
+    }
+    val density = LocalDensity.current
+    val accent = MiuixTheme.colorScheme.primary
+    // 去掉 AliveShader 的投影，避免玻璃卡四角外侧出现一圈阴影；透光层次交给材质本身的模糊、内晕和边缘高光。
+    return this.aliveSurface(
+        backdrop = backdrop,
+        shape = shape,
+        radius = { size -> shape.aliveCornerRadiusPx(size, density) },
+        dark = dark,
+        accent = accent,
+        material = material,
+        fallback = fallback,
+    )
+}
+
+/** 不支持 RuntimeShader 时的统一回退：静态玻璃底 + 与 AliveMaterial 同源的边缘高光、内晕描边。 */
+@Composable
+private fun Modifier.fmFallbackGlowSurface(
+    shape: androidx.compose.ui.graphics.Shape,
+    dark: Boolean,
+    material: AliveMaterial,
+    fallback: Color,
+): Modifier {
+    val density = LocalDensity.current
+    val cornerPx = with(density) { FmGlassCorner.toPx() }
+    val rimPx = with(density) { material.rimWidth.toPx() }.coerceAtLeast(1f)
+    val glowPx = with(density) { material.glowWidth.toPx() }
+    val glowAlpha = (material.glowAlpha * if (dark) 1.2f else 1.6f).coerceIn(0f, .55f)
+    val rimAlpha = (material.rimAlpha * if (dark) .48f else .72f).coerceIn(0f, .85f)
+    return this
+        .clip(shape)
+        .background(fallback, shape)
+        .drawWithContent {
+            drawContent()
+            val steps = 4
+            for (i in 0 until steps) {
+                val frac = (i + 1f) / steps
+                val w = glowPx * frac * 2f
+                if (w <= 0f || size.width <= w || size.height <= w) continue
+                drawRoundRect(
+                    color = Color.White.copy(alpha = glowAlpha * (1f - frac) * .55f),
+                    topLeft = Offset(w / 2f, w / 2f),
+                    size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w),
+                    cornerRadius = CornerRadius((cornerPx - w / 2f).coerceAtLeast(0f), (cornerPx - w / 2f).coerceAtLeast(0f)),
+                    style = Stroke(w),
+                )
+            }
+            if (size.width > rimPx && size.height > rimPx) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = rimAlpha),
+                    topLeft = Offset(rimPx / 2f, rimPx / 2f),
+                    size = androidx.compose.ui.geometry.Size(size.width - rimPx, size.height - rimPx),
+                    cornerRadius = CornerRadius((cornerPx - rimPx / 2f).coerceAtLeast(0f), (cornerPx - rimPx / 2f).coerceAtLeast(0f)),
+                    style = Stroke(rimPx),
+                )
+            }
+        }
+}
+
+/** 顶部模糊入场 + 轻微缩放的局部内容交叉替换；只作用于 FM 标题区，不做整页模糊。 */
+@Composable
+private fun <T> FmBlurCrossfade(
+    targetState: T,
+    label: String,
+    modifier: Modifier = Modifier,
+    content: @Composable (T) -> Unit,
+) {
+    val blur = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    val maxBlurPx = with(density) { 7.dp.toPx() }
+    LaunchedEffect(targetState) {
+        blur.snapTo(1f)
+        blur.animateTo(0f, tween(280, easing = FastOutSlowInEasing))
+    }
+    Box(modifier.graphicsLayer {
+        val b = blur.value
+        renderEffect = if (b > .03f) sharedBlurEffect(maxBlurPx * b) else null
+    }) {
+        Crossfade(
+            targetState = targetState,
+            animationSpec = tween(240, easing = FastOutSlowInEasing),
+            label = label,
+        ) { shown -> content(shown) }
+    }
+}
+
+@Composable
+private fun PersonalFmGlassStagePlaceholder(
+    horizontalPadding: Dp,
+    endPadding: Dp,
+    onClick: () -> Unit,
+) {
+    val container = MiuixTheme.colorScheme.surfaceContainer
+    val ink = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    BoxWithConstraints(Modifier.fillMaxWidth().height(FmStageHeight)) {
+        val glassWidth = fmGlassWidth(maxWidth)
+        val shape = RoundedCornerShape(FmGlassCorner)
+        Box(
+            Modifier
+                .padding(start = horizontalPadding, top = FmStageInsetY)
+                .size(glassWidth, FmGlassHeight)
+                .clip(shape)
+                .background(container.copy(alpha = .72f))
+                .clickable(onClick = onClick),
+        ) {
+            Column(
+                Modifier.fillMaxSize().padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(Modifier.width(72.dp).height(11.dp).clip(RoundedCornerShape(5.dp)).background(ink.copy(alpha = .14f)))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.fillMaxWidth(.84f).height(19.dp).clip(RoundedCornerShape(6.dp)).background(ink.copy(alpha = .16f)))
+                    Box(Modifier.fillMaxWidth(.55f).height(12.dp).clip(RoundedCornerShape(5.dp)).background(ink.copy(alpha = .10f)))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Box(Modifier.size(40.dp).clip(CircleShape).background(ink.copy(alpha = .08f)))
+                    Spacer(Modifier.width(3.dp))
+                    Box(Modifier.size(46.dp).clip(CircleShape).background(ink.copy(alpha = .14f)))
+                    Spacer(Modifier.width(3.dp))
+                    Box(Modifier.size(40.dp).clip(CircleShape).background(ink.copy(alpha = .08f)))
+                }
+            }
+        }
+        Box(
+            Modifier
+                .padding(
+                    start = horizontalPadding + glassWidth - FmCoverDiameter / 2,
+                    top = FmStageInsetY + (FmGlassHeight - FmCoverDiameter) / 2,
+                )
+                .size(FmCoverDiameter)
+                .clip(CircleShape)
+                .background(container)
+                .clickable(onClick = onClick),
+        )
+    }
+}
+
+/**
+ * 私人 FM 玻璃舞台：
+ * - 直接走统一 Alive 单表面（仅局部采样板块自身的页面底色与封面，不触碰整页 navBackdrop，不再叠灰色覆盖层）；
+ * - 无限虚拟 Pager 横向换台，圆封面圆心恒等于玻璃右缘；玻璃内左半被模糊、右半清晰；
+ * - 未播放时也展示多张预览唱片，滑动/点邻封/上一首/下一首都会真实起播或切歌；
+ * - 只有正在播放的当前台以 30fps 节流旋转，其它台保留各自停下的角度。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PersonalFmGlassStagePager(
+    model: AuraViewModel,
+    currentSong: Song,
+    fmActive: Boolean,
+    deckSongs: List<Song>,
+    localArtworkSongKey: String?,
+    localArtworkUri: String?,
+    horizontalPadding: Dp,
+    endPadding: Dp,
+    edgeFadeEnabled: Boolean,
+    onStationSelected: (Song) -> Unit,
+    onStep: (Int) -> Unit,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val coverPx = personalFmArtworkRequestPx(density.density)
+    val deck = remember(deckSongs, currentSong.key) {
+        val base = deckSongs.ifEmpty { listOf(currentSong) }
+        if (base.any { it.key == currentSong.key }) base else listOf(currentSong) + base
+    }
+    val deckKeys = remember(deck) { deck.map { it.key } }
+    val deckCount = deck.size.coerceAtLeast(1)
+    val initialPage = remember(deckKeys) {
+        val mid = Int.MAX_VALUE / 2
+        val index = deck.indexOfFirst { it.key == currentSong.key }.coerceAtLeast(0)
+        mid - Math.floorMod(mid, deckCount) + index
+    }
+    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { Int.MAX_VALUE })
+    val pagerPosition by remember(pagerState) {
+        derivedStateOf { pagerState.currentPage + pagerState.currentPageOffsetFraction }
+    }
+    val focusedSong = deck[Math.floorMod(pagerState.currentPage, deckCount)]
+
+    // 外部切歌（按钮、通知栏、播放器下一首）时把 Pager 对齐到当前台；用户自己滑到位时不重复滚动。
+    val previousDeckKeys = remember { mutableStateOf<List<String>?>(null) }
+    val autoScrolling = remember { mutableStateOf(false) }
+    LaunchedEffect(deckKeys, currentSong.key) {
+        val count = deckCount
+        val targetIndex = deck.indexOfFirst { it.key == currentSong.key }.coerceAtLeast(0)
+        val current = pagerState.currentPage
+        val remainder = Math.floorMod(current, count)
+        val base = current - remainder + targetIndex
+        val target = when {
+            targetIndex == remainder && pagerState.currentPageOffsetFraction == 0f -> current
+            base < current - count / 2 -> base + count
+            base > current + count / 2 -> base - count
+            else -> base
+        }.coerceIn(0, Int.MAX_VALUE - 1)
+        if (target != current || pagerState.currentPageOffsetFraction != 0f) {
+            autoScrolling.value = true
+            try {
+                if (previousDeckKeys.value == deckKeys && kotlin.math.abs(target - current) <= 2) {
+                    pagerState.animateScrollToPage(target, animationSpec = tween(260, easing = FastOutSlowInEasing))
+                } else {
+                    pagerState.scrollToPage(target)
+                }
+            } finally {
+                autoScrolling.value = false
+            }
+        }
+        previousDeckKeys.value = deckKeys
+    }
+
+    var userBrowsing by remember { mutableStateOf(false) }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (scrolling && !autoScrolling.value) userBrowsing = true
+            }
+    }
+    // 用最新值比较当前台：外部切歌只改 currentSong 而 deckKeys 不变时，
+    // 不能拿首次组合捕获的旧歌做“滑回原台不重复起播”判断。
+    val latestCurrentKey by rememberUpdatedState(currentSong.key)
+    val latestStationSelected by rememberUpdatedState(onStationSelected)
+    LaunchedEffect(pagerState, deckKeys) {
+        snapshotFlow {
+            if (pagerState.isScrollInProgress || pagerState.currentPageOffsetFraction != 0f) null
+            else pagerState.currentPage
+        }.collect { page ->
+            if (page == null || !userBrowsing) return@collect
+            userBrowsing = false
+            val target = deck[Math.floorMod(page, deckCount)]
+            if (target.key == latestCurrentKey) return@collect
+            latestStationSelected(target)
+        }
+    }
+
+    val theme = rememberHomeBannerTheme(focusedSong.artwork)
+    val accent by animateColorAsState(theme.accent, tween(520, easing = FastOutSlowInEasing), label = "fmStageAccent")
+    val surface = MiuixTheme.colorScheme.surface
+    val onGlass = MiuixTheme.colorScheme.onSurface
+    val playing = model.playing
+    val playingNow = fmActive && playing
+    val covered = LocalHomeCovered.current.value || LocalPlayerOverlayActive.current.value
+    // 未播放时点当前唱片/播放键必须从当前展示的这张唱片起播，而不是重建队列后从随机首曲开始。
+    val openOrStart: () -> Unit = {
+        if (fmActive) runCatching { (context as? btm.m.auraplayer.MainActivity)?.requestOpenPlayer() }
+        else onStationSelected(focusedSong)
+    }
+    val toggle: () -> Unit = {
+        if (fmActive) model.togglePlayback() else onStationSelected(focusedSong)
+    }
+
+    // 每首歌各自持有旋转相位，停下的台保持原角度，切过去时不会跳一下。
+    val rotationStates = remember { mutableMapOf<String, MutableFloatState>() }
+    val spinningKey = if (playingNow) focusedSong.key else null
+    var lastFrameMs by remember { mutableLongStateOf(0L) }
+    PlayerFrameEffect(enabled = spinEnabled(spinningKey, covered), fps = PLAYER_FRAME_30_FPS) { nowMs ->
+        val last = lastFrameMs
+        lastFrameMs = nowMs
+        if (last != 0L) {
+            val dt = (nowMs - last).coerceIn(0L, 100L).toFloat()
+            val activeKey = spinningKey ?: return@PlayerFrameEffect
+            val state = rotationStates.getOrPut(activeKey) { mutableFloatStateOf(0f) }
+            state.floatValue += dt * 0.02f
+        }
+    }
+
+    // 板块局部采样源：仅页面底色 + 同 Pager 封面，交给统一 Alive 材质折射；不再手工画色渍/灰色覆盖层。
+    val surfaceState = rememberUpdatedState(surface)
+    val stageBackdrop = rememberLayerBackdrop {
+        drawRect(surfaceState.value)
+        drawContent()
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth().height(FmStageHeight)) {
+        val glassWidth = fmGlassWidth(maxWidth)
+        val railStart = horizontalPadding
+        val pageSizePx = with(density) { FmPageSize.toPx() }
+        val fadeStartPx = with(density) { (railStart + glassWidth).toPx() }
+        val fadeEndPx = with(density) { (railStart + (glassWidth - FmCoverDiameter).coerceAtLeast(0.dp)).toPx() }
+
+        // 采样源：页面底色 + 同 Pager 圆封面（仅录制进 backdrop，不上屏），玻璃卡覆盖在其上。
+        // Pager 与首页普通横滑行一样套上左右 32dp 条件羽化，收边与首页统一。
+        Box(Modifier.matchParentSize().layerBackdrop(stageBackdrop)) {
+            Box(
+                Modifier.matchParentSize().then(
+                    if (edgeFadeEnabled) {
+                        homeConditionalEdgeFade(startVisible = true, endVisible = true)
+                    } else Modifier,
+                ),
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    pageSize = PageSize.Fixed(FmPageSize),
+                    contentPadding = PaddingValues(
+                        start = railStart + (glassWidth - FmPageSize / 2),
+                        end = endPadding.coerceAtLeast(0.dp),
+                    ),
+                    pageSpacing = 0.dp,
+                    beyondViewportPageCount = 2,
+                    key = { page -> page },
+                    modifier = Modifier.fillMaxSize(),
+                ) { page ->
+                    val song = deck[Math.floorMod(page, deckCount)]
+                    val angleState = rotationStates.getOrPut(song.key) { mutableFloatStateOf(0f) }
+                    val fadeAlpha = {
+                        val centerX = fadeStartPx + (page - pagerPosition) * pageSizePx
+                        if (fadeStartPx <= fadeEndPx) 1f
+                        else ((centerX - fadeEndPx) / (fadeStartPx - fadeEndPx)).coerceIn(0f, 1f)
+                    }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier
+                                .size(FmCoverDiameter)
+                                .graphicsLayer {
+                                    rotationZ = angleState.floatValue
+                                    alpha = fadeAlpha()
+                                }
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    if (page == pagerState.currentPage) openOrStart() else onStationSelected(song)
+                                },
+                        ) {
+                            Artwork(
+                                if (song.key == currentSong.key && localArtworkUri != null && song.key == localArtworkSongKey) {
+                                    localArtworkUri
+                                } else song.artwork,
+                                Modifier.fillMaxSize(),
+                                circular = true,
+                                requestSizePx = coverPx,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 统一 Alive 单表面：直接采样 stageBackdrop，底层封面折射与表层玻璃罩共用同一坐标系与同一材质参数。
+        val glassShape = RoundedCornerShape(FmGlassCorner)
+        Box(
+            Modifier
+                .align(Alignment.TopStart)
+                .padding(start = railStart, top = FmStageInsetY)
+                .size(glassWidth, FmGlassHeight)
+                .fmStageAliveSurface(backdrop = stageBackdrop, shape = glassShape),
+        ) {
+            PersonalFmGlassContent(
+                model = model,
+                song = focusedSong,
+                active = fmActive,
+                playing = playingNow,
+                onGlass = onGlass,
+                accent = accent,
+                onOpen = openOrStart,
+                onToggle = toggle,
+                onPrevious = { onStep(-1) },
+                onNext = { onStep(1) },
+            )
+        }
+    }
+}
+
+private fun spinEnabled(spinningKey: String?, covered: Boolean): Boolean =
+    spinningKey != null && !covered
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PersonalFmGlassContent(
+    model: AuraViewModel,
+    song: Song,
+    active: Boolean,
+    playing: Boolean,
+    onGlass: Color,
+    accent: Color,
+    onOpen: () -> Unit,
+    onToggle: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val appearance by model.app.nowPlaying.state.collectAsStateWithLifecycle()
+    val barHeight = if (appearance.glowProgress == GlowProgressStyle.ONE) 28.dp else 24.dp
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                painter = painterResource(R.drawable.ic_player_roaming),
+                contentDescription = null,
+                modifier = Modifier.size(12.dp),
+                colorFilter = ColorFilter.tint(accent),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = tr("personal_fm", "私人FM"),
+                fontSize = 10.5.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = onGlass.copy(alpha = .64f),
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        FmBlurCrossfade(targetState = song, label = "fmStageMeta", modifier = Modifier.fillMaxWidth()) { shown ->
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    text = shown.title,
+                    fontSize = 17.5.sp,
+                    lineHeight = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.2).sp,
+                    color = onGlass,
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip,
+                    softWrap = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 21.dp)
+                        .basicMarquee(iterations = Int.MAX_VALUE, repeatDelayMillis = 1200, initialDelayMillis = 900)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(role = Role.Button, onClick = onOpen),
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = shown.artist.ifBlank { tr("personal_fm_subtitle", "为你私人定制的电台") },
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = onGlass.copy(alpha = .66f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                PlayerProgressBarPreview(
+                    model = model,
+                    songKey = "${if (active) "active" else "preview"}:${shown.key}",
+                    artwork = shown.artwork,
+                    appearance = appearance,
+                    active = active,
+                    durationHintMs = shown.duration,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp)
+                        .height(barHeight)
+                        .then(if (!active) Modifier.clickable(role = Role.Button, onClick = onOpen) else Modifier),
+                )
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Row(
+            Modifier.fillMaxWidth().height(48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            FmControlButton(
+                accent = accent,
+                iconRes = R.drawable.ic_player_previous,
+                label = tr("previous_track", "上一首"),
+                iconSize = 20.dp,
+                boxSize = 44.dp,
+                tint = onGlass.copy(alpha = .90f),
+                onClick = onPrevious,
+            )
+            Spacer(Modifier.width(12.dp))
+            FmControlButton(
+                accent = accent,
+                iconRes = if (playing) R.drawable.ic_player_pause else R.drawable.ic_player_play,
+                label = if (playing) tr("pause", "暂停") else tr("play", "播放"),
+                iconSize = 25.dp,
+                boxSize = 48.dp,
+                tint = onGlass,
+                onClick = onToggle,
+            )
+            Spacer(Modifier.width(12.dp))
+            FmControlButton(
+                accent = accent,
+                iconRes = R.drawable.ic_player_next,
+                label = tr("next_track", "下一首"),
+                iconSize = 20.dp,
+                boxSize = 44.dp,
+                tint = onGlass.copy(alpha = .90f),
+                onClick = onNext,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FmControlButton(
+    accent: Color,
+    iconRes: Int,
+    label: String,
+    iconSize: Dp,
+    boxSize: Dp,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .size(boxSize)
+            // 与迷你播放器同一套按压动画：弹簧缩放 + 径向光晕 + 白色核心高光，按下即触发触感。
+            .playerHyperPress(interactionSource, accent)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        AnimatedContent(
+            targetState = iconRes,
+            transitionSpec = { iconSwapTransition() },
+            label = "fmControlIconSwap",
+        ) { shownIcon ->
+            Image(
+                painter = painterResource(shownIcon),
+                contentDescription = label,
+                modifier = Modifier.size(iconSize),
+                colorFilter = ColorFilter.tint(tint),
+            )
+        }
+    }
+}
+
+/** 首页私人 FM 提取色玻璃卡分区；心动页/猜你喜欢页直接复用同一份实现，保持样式与播放状态一致。 */
 @Composable
 internal fun PersonalFmHomeCardSection(
     model: AuraViewModel,
@@ -2680,18 +3252,67 @@ internal fun PersonalFmHomeCardSection(
     modifier: Modifier = Modifier,
     showTitle: Boolean = false,
     onLoginNeeded: (() -> Unit)? = null,
+    provider: String = "",
+    endPadding: Dp = horizontalPadding,
+    edgeFadeEnabled: Boolean = true,
 ) {
-    val fmActive = model.roamingActiveProvider != null
-    val previewSong = if (model.account != null && model.roamingPreviewVisualReady) model.roamingPreviewSong else null
+    val isKugou = provider == KUGOU_ROAMING_PROVIDER
+    val fmActive = model.roamingActiveProvider == provider
+    val previewSong: Song? = if (isKugou) {
+        model.kugouFmPreviewSong ?: model.current?.takeIf { fmActive }
+    } else if (model.account != null && model.roamingPreviewVisualReady) {
+        model.roamingPreviewSong
+    } else null
     val fmSong: Song? = if (fmActive) model.current ?: previewSong else previewSong
+    val needLogin = !isKugou && !fmActive && model.account == null && onLoginNeeded != null
+    val deck = if (isKugou) model.kugouPersonalFmDeck else model.personalFmDeck
+    val localArtworkSongKey = if (!isKugou) model.roamingPreviewSong?.key else null
+    val localArtworkUri = if (!isKugou) model.roamingPreviewArtworkLocalUri else null
     val start: () -> Unit = {
-        if (model.account == null && onLoginNeeded != null) onLoginNeeded() else model.startRoamingMode()
+        if (needLogin) onLoginNeeded?.invoke()
+        else if (isKugou) model.startKugouRoamingMode()
+        else model.startRoamingMode()
     }
+    val selectStation: (Song) -> Unit = { song ->
+        if (needLogin) onLoginNeeded?.invoke()
+        else if (isKugou) model.playKugouFmStation(song.key)
+        else model.playPersonalFmStation(song.key)
+    }
+    val stepStation: (Int) -> Unit = { delta ->
+        if (needLogin) onLoginNeeded?.invoke()
+        else if (isKugou) model.kugouPersonalFmStep(delta)
+        else model.personalFmStep(delta)
+    }
+    val glassStageStyle = model.settings.value.personalFmGlassStage
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (showTitle) {
             Box(Modifier.padding(horizontal = horizontalPadding)) {
                 CloudHomeHeader(tr("personal_fm", "私人FM"))
             }
+        }
+        if (glassStageStyle) {
+            if (fmSong != null) {
+                PersonalFmGlassStagePager(
+                    model = model,
+                    currentSong = fmSong,
+                    fmActive = fmActive,
+                    deckSongs = deck,
+                    localArtworkSongKey = localArtworkSongKey,
+                    localArtworkUri = localArtworkUri,
+                    horizontalPadding = horizontalPadding,
+                    endPadding = endPadding,
+                    edgeFadeEnabled = edgeFadeEnabled,
+                    onStationSelected = selectStation,
+                    onStep = stepStation,
+                )
+            } else {
+                PersonalFmGlassStagePlaceholder(
+                    horizontalPadding = horizontalPadding,
+                    endPadding = endPadding,
+                    onClick = start,
+                )
+            }
+            return@Column
         }
         Crossfade(
             targetState = fmSong != null,
@@ -2705,8 +3326,7 @@ internal fun PersonalFmHomeCardSection(
                     model = model,
                     song = song,
                     fmActive = fmActive,
-                    artworkUriOverride = model.roamingPreviewArtworkLocalUri
-                        .takeIf { song.key == model.roamingPreviewSong?.key },
+                    artworkUriOverride = localArtworkUri?.takeIf { song.key == localArtworkSongKey },
                     onStart = start,
                 )
             } else {

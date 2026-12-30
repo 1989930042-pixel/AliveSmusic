@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.performAuraHapticFeedback
+
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import btm.m.auraplayer.ui.AuraMotion
@@ -88,6 +90,7 @@ import btm.m.auraplayer.spatialcover.SpatialMattingModel
 import btm.m.auraplayer.playback.StreamQuality
 import btm.m.auraplayer.playback.SleepTimerEnd
 import btm.m.auraplayer.playback.NowPlayingConfig
+import btm.m.auraplayer.together.TogetherListenManager
 import btm.m.auraplayer.playback.PlayerTheme
 import btm.m.auraplayer.playback.GlowProgressStyle
 import btm.m.auraplayer.playback.PlayerWeather
@@ -395,6 +398,8 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     if (liveSong != null) retainedSong = liveSong
     val song = liveSong ?: retainedSong ?: return
     val rawAppearance by model.app.nowPlaying.state.collectAsStateWithLifecycle()
+    // 全局「解除所有帧率限制」由外观设置持有；这里直接读取 Compose 状态以保证即时重组生效。
+    val unlockFrameRateLimits = model.app.settings.value.unlockAllFrameRateLimits
     // 全局动效预算：流畅材质下统一关闭高成本连续动效（切歌翻面/转场、视差、天气粒子），
     // 保留静态色彩与布局，避免逐个页面重复判断。
     val smoothMotionBudget = !btm.m.auraplayer.ui.LocalAdvancedMaterialEnabled.current
@@ -407,6 +412,29 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         )
     }
     val context = LocalContext.current
+    val togetherListenManager = remember(model, context) {
+        btm.m.auraplayer.together.TogetherListenManager(context.applicationContext, model)
+    }
+    DisposableEffect(togetherListenManager, model) {
+        val toggleHandler = { togetherListenManager.requestGuestTogglePlayback() }
+        val queueNextHandler = { song: btm.m.auraplayer.data.Song ->
+            togetherListenManager.requestGuestQueueNext(song)
+        }
+        val hostSnapshotNotifier = { togetherListenManager.notifyHostStateChanged() }
+        val guestBufferingHandler = { buffering: Boolean -> togetherListenManager.notifyGuestBuffering(buffering) }
+        model.togetherGuestToggleHandler = toggleHandler
+        model.togetherGuestQueueNextHandler = queueNextHandler
+        model.togetherHostSnapshotNotifier = hostSnapshotNotifier
+        model.togetherGuestBufferingHandler = guestBufferingHandler
+        onDispose {
+            if (model.togetherGuestToggleHandler === toggleHandler) model.togetherGuestToggleHandler = null
+            if (model.togetherGuestQueueNextHandler === queueNextHandler) model.togetherGuestQueueNextHandler = null
+            if (model.togetherHostSnapshotNotifier === hostSnapshotNotifier) model.togetherHostSnapshotNotifier = null
+            if (model.togetherGuestBufferingHandler === guestBufferingHandler) model.togetherGuestBufferingHandler = null
+            togetherListenManager.close()
+        }
+    }
+    val togetherSeamless = model.settings.value
     val mainActivity = remember(context) { context.findMainActivityOrNull() }
     val videoFullscreen = mainActivity?.videoFullscreenActive == true
     val setVideoFullscreen: (Boolean) -> Unit = remember(mainActivity) {
@@ -436,6 +464,10 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         }
     }
     val mixVisual by model.app.auraMix.visual.collectAsStateWithLifecycle()
+    val nowPlayingConfig by model.app.nowPlaying.state.collectAsStateWithLifecycle()
+    LaunchedEffect(nowPlayingConfig.aiWordLyrics) {
+        model.syncAiWordLyricsFromSettings(nowPlayingConfig.aiWordLyrics)
+    }
     var foreground by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         foreground = true
@@ -502,9 +534,21 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     var settlingSwipe by remember { mutableStateOf(false) }
     var lyricMenuOpen by remember { mutableStateOf(false) }
     var actionsOpen by remember { mutableStateOf(false) }
+    // 打开「更多」面板时就在后台预热 WebRTC 工厂：通常用户接着点「一起听」时已经初始化完成，
+    // 生成邀请/应答不再等待原生加载；不打开该面板则完全不初始化，不增加常驻开销。
+    LaunchedEffect(actionsOpen) {
+        if (actionsOpen) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                btm.m.auraplayer.together.TogetherWebRtcSession.warmUp(context.applicationContext)
+            }
+        }
+    }
     var biliPagesDialog by remember { mutableStateOf<List<Song>?>(null) }
     var playlistPickerOpen by remember { mutableStateOf(false) }
     var audioOutputOpen by remember { mutableStateOf(false) }
+    var audioOutputAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var togetherListenOpen by remember { mutableStateOf(false) }
+    var togetherListenAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var actionsBusy by remember { mutableStateOf(false) }
     var shareOpening by remember { mutableStateOf(false) }
     // 倍速/定时等临时提示由播放页顶层持有：面板内滚动不会带走它；面板打开时只在面板顶部显示，
@@ -564,8 +608,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                 queueOpen = false
             }
             context.takeIf { it is android.app.Activity }?.let { activity ->
-                (activity as android.app.Activity).window.decorView.performHapticFeedback(
-                    android.view.HapticFeedbackConstants.LONG_PRESS,
+                (activity as android.app.Activity).window.decorView.performAuraHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS,
                 )
             }
         }
@@ -626,7 +669,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     val style = model.settings.value.navigation
     val colorStyle = LocalAuraColorStyle.current
     val playerBackdrop = rememberLayerBackdrop()
-    val miuixBackdrop = rememberMiuixBackdrop()
+    val miuixBackdrop = rememberMiuixBackdropSource(playerBackdrop)
     val isMaterialTheme = appearance.theme == PlayerTheme.MATERIAL
     val isOneTheme = appearance.theme == PlayerTheme.ONE
     val lyricThemeActiveOnScreen = appearance.lyricTheme != btm.m.auraplayer.playback.LyricTheme.BLUR && lyricsOpen && !queueOpen
@@ -807,7 +850,18 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     val spatialCoverActive = spatialCoverEligible && spatialCoverRequested &&
         spatialCoverState is SpatialCoverResolveState.Ready && open && foreground && !compactOpen && !shareActive && !playerSimulatedAodState
     val spatialActive = spatialLyricsActive || spatialCoverActive || stageGyroParallaxActive
-    val spatialTilt = rememberSpatialGyroTilt(enabled = spatialActive)
+    // 歌词页期间舞台暂时隐藏，但传感器保持注册：切回封面时可直接恢复 60/120Hz 视差，
+    // 避免反复注销/重注册导致部分机型锁定或丢帧。
+    val spatialSensorEnabled = open && foreground && !shareActive && !playerSimulatedAodState && (
+        stageGyroParallaxActive ||
+            (hostActiveCoverTheme == CoverTheme.COVERFLOW && appearance.coverflowParallax) ||
+            (hostActiveCoverTheme == CoverTheme.TILED && appearance.tiledParallax) ||
+            appearance.spatialLyrics || spatialCoverEligible
+        )
+    val spatialTilt = rememberSpatialGyroTilt(
+        enabled = spatialActive,
+        keepSensorRegistered = spatialSensorEnabled,
+    )
     val canPrepareBackground = foreground && miniVisible && !open
     var prepareBackground by remember { mutableStateOf(false) }
     LaunchedEffect(canPrepareBackground) {
@@ -922,7 +976,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                 } else {
                     renderEffect = null
                 }
-            }.layerBackdrop(playerBackdrop).miuixLayerBackdrop(miuixBackdrop)
+            }.layerBackdrop(playerBackdrop)
         }
         // Publish the actual morph, including drag/predictive back and cancelled gestures.
         // The shell blurs its own page layers so shared artwork/metadata stay sharp.
@@ -1110,7 +1164,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         Box(
             surfaceModifier
             .playerMiniDragGesture(enabled = miniSurfaceVisible && !open && !settlingSwipe && !shareOpening,
-                allowTrackSwipe = appearance.swipeTracks,
+                allowTrackSwipe = appearance.swipeTracks && !model.togetherGuestReadOnly,
                 onStart = { axis ->
                     miniDrag.begin(axis, expansion.value)
                     if (axis == MiniPlayerDragAxis.EXPAND) gesturing = true
@@ -1148,7 +1202,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                         }
                     } else if (miniDrag.axis == MiniPlayerDragAxis.TRACK) {
                         val offset = miniSwipeOffset.value + miniDrag.horizontalOffset
-                        val changeTrack = released && abs(offset) > miniThresholdPx
+                        val changeTrack = released && abs(offset) > miniThresholdPx && !model.togetherGuestReadOnly
                         val direction = if (offset < 0f) 1 else -1
                         scope.launch {
                             try {
@@ -1213,16 +1267,13 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                         .padding(start = if (railSource) railInset else 0.dp)
                 ) {
                     Box(Modifier.fillMaxSize()) {
-                    PlayerThemeBackground(song.artwork, coverPalette, appearance, lyricProgress.value.coerceIn(0f, 1f),
+                    PlayerThemeBackground(song.artwork, coverPalette, appearance,
+                        compactProgress = { lyricProgress.value.coerceIn(0f, 1f) },
                         animate = open && foreground && !gesturing && !shareActive &&
                             !(playerImmersiveState && appearance.immersiveLowPower) && !playerSimulatedAodState,
                         playing = model.playing,
-                        queueBlend = queueBlend.value.coerceIn(0f, 1f),
-                        spatialTilt = if (appearance.spatialLyrics && lyricProgress.value > 0f) {
-                            scaleSpatialParallaxTilt(spatialTilt.value, appearance.spatialLyricsSensitivity) * lyricProgress.value.coerceIn(0f, 1f)
-                        } else {
-                            Offset.Zero
-                        },
+                        queueBlend = { queueBlend.value.coerceIn(0f, 1f) },
+                        spatialTilt = { spatialTilt.value },
                         expressive = activeExpressive,
                         oneUi = activeOneUi,
                         modifier = backgroundModifier,
@@ -1243,6 +1294,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                             playerImmersiveState = immersed
                             playerSimulatedAodState = aod
                         },
+                        unlockFrameRateLimits = unlockFrameRateLimits,
                         miniMetrics = miniMetrics,
                         appearance = appearance, active = open && foreground && !shareActive, controlsUnobscured = !actionsBusy && !lyricMenuOpen && !shareActive,
                         spatialTilt = spatialTilt,
@@ -1260,6 +1312,11 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                         oneUi = activeOneUi,
                         onLyricMenuExpanded = { lyricMenuOpen = it },
                         miuixBackdrop = miuixBackdrop, onMore = onMoreActions,
+                        togetherCapsuleState = { togetherListenManager.capsuleState },
+                        onTogetherCapsuleClick = { bounds ->
+                            togetherListenAnchor = bounds
+                            togetherListenOpen = true
+                        },
                         spatialCoverRequested = spatialCoverRequested,
                         spatialCoverState = spatialCoverState,
                         onToggleSpatialCover = { spatialCoverRequested = !spatialCoverRequested },
@@ -1344,25 +1401,27 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                 // Share the page morph's progress so interrupted/predictive back reverses both
                 // the play button's movement and the next button's disappearance in place.
                 Box(Modifier.align(Alignment.CenterEnd).graphicsLayer {
-                    translationX = (-50.dp * (1f - dockNow())).toPx()
+                    translationX = if (model.togetherGuestReadOnly) 0f else (-50.dp * (1f - dockNow())).toPx()
                 }) {
                     PlayerButton(if (model.playbackRequested) R.drawable.ic_player_pause else R.drawable.ic_player_play,
                         if (model.playbackRequested) tr("pause", "暂停") else tr("play", "播放"), miniColor,
                         38.dp * .8f * .92f, 40.dp, model::togglePlayback)
                 }
-                Box(Modifier.align(Alignment.CenterEnd).graphicsLayer {
-                    val dock = dockNow()
-                    alpha = 1f - dock
-                    scaleX = 1f - dock
-                    scaleY = 1f - dock
-                    // dock 为 0 时也套 blur 会生成一个独立图层，按压光晕被裁成方块；
-                    // 只在真正需要模糊时才加。
-                    val blurPx = (dock * 8f).dp.toPx()
-                    clip = blurPx > .01f
-                    renderEffect = if (clip && !AuraMotion.reduced) sharedBlurEffect(blurPx) else null
-                }) {
-                    PlayerButton(R.drawable.ic_player_next, tr("next_track", "下一首"), miniColor,
-                        38.dp * .8f * .92f, 40.dp, model::next)
+                if (!model.togetherGuestReadOnly) {
+                    Box(Modifier.align(Alignment.CenterEnd).graphicsLayer {
+                        val dock = dockNow()
+                        alpha = 1f - dock
+                        scaleX = 1f - dock
+                        scaleY = 1f - dock
+                        // dock 为 0 时也套 blur 会生成一个独立图层，按压光晕被裁成方块；
+                        // 只在真正需要模糊时才加。
+                        val blurPx = (dock * 8f).dp.toPx()
+                        clip = blurPx > .01f
+                        renderEffect = if (clip && !AuraMotion.reduced) sharedBlurEffect(blurPx) else null
+                    }) {
+                        PlayerButton(R.drawable.ic_player_next, tr("next_track", "下一首"), miniColor,
+                            38.dp * .8f * .92f, 40.dp, model::next)
+                    }
                 }
             }
             // 平板/横屏：展开后左栏导航已隐藏，播放器铺满全屏，左上角补一颗返回键。
@@ -1443,7 +1502,9 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                 singAndTranslationInMoreSheet = appearance.singAndTranslationInMoreSheet,
                 vocalSepInMoreSheet = appearance.vocalSepInMoreSheet,
                 onAddToPlaylist = { actionsOpen = false; playlistPickerOpen = true },
-                onAudioOutput = { actionsOpen = false; audioOutputOpen = true },
+                onAudioOutput = { bounds -> actionsOpen = false; audioOutputAnchor = bounds; audioOutputOpen = true },
+                onTogetherListen = { bounds -> actionsOpen = false; togetherListenAnchor = bounds; togetherListenOpen = true },
+                togetherSummary = togetherListenManager.menuSummary,
                 onPickPart = {
                     scope.launch {
                         val cur = model.current
@@ -1468,7 +1529,18 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                     },
                 )
             }
-            if (audioOutputOpen) AudioOutputSheet(show = true, backdrop = playerBackdrop, dismiss = { audioOutputOpen = false })
+            AudioOutputSheet(show = audioOutputOpen, backdrop = playerBackdrop, anchorBounds = audioOutputAnchor, dismiss = { audioOutputOpen = false })
+            TogetherListenSheet(
+                show = togetherListenOpen,
+                manager = togetherListenManager,
+                backdrop = playerBackdrop,
+                anchorBounds = togetherListenAnchor,
+                seamlessEnabled = togetherSeamless.seamlessAnimationEnabled,
+                seamlessSpeed = togetherSeamless.seamlessSpeed,
+                seamlessDim = togetherSeamless.seamlessDim,
+                seamlessTilt = togetherSeamless.seamlessTilt,
+                dismiss = { togetherListenOpen = false },
+            )
         }
     } else {
         CompositionLocalProvider(LocalDialogBackdrop provides playerBackdrop) {
@@ -1476,7 +1548,9 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                 singAndTranslationInMoreSheet = appearance.singAndTranslationInMoreSheet,
                 vocalSepInMoreSheet = appearance.vocalSepInMoreSheet,
                 onAddToPlaylist = { actionsOpen = false; playlistPickerOpen = true },
-                onAudioOutput = { actionsOpen = false; audioOutputOpen = true },
+                onAudioOutput = { bounds -> actionsOpen = false; audioOutputAnchor = bounds; audioOutputOpen = true },
+                onTogetherListen = { bounds -> actionsOpen = false; togetherListenAnchor = bounds; togetherListenOpen = true },
+                togetherSummary = togetherListenManager.menuSummary,
                 onPickPart = {
                     scope.launch {
                         val cur = model.current
@@ -1501,7 +1575,18 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                     },
                 )
             }
-            if (audioOutputOpen) AudioOutputSheet(show = true, backdrop = playerBackdrop, dismiss = { audioOutputOpen = false })
+            AudioOutputSheet(show = audioOutputOpen, backdrop = playerBackdrop, anchorBounds = audioOutputAnchor, dismiss = { audioOutputOpen = false })
+            TogetherListenSheet(
+                show = togetherListenOpen,
+                manager = togetherListenManager,
+                backdrop = playerBackdrop,
+                anchorBounds = togetherListenAnchor,
+                seamlessEnabled = togetherSeamless.seamlessAnimationEnabled,
+                seamlessSpeed = togetherSeamless.seamlessSpeed,
+                seamlessDim = togetherSeamless.seamlessDim,
+                seamlessTilt = togetherSeamless.seamlessTilt,
+                dismiss = { togetherListenOpen = false },
+            )
         }
     }
 }
@@ -1552,7 +1637,10 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                        onCoverflowExit: () -> Unit = {},
                        headerBackVisible: Boolean = false,
                        hideWhenCollapsed: Boolean = false,
-                       onImmersiveStateChanged: (Boolean, Boolean) -> Unit = { _, _ -> }) {
+                       onImmersiveStateChanged: (Boolean, Boolean) -> Unit = { _, _ -> },
+                       unlockFrameRateLimits: Boolean = false,
+                       togetherCapsuleState: () -> TogetherListenManager.CapsuleState = { TogetherListenManager.CapsuleState.HIDDEN },
+                       onTogetherCapsuleClick: (Rect?) -> Unit = {}) {
     // 收起/退场期间即使 current 被清空，也用最后一次歌曲信息把退出动画画完，避免内容瞬间消失。
     val song = rememberLastNonNull(model.current) ?: return
     val hideCollapsed by remember(hideWhenCollapsed, expansion) {
@@ -1739,7 +1827,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             delay(PLAYER_AOD_BURN_IN_INTERVAL_MS - elapsed % PLAYER_AOD_BURN_IN_INTERVAL_MS)
         }
     }
-    val lowPowerLyrics = (immersive && appearance.immersiveLowPower) || simulatedAod
+    val lowPowerLyrics = !unlockFrameRateLimits && ((immersive && appearance.immersiveLowPower) || simulatedAod)
     // 沉浸低功耗与模拟 AOD 在进入前的当前亮度基础上调暗 50%，并钳制不超过当前亮度，
     // 避免系统处于低亮度时反而被提亮；只改窗口亮度，不改系统设置。
     PlayerImmersiveDimEffect(
@@ -1830,6 +1918,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             (immersive || lyricsLowRefresh || landscapeIdle)
         val simulatedAodActive = simulatedAod && active && expansionSettled && !shareActive
         val refreshScene = when {
+            unlockFrameRateLimits -> PlayerRefreshScene.ACTIVE
             simulatedAodActive -> PlayerRefreshScene.SIMULATED_AOD
             // 沉浸歌词低功耗档：30Hz；关闭低功耗开关后恢复完整动效，并按设置的 120/90/60/40Hz 档位限制。
             lowRefreshRate && immersive && appearance.immersiveLowPower -> PlayerRefreshScene.IMMERSIVE_LOW_POWER
@@ -1839,7 +1928,11 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             else -> PlayerRefreshScene.ACTIVE
         }
         PlayerRefreshRateEffect(
-            targetFps = playerRefreshTargetForScene(refreshScene, appearance.immersiveRefreshRateHz.toFloat()),
+            targetFps = playerRefreshTargetForScene(
+                refreshScene,
+                appearance.immersiveRefreshRateHz.toFloat(),
+                unlockAllFrameRateLimits = unlockFrameRateLimits,
+            ),
         )
 
         val m = rememberFullPlayerMetrics(
@@ -1856,7 +1949,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             effectiveRightInset = effectiveRightInset,
             effectiveBottomInset = effectiveBottomInset,
             miniSwipe = miniSwipe,
-            queueCount = model.queue.size,
+            queueCount = if (model.togetherGuestReadOnly && model.togetherRemoteQueue.isNotEmpty()) model.togetherRemoteQueue.size else model.queue.size,
             queueBlend = queueBlend,
             motionVideoPath = motionVideoPath,
             bilibiliVideoAvailable = !bilibiliCoverVideoUrl.isNullOrBlank(),
@@ -1991,6 +2084,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                 simulatedAod = simulatedAod,
                 aodProgress = aodChromeDim,
                 lowPowerLyrics = lowPowerLyrics,
+                unlockFrameRateLimits = unlockFrameRateLimits,
                 isMultiWindow = isMultiWindow,
                 tiledChromeAlpha = tiledChromeVis.value,
                 textHeight = textHeight,
@@ -2034,6 +2128,8 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                 statusCapsulesVisible = coverMode && !simulatedAod && active && !videoFullscreen,
                 videoFullscreen = videoFullscreen,
                 onToggleFullscreen = onToggleFullscreen,
+                togetherCapsuleState = togetherCapsuleState,
+                onTogetherCapsuleClick = onTogetherCapsuleClick,
                 backdrop = backdrop,
             )
         }
@@ -2591,7 +2687,7 @@ private fun FullPlayerGlassCardLayer(
             Modifier
                 .fillMaxWidth()
                 .height(glassTop.coerceAtLeast(0.dp))
-                .playerTrackSwipe(appearance.swipeTracks && active, model::next, model::previous),
+                .playerTrackSwipe(appearance.swipeTracks && active && !model.togetherGuestReadOnly, model::next, model::previous),
         )
     }
 }
@@ -2633,6 +2729,8 @@ private fun FullPlayerArtworkLayer(
         if (aodStatic || model.playbackRequested) 1f else 0.92f,
         if (aodStatic) snap() else AuraMotion.scaledTween(220, easing = FastOutSlowInEasing), label = "coverPauseScale",
     )
+    // 开启沉浸式封面后，播放/暂停不再缩放封面（保留切歌回弹与常规封面模式的暂停反馈）。
+    val immersivePausedScale = if (appearance.immersiveCover) 1f else pausedScale
     // 切歌淡入/回弹只保留一份状态，横竖屏/沉浸分支切换时封面动效不会重新起跳。
     val miniArtFade = remember { Animatable(1f) }
     val miniArtScale = remember { Animatable(1f) }
@@ -2695,13 +2793,13 @@ private fun FullPlayerArtworkLayer(
                 .size(immCurW, immCurH)
                 .graphicsLayer {
                     transformOrigin = TransformOrigin(0.5f, 0.5f)
-                    scaleX = pausedScale * if (aodStatic) 1f else miniArtScale.value
-                    scaleY = pausedScale * if (aodStatic) 1f else miniArtScale.value
+                    scaleX = immersivePausedScale * if (aodStatic) 1f else miniArtScale.value
+                    scaleY = immersivePausedScale * if (aodStatic) 1f else miniArtScale.value
                     translationX = m.miniShift
                     this.alpha = m.miniAlpha * (if (aodStatic) 1f else miniArtFade.value) * (1f - m.coverflowReveal) * m.shareChromeAlpha
                 }
                 .then(if (m.shareChromeBlur > 0.dp) Modifier.graphicsLayer { setCachedBlurUnbounded(m.shareChromeBlur) } else Modifier)
-                .playerTrackSwipe(appearance.swipeTracks && active && m.p < .01f && !m.coverflowActive, model::next, model::previous),
+                .playerTrackSwipe(appearance.swipeTracks && active && m.p < .01f && !m.coverflowActive && !model.togetherGuestReadOnly, model::next, model::previous),
             radius = immCurTopStartRadius,
             topEndRadius = immCurTopEndRadius,
             bottomRadius = immCurBottomStartRadius,
@@ -2871,7 +2969,7 @@ private fun FullPlayerArtworkLayer(
                 }
                 .then(if (m.shareChromeBlur > 0.dp) Modifier.graphicsLayer { setCachedBlurUnbounded(m.shareChromeBlur) } else Modifier)
                 .onGloballyPositioned { onCoverRectChanged(it.boundsInWindow()) }
-                .playerTrackSwipe(trackSwipeEnabled, model::next, model::previous),
+                .playerTrackSwipe(trackSwipeEnabled && !model.togetherGuestReadOnly, model::next, model::previous),
             radius = stageCoverHeroRadius,
             coverShapeProvider = sharedShapeProvider,
             onClick = { if (!m.shareActive && m.coverflowSharedVis > 0.5f) m.sharedClick() },
@@ -3018,6 +3116,7 @@ private fun FullPlayerChromeAndLyricsLayer(
     simulatedAod: Boolean,
     aodProgress: Float,
     lowPowerLyrics: Boolean,
+    unlockFrameRateLimits: Boolean = false,
     isMultiWindow: Boolean,
     tiledChromeAlpha: Float,
     textHeight: Int,
@@ -3453,9 +3552,12 @@ private fun FullPlayerChromeAndLyricsLayer(
                             // 模拟 AOD 不再用刺眼的纯白，压低到约 72% 亮度；低功耗与 AOD 仍走 30/10Hz 专属限制，
                             // 关闭低功耗时按设置的 120/90/60/40Hz 档位限制歌词帧订阅。
                             it.inkColor(if (simulatedAod) 0xFFB8B8B8.toInt() else lyricInk.toArgb())
-                            it.setLowPowerMode(lowPower = lowPowerLyrics, aod = simulatedAod)
+                            it.setLowPowerMode(lowPower = lowPowerLyrics, aod = simulatedAod && !unlockFrameRateLimits)
+                            it.setFrameRateUnlocked(unlockFrameRateLimits)
                             it.setFrameRateCap(
-                                if (immersive && !appearance.immersiveLowPower) appearance.immersiveRefreshRateHz else 0,
+                                if (!unlockFrameRateLimits && immersive && !appearance.immersiveLowPower) {
+                                    appearance.immersiveRefreshRateHz
+                                } else 0,
                             )
                             it.submit(
                                 lines = model.lyrics,
@@ -3470,6 +3572,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                             it.position(model.position - model.lyricOffsetMs, model.playing)
                             it.requestRedraw()
                             it.doubleTapSeek = appearance.lyricDoubleTapSeek
+                            it.setLyricIntroDots(appearance.lyricIntroDots && !model.settings.value.reduceMotion)
                             it.onSeek = model::seekTo
                             it.onLongPress = { index -> openSharePage(index, it.rowBoundsInWindow(index)?.toComposeRect(), it.viewportBoundsInWindow().toComposeRect()) }
                             it.keepScreenOn = appearance.keepLyricsAwake && active && lyricsOpen && !simulatedAod
@@ -3619,12 +3722,15 @@ private fun PlayerPersistentStatusCapsules(
     enabled: Boolean,
     foreground: Color,
     onTimerClick: () -> Unit,
+    togetherState: TogetherListenManager.CapsuleState = TogetherListenManager.CapsuleState.HIDDEN,
+    onTogetherClick: (Rect?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
     val speedActive by remember(model) { derivedStateOf { kotlin.math.abs(model.playbackSpeed - 1f) > .01f } }
     val timerActive by remember(model) { derivedStateOf { model.sleepRemaining > 0L || model.sleepTimerEnd != null } }
-    if (!speedActive && !timerActive) return
+    val togetherActive = togetherState != TogetherListenManager.CapsuleState.HIDDEN
+    if (!speedActive && !timerActive && !togetherActive) return
     val speedLabel by remember(model) { derivedStateOf { speedText(model.playbackSpeed) } }
     val albumShort = tr("sleep_timer_album_short", "专辑")
     val queueShort = tr("sleep_timer_queue_short", "列表")
@@ -3700,6 +3806,41 @@ private fun PlayerPersistentStatusCapsules(
                 )
             }
         }
+        if (togetherActive) {
+            val togetherLabel = when (togetherState) {
+                TogetherListenManager.CapsuleState.WAITING_ANSWER -> tr("together_capsule_waiting", "待应答")
+                TogetherListenManager.CapsuleState.CONNECTING -> tr("together_capsule_connecting", "连接中")
+                TogetherListenManager.CapsuleState.LISTENING -> tr("together_capsule_listening", "一起听")
+                TogetherListenManager.CapsuleState.HIDDEN -> ""
+            }
+            val togetherInteraction = remember { MutableInteractionSource() }
+            val togetherPress = rememberPressBounce(togetherInteraction, enabled)
+            var togetherBounds by remember { mutableStateOf(Rect.Zero) }
+            Box(
+                Modifier
+                    .onGloballyPositioned { togetherBounds = it.boundsInWindow() }
+                    .pressBounce(togetherPress)
+                    .clip(shape)
+                    .clickable(
+                        interactionSource = togetherInteraction,
+                        indication = null,
+                        enabled = enabled,
+                        onClick = {
+                            haptics.performAuraConfirm()
+                            onTogetherClick(togetherBounds.takeIf { it.width > 1f && it.height > 1f })
+                        },
+                    ),
+            ) {
+                PlayerStatusCapsule(
+                    text = togetherLabel,
+                    model = model,
+                    backdrop = backdrop,
+                    miuixBackdrop = miuixBackdrop,
+                    foreground = foreground,
+                    fallbackBackground = fallback,
+                )
+            }
+        }
     }
 }
 
@@ -3729,8 +3870,11 @@ private fun FullPlayerMetadataAndActionsLayer(
     statusCapsulesVisible: Boolean,
     videoFullscreen: Boolean = false,
     onToggleFullscreen: () -> Unit = {},
+    togetherCapsuleState: () -> TogetherListenManager.CapsuleState = { TogetherListenManager.CapsuleState.HIDDEN },
+    onTogetherCapsuleClick: (Rect?) -> Unit = {},
     backdrop: Backdrop,
 ) {
+    val togetherState = togetherCapsuleState()
     val landscapeGeom = m.landscapeGeom
     val immGeom = m.immGeom
     val measuredTextHeight = with(m.density) { if (textHeight > 0) textHeight.toDp() else 50.sp.toDp() }
@@ -3851,21 +3995,23 @@ private fun FullPlayerMetadataAndActionsLayer(
     )
     val trackFade = remember { Animatable(1f) }
     val trackShift = remember { Animatable(0f) }
-    // 倍速/定时胶囊只在更多面板开启后出现：按实际激活数量预留视觉宽度（不压缩迷你态标题）。
-    val activeStatusCapsuleCount by remember(model) {
+    // 倍速/定时/一起听胶囊常驻在元数据行右侧；按实际激活数量预留视觉宽度（不压缩迷你态标题）。
+    val activeStatusCapsuleCount by remember(model, togetherState) {
         derivedStateOf {
             val speedActive = kotlin.math.abs(model.playbackSpeed - 1f) > .01f
             val timerActive = model.sleepRemaining > 0L || model.sleepTimerEnd != null
-            (if (speedActive) 1 else 0) + (if (timerActive) 1 else 0)
+            val togetherActive = togetherState != TogetherListenManager.CapsuleState.HIDDEN
+            (if (speedActive) 1 else 0) + (if (timerActive) 1 else 0) + (if (togetherActive) 1 else 0)
         }
     }
     val statusCapsuleReserve = when (activeStatusCapsuleCount) {
+        3 -> 196.dp
         2 -> 128.dp
         1 -> 72.dp
         else -> 0.dp
     }
-    // 迷你态/过渡前段 alpha 还没上来、或倍速/定时都未开启时不组合 Alive 玻璃胶囊。
-    val statusCapsulesRevealed by remember(m, statusCapsulesVisible) {
+    // 迷你态/过渡前段 alpha 还没上来、或所有胶囊都未开启时不组合 Alive 玻璃胶囊。
+    val statusCapsulesRevealed by remember(m, statusCapsulesVisible, activeStatusCapsuleCount) {
         derivedStateOf { activeStatusCapsuleCount > 0 && statusCapsulesVisible && m.alpha > 0.02f }
     }
     val trackMotionStatic = aodStatic || LocalReduceMotion.current || AuraMotion.reduced
@@ -3992,18 +4138,39 @@ private fun FullPlayerMetadataAndActionsLayer(
                             )
                         }
                     }
-                    Text(
-                        song.artist,
-                        color = artistColor,
-                        fontSize = 16.sp,
-                        lineHeight = 21.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.graphicsLayer {
-                            alpha = ((m.e - .5f) * 2f).coerceIn(0f, 1f)
-                        },
-                    )
+                    if (appearance.coverArtistLyrics) {
+                        // 封面模式歌手行显示歌词：复用迷你播放器的换行过渡与逐字高亮，
+                        // 只在封面页完全展开且未进入歌词页时驱动逐字时钟。
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer { alpha = ((m.e - .5f) * 2f).coerceIn(0f, 1f) },
+                        ) {
+                            PlayerMetadataArtistLine(
+                                model = model,
+                                songArtist = song.artist,
+                                overrideText = null,
+                                color = artistColor,
+                                fontSize = 16.sp,
+                                lineHeight = 21.sp,
+                                static = aodStatic,
+                                active = !aodStatic && m.e > 0.98f && m.p < 0.02f && mixVisual == null,
+                            )
+                        }
+                    } else {
+                        Text(
+                            song.artist,
+                            color = artistColor,
+                            fontSize = 16.sp,
+                            lineHeight = 21.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.graphicsLayer {
+                                alpha = ((m.e - .5f) * 2f).coerceIn(0f, 1f)
+                            },
+                        )
+                    }
                 }
                 if (mixVisual != null) {
                     Column(
@@ -4072,6 +4239,8 @@ private fun FullPlayerMetadataAndActionsLayer(
                     enabled = metaInteractive,
                     foreground = m.lyricInk,
                     onTimerClick = onMore,
+                    togetherState = togetherState,
+                    onTogetherClick = onTogetherCapsuleClick,
                     modifier = Modifier.align(Alignment.CenterEnd),
                 )
             }
@@ -4413,6 +4582,138 @@ private fun PlayerProgressSliderHost(
     }
 }
 
+/** 私人 FM 等预览玻璃卡复用播放器同一套进度条皮肤，并支持直接点按/拖动 seek。 */
+@Composable
+internal fun PlayerProgressBarPreview(
+    model: AuraViewModel,
+    songKey: String,
+    artwork: String,
+    appearance: NowPlayingConfig,
+    active: Boolean,
+    durationHintMs: Long,
+    modifier: Modifier = Modifier,
+) {
+    val position = if (active) model.position else 0L
+    val bufferedPosition = if (active) model.bufferedPosition else 0L
+    val duration = if (active) {
+        model.duration.takeIf { it > 0L } ?: durationHintMs
+    } else 0L
+    val playing = active && model.playing
+    var scrub by remember(songKey) { mutableStateOf<Float?>(null) }
+    val value = scrub ?: if (duration > 0L) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    val buffered = if (appearance.showBufferedProgress && duration > 0L) {
+        (bufferedPosition.toFloat() / duration).coerceIn(0f, 1f)
+    } else 0f
+    val finish: () -> Unit = {
+        val target = scrub
+        if (target != null && duration > 0L) {
+            model.seekTo((target * duration).toLong())
+        }
+        scrub = null
+    }
+    val cancel: () -> Unit = { scrub = null }
+    val surfaceDark = MiuixTheme.colorScheme.surface.luminance() < .5f
+    val effectiveDark = appearance.resolveDarkTheme(surfaceDark)
+    val colorStyle = LocalAuraColorStyle.current
+    val coverSeed = rememberPlayerArtworkColorSeed(artwork, useOklab = colorStyle.isOklab)
+    val coverPalette = remember(coverSeed) { monetCorePalettes(coverSeed) }
+    val expressiveColors = rememberPlayerExpressiveColors(coverSeed, effectiveDark, colorStyle.isOklab, colorStyle.palette)
+    val oneUiColors = rememberPlayerOneUiColors(coverSeed, effectiveDark, colorStyle.isOklab, colorStyle.palette)
+    val expressive = if (appearance.theme == PlayerTheme.MATERIAL) expressiveColors else null
+    val oneUi = if (appearance.theme == PlayerTheme.ONE) oneUiColors else null
+    val surfaceStyle = PlayerSurfaceStyle(
+        isDark = effectiveDark,
+        activeInk = expressive?.activeInk ?: oneUi?.text
+            ?: if (effectiveDark) Color.White else Color(0xFF1B1B1B),
+        secondaryInk = expressive?.secondaryInk ?: oneUi?.subText
+            ?: (if (effectiveDark) Color.White else Color(0xFF444444)).copy(alpha = .88f),
+    )
+    val aodStatic = LocalStaticAod.current
+    CompositionLocalProvider(LocalPlayerSurfaceStyle provides surfaceStyle) {
+        key(songKey) {
+            when {
+                aodStatic -> PillSlider(
+                    value = value,
+                    label = tr("playback_progress", "播放进度"),
+                    modifier = modifier,
+                    onChange = { scrub = it },
+                    onFinished = finish,
+                    onCancelled = cancel,
+                    enabled = duration > 0L,
+                    inkColor = surfaceStyle.activeInk,
+                    staticOnly = true,
+                    buffered = buffered,
+                )
+                appearance.glowProgress != GlowProgressStyle.OFF -> {
+                    val isLightGlowSurface = (expressive?.dark == false) || (oneUi?.dark == false) ||
+                        (!surfaceStyle.isDark && expressive == null && oneUi == null)
+                    val glowAccent = oneUi?.accentDeep
+                        ?: expressive?.primary
+                        ?: surfaceStyle.glowAccent
+                        ?: vibrantCoverGlowColor(coverPalette, isLightSurface = isLightGlowSurface)
+                    val glowTrack = when {
+                        oneUi != null -> oneUi.track.copy(alpha = if (oneUi.dark) .75f else .85f)
+                        expressive != null -> expressive.surfaceContainerHighest.copy(alpha = if (expressive.dark) .55f else .85f)
+                        else -> surfaceStyle.activeInk.copy(alpha = if (isLightGlowSurface) .18f else .28f)
+                    }
+                    GlowProgressSlider(
+                        style = appearance.glowProgress,
+                        value = value,
+                        playing = playing,
+                        label = tr("playback_progress", "播放进度"),
+                        accentColor = glowAccent,
+                        trackColor = glowTrack,
+                        isLightSurface = isLightGlowSurface,
+                        waveform = model.app.effects.outputWaveform,
+                        active = active && duration > 0L,
+                        modifier = modifier,
+                        onChange = { scrub = it },
+                        onFinished = finish,
+                        onCancelled = cancel,
+                        enabled = duration > 0L,
+                        buffered = buffered,
+                    )
+                }
+                expressive != null -> MaterialWavyProgressSlider(
+                    value = value,
+                    playing = playing,
+                    label = tr("playback_progress", "播放进度"),
+                    activeColor = expressive.primary,
+                    trackColor = expressive.surfaceContainerHighest.copy(alpha = if (expressive.dark) .55f else .85f),
+                    modifier = modifier,
+                    onChange = { scrub = it },
+                    onFinished = finish,
+                    onCancelled = cancel,
+                    enabled = duration > 0L,
+                    buffered = buffered,
+                )
+                oneUi != null -> OneUiPlayerProgressSlider(
+                    value = value,
+                    label = tr("playback_progress", "播放进度"),
+                    colors = oneUi,
+                    modifier = modifier,
+                    onChange = { scrub = it },
+                    onFinished = finish,
+                    onCancelled = cancel,
+                    enabled = duration > 0L,
+                    buffered = buffered,
+                )
+                else -> PillSlider(
+                    value = value,
+                    label = tr("playback_progress", "播放进度"),
+                    modifier = modifier,
+                    onChange = { scrub = it },
+                    onFinished = finish,
+                    onCancelled = cancel,
+                    enabled = duration > 0L,
+                    inkColor = surfaceStyle.activeInk,
+                    buffered = buffered,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun PlayerProgressStartTimeText(
     model: AuraViewModel,
@@ -4582,17 +4883,20 @@ private fun PlayerTransportSection(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
+        val readOnly = model.togetherGuestReadOnly
         if (expressive != null) {
-            MaterialExpressiveTransportButton(
-                icon = R.drawable.ic_player_previous,
-                label = tr("previous_track", "上一首"),
-                containerColor = expressive.secondaryContainer,
-                contentColor = expressive.onSecondaryContainer,
-                width = 60.dp * scale,
-                height = 64.dp * scale,
-                iconSize = 36.dp * scale * PlayerIconScale,
-                onClick = model::previous,
-            )
+            if (!readOnly) {
+                MaterialExpressiveTransportButton(
+                    icon = R.drawable.ic_player_previous,
+                    label = tr("previous_track", "上一首"),
+                    containerColor = expressive.secondaryContainer,
+                    contentColor = expressive.onSecondaryContainer,
+                    width = 60.dp * scale,
+                    height = 64.dp * scale,
+                    iconSize = 36.dp * scale * PlayerIconScale,
+                    onClick = model::previous,
+                )
+            }
             MaterialExpressivePlayPauseButton(
                 playing = model.playbackRequested,
                 label = if (model.playbackRequested) tr("pause", "暂停") else tr("play", "播放"),
@@ -4603,25 +4907,29 @@ private fun PlayerTransportSection(
                 iconSize = 44.dp * scale * PlayerIconScale,
                 onClick = model::togglePlayback,
             )
-            MaterialExpressiveTransportButton(
-                icon = R.drawable.ic_player_next,
-                label = tr("next_track", "下一首"),
-                containerColor = expressive.secondaryContainer,
-                contentColor = expressive.onSecondaryContainer,
-                width = 60.dp * scale,
-                height = 64.dp * scale,
-                iconSize = 36.dp * scale * PlayerIconScale,
-                onClick = model::next,
-            )
+            if (!readOnly) {
+                MaterialExpressiveTransportButton(
+                    icon = R.drawable.ic_player_next,
+                    label = tr("next_track", "下一首"),
+                    containerColor = expressive.secondaryContainer,
+                    contentColor = expressive.onSecondaryContainer,
+                    width = 60.dp * scale,
+                    height = 64.dp * scale,
+                    iconSize = 36.dp * scale * PlayerIconScale,
+                    onClick = model::next,
+                )
+            }
         } else if (oneUi != null) {
-            OneUiPlayerTransportButton(
-                icon = R.drawable.ic_player_previous,
-                label = tr("previous_track", "上一首"),
-                colors = oneUi,
-                touchSize = 60.dp * scale,
-                iconSize = 34.dp * scale * PlayerIconScale,
-                onClick = model::previous,
-            )
+            if (!readOnly) {
+                OneUiPlayerTransportButton(
+                    icon = R.drawable.ic_player_previous,
+                    label = tr("previous_track", "上一首"),
+                    colors = oneUi,
+                    touchSize = 60.dp * scale,
+                    iconSize = 34.dp * scale * PlayerIconScale,
+                    onClick = model::previous,
+                )
+            }
             OneUiPlayerPlayPauseButton(
                 playing = model.playbackRequested,
                 label = if (model.playbackRequested) tr("pause", "暂停") else tr("play", "播放"),
@@ -4630,17 +4938,21 @@ private fun PlayerTransportSection(
                 iconSize = 44.dp * scale * PlayerIconScale,
                 onClick = model::togglePlayback,
             )
-            OneUiPlayerTransportButton(
-                icon = R.drawable.ic_player_next,
-                label = tr("next_track", "下一首"),
-                colors = oneUi,
-                touchSize = 60.dp * scale,
-                iconSize = 34.dp * scale * PlayerIconScale,
-                onClick = model::next,
-            )
+            if (!readOnly) {
+                OneUiPlayerTransportButton(
+                    icon = R.drawable.ic_player_next,
+                    label = tr("next_track", "下一首"),
+                    colors = oneUi,
+                    touchSize = 60.dp * scale,
+                    iconSize = 34.dp * scale * PlayerIconScale,
+                    onClick = model::next,
+                )
+            }
         } else {
             val ink = LocalPlayerSurfaceStyle.current.activeInk
-            PlayerButton(R.drawable.ic_player_previous, tr("previous_track", "上一首"), ink, 48.dp * scale, 76.dp * scale, model::previous)
+            if (!readOnly) {
+                PlayerButton(R.drawable.ic_player_previous, tr("previous_track", "上一首"), ink, 48.dp * scale, 76.dp * scale, model::previous)
+            }
             PlayerButton(
                 if (model.playbackRequested) R.drawable.ic_player_pause else R.drawable.ic_player_play,
                 if (model.playbackRequested) tr("pause", "暂停") else tr("play", "播放"),
@@ -4649,7 +4961,9 @@ private fun PlayerTransportSection(
                 96.dp * scale,
                 model::togglePlayback,
             )
-            PlayerButton(R.drawable.ic_player_next, tr("next_track", "下一首"), ink, 48.dp * scale, 76.dp * scale, model::next)
+            if (!readOnly) {
+                PlayerButton(R.drawable.ic_player_next, tr("next_track", "下一首"), ink, 48.dp * scale, 76.dp * scale, model::next)
+            }
         }
     }
 }
@@ -5582,6 +5896,8 @@ private fun QueueSwipeRow(
     reorderHandle: (Modifier) -> Modifier,
     expressive: PlayerExpressiveColors? = null,
     oneUi: PlayerOneUiColors? = null,
+    readOnly: Boolean = false,
+    addedBy: String = "",
 ) {
     val surfaceStyle = LocalPlayerSurfaceStyle.current
     val ink = expressive?.activeInk ?: oneUi?.text ?: surfaceStyle.activeInk
@@ -5629,45 +5945,57 @@ private fun QueueSwipeRow(
             .clip(rowShape)
             .then(if (dragging) Modifier.border(0.65.dp, ink.copy(alpha = 0.20f), rowShape) else Modifier),
     ) {
-        Box(Modifier.fillMaxSize().background(ink.copy(alpha = if (progress > .001f) .08f + progress * .22f else 0f)), contentAlignment = Alignment.CenterEnd) {
-            Box(Modifier.padding(end = 16.dp).size(38.dp).graphicsLayer {
-                scaleX = .72f + .28f * progress; scaleY = .72f + .28f * progress
-                alpha = progress; this.alpha = progress
-                setCachedBlur(with(density) { ((1f - progress) * 8f).dp.toPx() })
-            }.clip(CircleShape).background(ink.copy(alpha = .22f)), contentAlignment = Alignment.Center) {
-                Image(MiuixIcons.Symbol.Delete.toImageVector(), tr("delete", "删除"), Modifier.size(21.dp), colorFilter = ColorFilter.tint(ink))
+        if (!readOnly) {
+            Box(Modifier.fillMaxSize().background(ink.copy(alpha = if (progress > .001f) .08f + progress * .22f else 0f)), contentAlignment = Alignment.CenterEnd) {
+                Box(Modifier.padding(end = 16.dp).size(38.dp).graphicsLayer {
+                    scaleX = .72f + .28f * progress; scaleY = .72f + .28f * progress
+                    alpha = progress; this.alpha = progress
+                    setCachedBlur(with(density) { ((1f - progress) * 8f).dp.toPx() })
+                }.clip(CircleShape).background(ink.copy(alpha = .22f)), contentAlignment = Alignment.Center) {
+                    Image(MiuixIcons.Symbol.Delete.toImageVector(), tr("delete", "删除"), Modifier.size(21.dp), colorFilter = ColorFilter.tint(ink))
+                }
             }
+        }
+        val swipeModifier = if (readOnly) Modifier else Modifier.pointerInput(song.key, dragging) {
+            if (dragging) return@pointerInput
+            detectHorizontalDragGestures(
+                onHorizontalDrag = { change, amount ->
+                    if (amount < 0f || offset.value < -1f) { change.consume(); scope.launch { offset.snapTo((offset.value + amount).coerceIn(-deleteWidth, 0f)) } }
+                },
+                onDragEnd = {
+                    scope.launch { if (offset.value <= -deleteWidth * .78f) { offset.animateTo(-deleteWidth, spring(.78f, 520f)); model.removeQueue(currentIndex) } else offset.animateTo(0f, spring(.82f, 380f)) }
+                },
+                onDragCancel = { scope.launch { offset.animateTo(0f, spring(.82f, 380f)) } },
+            )
         }
         Row(Modifier.fillMaxWidth().graphicsLayer { translationX = offset.value }
             .clip(rowShape)
             .then(rowBgModifier)
-            .pointerInput(song.key, dragging) {
-                if (dragging) return@pointerInput
-                detectHorizontalDragGestures(
-                    onHorizontalDrag = { change, amount ->
-                        if (amount < 0f || offset.value < -1f) { change.consume(); scope.launch { offset.snapTo((offset.value + amount).coerceIn(-deleteWidth, 0f)) } }
-                    },
-                    onDragEnd = {
-                        scope.launch { if (offset.value <= -deleteWidth * .78f) { offset.animateTo(-deleteWidth, spring(.78f, 520f)); model.removeQueue(currentIndex) } else offset.animateTo(0f, spring(.82f, 380f)) }
-                    },
-                    onDragCancel = { scope.launch { offset.animateTo(0f, spring(.82f, 380f)) } },
-                )
-            }.clickable(enabled = !dragging) { if (offset.value > -1f) model.queueTo(currentIndex) }
+            .then(swipeModifier)
+            .clickable(enabled = !dragging && !readOnly) { if (offset.value > -1f) model.queueTo(currentIndex) }
             .padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Cover(song.artwork, Modifier.size(44.dp), 8.dp, decodeSize = 192)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(song.title, color = rowTitleInk, fontSize = 15.sp, fontWeight = if (current) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(song.artist, color = rowTitleInk.copy(alpha = .66f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Box(reorderHandle(Modifier.size(40.dp, 44.dp).clip(CircleShape)).semantics {
-                contentDescription = tr("reorder_queue", "调整播放顺序")
-                customActions = listOf(
-                    CustomAccessibilityAction(tr("move_up", "上移")) { if (currentIndex > 0) { model.moveQueue(currentIndex, currentIndex - 1); true } else false },
-                    CustomAccessibilityAction(tr("move_down", "下移")) { if (currentIndex < model.queue.lastIndex) { model.moveQueue(currentIndex, currentIndex + 1); true } else false },
+                Text(
+                    if (addedBy.isNotBlank()) "${song.artist} · ${addedBy} 点播" else song.artist,
+                    color = rowTitleInk.copy(alpha = .66f),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            }, contentAlignment = Alignment.Center) {
-                Image(painterResource(R.drawable.ic_player_reorder), null, Modifier.size(22.dp * PlayerIconScale), colorFilter = ColorFilter.tint(ink.copy(alpha = .42f)))
+            }
+            if (!readOnly) {
+                Box(reorderHandle(Modifier.size(40.dp, 44.dp).clip(CircleShape)).semantics {
+                    contentDescription = tr("reorder_queue", "调整播放顺序")
+                    customActions = listOf(
+                        CustomAccessibilityAction(tr("move_up", "上移")) { if (currentIndex > 0) { model.moveQueue(currentIndex, currentIndex - 1); true } else false },
+                        CustomAccessibilityAction(tr("move_down", "下移")) { if (currentIndex < model.queue.lastIndex) { model.moveQueue(currentIndex, currentIndex + 1); true } else false },
+                    )
+                }, contentAlignment = Alignment.Center) {
+                    Image(painterResource(R.drawable.ic_player_reorder), null, Modifier.size(22.dp * PlayerIconScale), colorFilter = ColorFilter.tint(ink.copy(alpha = .42f)))
+                }
             }
         }
     }
@@ -5682,14 +6010,17 @@ private fun PlayerQueue(
     expressive: PlayerExpressiveColors? = null,
     oneUi: PlayerOneUiColors? = null,
 ) {
-    val visibleQueue = remember(model.queue, model.queueIndex, model.playbackMode) {
+    val remoteSyncQueue = model.togetherGuestReadOnly && model.togetherRemoteQueue.isNotEmpty()
+    val sourceQueue = if (remoteSyncQueue) model.togetherRemoteQueue else model.queue
+    val sourceIndex = if (remoteSyncQueue) model.togetherRemoteQueueIndex else model.queueIndex
+    val visibleQueue = remember(sourceQueue, sourceIndex, model.playbackMode, remoteSyncQueue) {
         if (model.playbackMode == btm.m.auraplayer.ROAMING_PLAYBACK_MODE) {
-            model.queue.take((model.queueIndex + 1).coerceIn(0, model.queue.size))
+            sourceQueue.take((sourceIndex + 1).coerceIn(0, sourceQueue.size))
         } else {
-            model.queue
+            sourceQueue
         }
     }
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = model.queueIndex.coerceIn(0, visibleQueue.lastIndex.coerceAtLeast(0)))
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = sourceIndex.coerceIn(0, visibleQueue.lastIndex.coerceAtLeast(0)))
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -5754,9 +6085,9 @@ private fun PlayerQueue(
     }
 
     // 当前曲目变化（自动切歌 / 外部播放 / 历史回退）时自动把队列滚回当前项并居中。
-    LaunchedEffect(model.queueIndex, displayItems) {
+    LaunchedEffect(sourceIndex, displayItems) {
         if (draggingId != null || settlingId != null) return@LaunchedEffect
-        val target = displayItems.indexOfFirst { it.originalIndex == model.queueIndex }
+        val target = displayItems.indexOfFirst { it.originalIndex == sourceIndex }
         if (target < 0) return@LaunchedEffect
         delay(60L)
         if (draggingId != null || settlingId != null) return@LaunchedEffect
@@ -5889,10 +6220,11 @@ private fun PlayerQueue(
                 )
             }
             val current = if (draggingId != null || pendingExpectedKeys != null) {
-                item.originalIndex == model.queueIndex
+                item.originalIndex == sourceIndex
             } else {
-                index == model.queueIndex
+                index == sourceIndex
             }
+            val readOnlyQueue = model.togetherGuestReadOnly
             val activeIndex = if (draggingId != null || pendingExpectedKeys != null) {
                 item.originalIndex
             } else {
@@ -5923,7 +6255,7 @@ private fun PlayerQueue(
                     }
                     .clip(rowShape)
                     .onGloballyPositioned { rowCoords = it }
-                    .pointerInput(item.id) {
+                    .then(if (readOnlyQueue) Modifier else Modifier.pointerInput(item.id) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { startOffset ->
                                 val coords = rowCoords
@@ -5950,9 +6282,9 @@ private fun PlayerQueue(
                             onDragEnd = { finishDrag(item.id) },
                             onDragCancel = { finishDrag(item.id) },
                         )
-                    },
+                    }),
                 reorderHandle = { base ->
-                    base
+                    if (readOnlyQueue) base else base
                         .onGloballyPositioned { handleCoords = it }
                         .pointerInput(item.id) {
                             detectVerticalDragGestures(
@@ -5984,6 +6316,8 @@ private fun PlayerQueue(
                 },
                 expressive = expressive,
                 oneUi = oneUi,
+                readOnly = readOnlyQueue,
+                addedBy = model.togetherQueueAddedBy[item.song.key].orEmpty(),
             )
         }
     }

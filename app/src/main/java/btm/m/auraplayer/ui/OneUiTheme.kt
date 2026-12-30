@@ -389,7 +389,7 @@ internal fun OneUiCardColumn(
     val insetPx = with(LocalDensity.current) { dividerInset.toPx() }
     val dividerStrokePx = with(LocalDensity.current) { 0.75.dp.toPx().coerceAtLeast(1f) }
     val dividerOffsets = remember { ArrayList<Float>() }
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = auraRoundedShape(cornerRadius)
     Layout(
         modifier = modifier
             .fillMaxWidth()
@@ -902,7 +902,7 @@ internal fun OneUiNavigationBar(
                 val target = targetValue.roundToInt().coerceIn(0, tabCount - 1)
                 animateToValue(target.toFloat())
                 if (target != latestSelected) {
-                    view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                     latestTabs[target].onClick()
                 }
             },
@@ -922,7 +922,7 @@ internal fun OneUiNavigationBar(
                     val target = (pos.x / slot).toInt().coerceIn(0, tabCount - 1)
                     animateToValue(target.toFloat())
                     if (target != latestSelected) {
-                        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                        view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                         latestTabs[target].onClick()
                     }
                 }
@@ -979,7 +979,7 @@ internal fun OneUiNavigationBar(
                             .fillMaxHeight()
                             .clickable(interactionSource = null, indication = null, role = Role.Tab) {
                                 if (index != latestSelected) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                    view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                                     dragAnimation.animateToValue(index.toFloat())
                                     latestTabs[index].onClick()
                                 }

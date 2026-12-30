@@ -27,6 +27,8 @@ internal object SeamlessAnimationBooster {
     private var callbackPosted = false
     private var lastFrameTimeNanos = 0L
     private val boostUntilByActivity = WeakHashMap<Activity, Long>()
+    /** 并行一镜转场的高刷引用计数：仅当所有活动 entry 都释放后才撤销提频。 */
+    private val retainCountByActivity = WeakHashMap<Activity, Int>()
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -64,6 +66,34 @@ internal object SeamlessAnimationBooster {
 
     /** 低开销预热：动画开始前提升到最高可用刷新率并建立 ADPF 会话。 */
     fun boost(view: View, critical: Boolean = false, durationMs: Long = 700L) {
+        startBoostWindow(view, durationMs)
+    }
+
+    /** 并行转场按 entry 持有引用：同一 Activity 上多个 entry 可同时持有高刷。 */
+    fun retain(view: View, durationMs: Long = 700L) {
+        val activity = findActivity(view.context)
+        if (activity != null) {
+            retainCountByActivity[activity] = (retainCountByActivity[activity] ?: 0) + 1
+        }
+        startBoostWindow(view, durationMs)
+    }
+
+    /** 释放一个 entry 的引用；只有引用归零才真正撤销提频，避免旧页关闭掐掉新页的高刷。 */
+    fun releaseRetained(view: View) {
+        val activity = findActivity(view.context) ?: return
+        val count = retainCountByActivity[activity] ?: 0
+        if (count <= 0) return
+        if (count > 1) {
+            retainCountByActivity[activity] = count - 1
+            return
+        }
+        retainCountByActivity.remove(activity)
+        boostUntilByActivity.remove(activity)
+        WindowRefreshRateCoordinator.setBoost(activity, false)
+        if (boostUntilByActivity.isEmpty()) finishSession()
+    }
+
+    private fun startBoostWindow(view: View, durationMs: Long) {
         val appContext = view.context.applicationContext
         if (hintManager == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             hintManager = appContext.getSystemService(PerformanceHintManager::class.java)
@@ -101,10 +131,11 @@ internal object SeamlessAnimationBooster {
         postCallback()
     }
 
-    /** 转场结束：撤销本窗口的提频申请，由协调器恢复基础目标或 60Hz 静止限频。 */
+    /** 转场结束/切后台：强制撤销本 Activity 的提频申请与全部并行引用。 */
     fun release(view: View) {
         val activity = findActivity(view.context)
         if (activity != null) {
+            retainCountByActivity.remove(activity)
             boostUntilByActivity.remove(activity)
             WindowRefreshRateCoordinator.setBoost(activity, false)
         }

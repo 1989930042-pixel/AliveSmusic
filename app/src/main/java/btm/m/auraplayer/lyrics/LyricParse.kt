@@ -27,20 +27,8 @@ object LyricParse {
      * them off in order would slide every translation one line up partway through the song.
      */
     @JvmStatic
-    fun parse(body: String, translation: String?): List<LyricLine> {
-        val offset = lrcOffset(body)
-        val lines = parse(body)
-        if (translation.isNullOrBlank() || lines.isEmpty()) return lines
-        val tr = lrc(translation, -offset)
-        if (tr.isEmpty()) return lines
-        val texts = assign(lines, tr, ::translatable)
-        val out = ArrayList<LyricLine>(lines.size)
-        for ((i, line) in lines.withIndex()) {
-            val text = texts[i]
-            out.add(if (text == null) line else withTranslation(line, text))
-        }
-        return out
-    }
+    fun parse(body: String, translation: String?): List<LyricLine> =
+        parse(body, translation, null, 0L)
 
     /**
      * A line a translation can belong to: not a singer's name standing alone ("应采儿:"), which
@@ -69,9 +57,22 @@ object LyricParse {
      * switch of its own (LockLyrics.sRoma).
      */
     @JvmStatic
-    fun parse(body: String, translation: String?, roma: String?): List<LyricLine> {
+    fun parse(body: String, translation: String?, roma: String?): List<LyricLine> =
+        parse(body, translation, roma, 0L)
+
+    /**
+     * Parse a timed body and bound an open-ended final line by the recording's duration.
+     *
+     * lyrics-core uses Int.MAX_VALUE for the end of the last ordinary LRC line when the file
+     * gives it no end of its own. That is a marker, not a timestamp: letting it reach LyricLine
+     * both stretches the synthetic per-character timing over roughly 24 days and makes the
+     * repository's duration guard throw away the whole lyric. Non-final open lines end where the
+     * next line starts; the final one ends with the recording when its duration is known.
+     */
+    @JvmStatic
+    fun parse(body: String, translation: String?, roma: String?, durationMs: Long): List<LyricLine> {
         val offset = lrcOffset(body)
-        val lines = parse(body, translation)
+        val lines = attachTranslations(parseBody(body, durationMs), translation, offset)
         if (roma.isNullOrBlank() || lines.isEmpty()) return lines
         val ro = lrc(roma, -offset)
         if (ro.isEmpty()) return lines
@@ -91,6 +92,23 @@ object LyricParse {
         for ((i, line) in lines.withIndex()) {
             val r = romaOf(best[i], line.text)
             out.add(if (r == null || line.roma != null) line else withRoma(line, r))
+        }
+        return out
+    }
+
+    private fun attachTranslations(
+        lines: List<LyricLine>,
+        translation: String?,
+        offset: Int,
+    ): List<LyricLine> {
+        if (translation.isNullOrBlank() || lines.isEmpty()) return lines
+        val tr = lrc(translation, -offset)
+        if (tr.isEmpty()) return lines
+        val texts = assign(lines, tr, ::translatable)
+        val out = ArrayList<LyricLine>(lines.size)
+        for ((i, line) in lines.withIndex()) {
+            val text = texts[i]
+            out.add(if (text == null) line else withTranslation(line, text))
         }
         return out
     }
@@ -435,7 +453,9 @@ object LyricParse {
     }
 
     @JvmStatic
-    fun parse(body: String): List<LyricLine> {
+    fun parse(body: String): List<LyricLine> = parseBody(body, 0L)
+
+    private fun parseBody(body: String, durationMs: Long): List<LyricLine> {
         // lyrics-core throws on lyrics it cannot make sense of - EnhancedLrcParser's
         // rearrangeUncheckedLineTime trips SyncedLine's require() on NetEase 2057709543 (邓紫棋
         // Pasión). Uncaught on a worker thread that is the whole of SystemUI going down, once per
@@ -472,7 +492,7 @@ object LyricParse {
                 // the focus for the length of an echo. They hang under the main line they belong
                 // to (the last one started by then), and stretch it if they outlast it.
                 is KaraokeLine.AccompanimentKaraokeLine -> {
-                    val b = karaoke(line, nextStart)?.let { unwrapBackground(it) } ?: continue
+                    val b = karaoke(line, nextStart, durationMs)?.let { unwrapBackground(it) } ?: continue
                     val owner = out.lastOrNull { it.start <= b.start } ?: continue
                     if (owner.bg == null) {
                         owner.bg = b
@@ -480,7 +500,7 @@ object LyricParse {
                     }
                 }
                 is KaraokeLine -> {
-                    val main = karaoke(line, nextStart)
+                    val main = karaoke(line, nextStart, durationMs)
                     if (main != null) {
                         out.add(main)
                         // Where the accompaniment actually arrives. The branch above is written
@@ -491,7 +511,7 @@ object LyricParse {
                         // business, and a version that goes back to separate lines still works.
                         val acc = (line as? KaraokeLine.MainKaraokeLine)
                             ?.accompanimentLines?.firstOrNull()
-                        val b = acc?.let { karaoke(it, nextStart) }?.let { unwrapBackground(it) }
+                        val b = acc?.let { karaoke(it, nextStart, durationMs) }?.let { unwrapBackground(it) }
                         if (b != null) {
                             main.bg = b
                             if (b.end > main.end) main.end = b.end
@@ -502,8 +522,14 @@ object LyricParse {
                     // Instrumental breaks arrive as empty lines; a row of nothing would take a
                     // slot in the stack for its whole duration.
                     if (line.content.isBlank()) continue
+                    val end = when {
+                        line.end != Int.MAX_VALUE -> line.end
+                        nextStart != Int.MAX_VALUE -> nextStart
+                        durationMs > 0L -> durationMs.coerceIn(line.start.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                        else -> line.end
+                    }
                     out.add(LyricLine(line.content.trim(), line.translation,
-                        line.start, line.end, false, null, null, null))
+                        line.start, end, false, null, null, null))
                 }
             }
         }
@@ -979,7 +1005,7 @@ object LyricParse {
         return if (at < sorted.size) sorted[at] else fallback
     }
 
-    private fun karaoke(line: KaraokeLine, nextStart: Int): LyricLine? {
+    private fun karaoke(line: KaraokeLine, nextStart: Int, durationMs: Long = 0L): LyricLine? {
         val syl = line.syllables
         if (syl.isEmpty()) return null
         val text = StringBuilder()
@@ -999,12 +1025,23 @@ object LyricParse {
         while (n > 0 && text[n - 1].isWhitespace()) n--
         if (n == 0) return null
         for (k in chars.indices) if (chars[k] > n) chars[k] = n
-        closeUntimedTail(starts, ends, line.end, nextStart)
+        // Word-timed sources (YRC/QRC/KRC/TTML) also leave the final line without an explicit
+        // end; bound it by the next line or the recording just like the plain LRC path.
+        val lineEnd = when {
+            line.end != Int.MAX_VALUE -> line.end
+            nextStart != Int.MAX_VALUE -> nextStart
+            durationMs > 0L -> durationMs.coerceIn(line.start.toLong(), Int.MAX_VALUE.toLong()).toInt()
+            else -> line.end
+        }
+        if (lineEnd != Int.MAX_VALUE) {
+            for (k in ends.indices) if (ends[k] == Int.MAX_VALUE || ends[k] > lineEnd) ends[k] = lineEnd
+        }
+        closeUntimedTail(starts, ends, lineEnd, nextStart)
         // The file's own romanisation - TTML's x-roman, a KRC's language block - kept the same
         // way a separately shipped one is.
         val shown = text.substring(0, n)
         return LyricLine(shown, line.translation, romaOf(line.phonetic, shown), line.start,
-            line.end, line.alignment == KaraokeAlignment.End, starts, ends, chars)
+            lineEnd, line.alignment == KaraokeAlignment.End, starts, ends, chars)
     }
 
     /**

@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
 import btm.m.auraplayer.ui.navigation.NavigationMaterial
 import btm.m.auraplayer.ui.navigation.NavigationStyle
@@ -31,6 +32,29 @@ internal val STATUS_CAPSULE_ALIVE_MATERIAL = AliveMaterial.Default.copy(
     glowPressedAlpha = AliveMaterial.Default.glowPressedAlpha * .8f,
 )
 private val StatusCapsuleDefaultRadius: (Size) -> Float = { size -> minOf(size.width, size.height) / 2f }
+
+/**
+ * 播放页持久/工具胶囊统一固定材质：直接复用定时倒计时胶囊的配方与回退底色，
+ * 不跟随主题风格/Expressive/OneUI 分支，也不读取通用菜单 tint。
+ */
+@Composable
+internal fun Modifier.playerStatusCapsuleSurface(
+    navigationStyle: String,
+    shape: Shape,
+    backdrop: KyantBackdrop?,
+    miuixBackdrop: MiuixBackdrop?,
+    aliveMaterial: Boolean = true,
+    aliveRadius: (Size) -> Float = StatusCapsuleDefaultRadius,
+): Modifier = statusCapsuleMaterial(
+    navigationStyle = navigationStyle,
+    shape = shape,
+    fallbackBackground = MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = .92f),
+    dark = MiuixTheme.colorScheme.surface.luminance() < .5f,
+    aliveMaterial = aliveMaterial,
+    backdrop = backdrop,
+    miuixBackdrop = miuixBackdrop,
+    aliveRadius = aliveRadius,
+)
 
 /**
  * 固定材质胶囊/浮层表面：根据当前导航材质分派 Alive / Hyper / Soft 玻璃实现，

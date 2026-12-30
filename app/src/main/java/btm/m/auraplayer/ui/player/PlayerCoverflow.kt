@@ -19,8 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
@@ -64,6 +62,7 @@ import btm.m.auraplayer.ui.rememberCoverAspectRatio
 import btm.m.auraplayer.ui.AuraMotion
 import btm.m.auraplayer.ui.LocalAuraBlurScale
 import btm.m.auraplayer.ui.sharedBlurEffect
+import btm.m.auraplayer.ui.playerStatusCapsuleSurface
 import btm.m.auraplayer.ui.tr
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -281,30 +280,21 @@ internal fun coverThemeHeaderTopPadding(compactOrLandscape: Boolean): Dp = if (c
 internal fun PlayerQueueCounterBadge(
     currentOneBased: Int,
     totalCount: Int,
+    navigationStyle: String,
     miuixBackdrop: top.yukonga.miuix.kmp.blur.Backdrop,
-    menuTint: Color,
-    expressive: PlayerExpressiveColors?,
-    oneUi: PlayerOneUiColors?,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
 ) {
     if (totalCount <= 1) return
-    val pillShape = RoundedCornerShape(50)
-    val badgeModifier = when {
-        expressive != null -> Modifier
-            .clip(pillShape)
-            .background(expressive.secondaryContainer)
-        oneUi != null -> Modifier
-            .clip(pillShape)
-            .background(oneUi.cardAlt)
-            .border(0.75.dp, oneUi.divider, pillShape)
-        else -> Modifier.playerMenuMaterial(miuixBackdrop, menuTint, 50.dp)
-    }
-    val textColor = when {
-        expressive != null -> expressive.onSecondaryContainer
-        oneUi != null -> oneUi.text
-        else -> if (menuTint.luminance() >= 0.5f) Color(0xFF1A1A1E) else Color.White
-    }
+    val pillShape = RoundedCornerShape(999.dp)
+    // 固定为定时倒计时胶囊的同款材质参数，不再走 Expressive/OneUI 实色分支。
+    val badgeModifier = Modifier.playerStatusCapsuleSurface(
+        navigationStyle = navigationStyle,
+        shape = pillShape,
+        backdrop = null,
+        miuixBackdrop = miuixBackdrop,
+    )
+    val textColor = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSurface
     val badgeClickModifier = if (onClick != null) {
         Modifier
             .clip(RoundedCornerShape(50))
@@ -422,18 +412,21 @@ internal fun PlayerTransportRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = horizontalArrangement,
     ) {
+        val readOnly = model.togetherGuestReadOnly
         when {
             expressive != null -> {
-                MaterialExpressiveTransportButton(
-                    icon = R.drawable.ic_player_previous,
-                    label = tr("previous_track", "上一首"),
-                    containerColor = expressive.secondaryContainer,
-                    contentColor = expressive.onSecondaryContainer,
-                    width = 50.dp * scale,
-                    height = 50.dp * scale,
-                    iconSize = 30.dp * scale * PlayerIconScale,
-                    onClick = model::previous,
-                )
+                if (!readOnly) {
+                    MaterialExpressiveTransportButton(
+                        icon = R.drawable.ic_player_previous,
+                        label = tr("previous_track", "上一首"),
+                        containerColor = expressive.secondaryContainer,
+                        contentColor = expressive.onSecondaryContainer,
+                        width = 50.dp * scale,
+                        height = 50.dp * scale,
+                        iconSize = 30.dp * scale * PlayerIconScale,
+                        onClick = model::previous,
+                    )
+                }
                 MaterialExpressivePlayPauseButton(
                     playing = model.playbackRequested,
                     label = if (model.playbackRequested) tr("pause", "暂停") else tr("play", "播放"),
@@ -444,26 +437,30 @@ internal fun PlayerTransportRow(
                     iconSize = 36.dp * scale * PlayerIconScale,
                     onClick = model::togglePlayback,
                 )
-                MaterialExpressiveTransportButton(
-                    icon = R.drawable.ic_player_next,
-                    label = tr("next_track", "下一首"),
-                    containerColor = expressive.secondaryContainer,
-                    contentColor = expressive.onSecondaryContainer,
-                    width = 50.dp * scale,
-                    height = 50.dp * scale,
-                    iconSize = 30.dp * scale * PlayerIconScale,
-                    onClick = model::next,
-                )
+                if (!readOnly) {
+                    MaterialExpressiveTransportButton(
+                        icon = R.drawable.ic_player_next,
+                        label = tr("next_track", "下一首"),
+                        containerColor = expressive.secondaryContainer,
+                        contentColor = expressive.onSecondaryContainer,
+                        width = 50.dp * scale,
+                        height = 50.dp * scale,
+                        iconSize = 30.dp * scale * PlayerIconScale,
+                        onClick = model::next,
+                    )
+                }
             }
             oneUi != null -> {
-                OneUiPlayerTransportButton(
-                    icon = R.drawable.ic_player_previous,
-                    label = tr("previous_track", "上一首"),
-                    colors = oneUi,
-                    touchSize = 50.dp * scale,
-                    iconSize = 30.dp * scale * PlayerIconScale,
-                    onClick = model::previous,
-                )
+                if (!readOnly) {
+                    OneUiPlayerTransportButton(
+                        icon = R.drawable.ic_player_previous,
+                        label = tr("previous_track", "上一首"),
+                        colors = oneUi,
+                        touchSize = 50.dp * scale,
+                        iconSize = 30.dp * scale * PlayerIconScale,
+                        onClick = model::previous,
+                    )
+                }
                 OneUiPlayerPlayPauseButton(
                     playing = model.playbackRequested,
                     label = if (model.playbackRequested) tr("pause", "暂停") else tr("play", "播放"),
@@ -472,24 +469,28 @@ internal fun PlayerTransportRow(
                     iconSize = 38.dp * scale * PlayerIconScale,
                     onClick = model::togglePlayback,
                 )
-                OneUiPlayerTransportButton(
-                    icon = R.drawable.ic_player_next,
-                    label = tr("next_track", "下一首"),
-                    colors = oneUi,
-                    touchSize = 50.dp * scale,
-                    iconSize = 30.dp * scale * PlayerIconScale,
-                    onClick = model::next,
-                )
+                if (!readOnly) {
+                    OneUiPlayerTransportButton(
+                        icon = R.drawable.ic_player_next,
+                        label = tr("next_track", "下一首"),
+                        colors = oneUi,
+                        touchSize = 50.dp * scale,
+                        iconSize = 30.dp * scale * PlayerIconScale,
+                        onClick = model::next,
+                    )
+                }
             }
             else -> {
-                PlayerButton(
-                    icon = R.drawable.ic_player_previous,
-                    label = tr("previous_track", "上一首"),
-                    color = activeInk,
-                    iconSize = 38.dp * scale,
-                    touchSize = 52.dp * scale,
-                    onClick = model::previous,
-                )
+                if (!readOnly) {
+                    PlayerButton(
+                        icon = R.drawable.ic_player_previous,
+                        label = tr("previous_track", "上一首"),
+                        color = activeInk,
+                        iconSize = 38.dp * scale,
+                        touchSize = 52.dp * scale,
+                        onClick = model::previous,
+                    )
+                }
                 PlayerButton(
                     icon = if (model.playbackRequested) R.drawable.ic_player_pause else R.drawable.ic_player_play,
                     label = if (model.playbackRequested) tr("pause", "暂停") else tr("play", "播放"),
@@ -498,14 +499,16 @@ internal fun PlayerTransportRow(
                     touchSize = 62.dp * scale,
                     onClick = model::togglePlayback,
                 )
-                PlayerButton(
-                    icon = R.drawable.ic_player_next,
-                    label = tr("next_track", "下一首"),
-                    color = activeInk,
-                    iconSize = 38.dp * scale,
-                    touchSize = 52.dp * scale,
-                    onClick = model::next,
-                )
+                if (!readOnly) {
+                    PlayerButton(
+                        icon = R.drawable.ic_player_next,
+                        label = tr("next_track", "下一首"),
+                        color = activeInk,
+                        iconSize = 38.dp * scale,
+                        touchSize = 52.dp * scale,
+                        onClick = model::next,
+                    )
+                }
             }
         }
     }
@@ -1116,18 +1119,24 @@ internal fun PlayerCoverflowStage(
         )
     }
 
-    val visibleQueue = remember(model.queue, model.queueIndex, model.playbackMode) {
+    val remoteSyncQueue = model.togetherGuestReadOnly && model.togetherRemoteQueue.isNotEmpty()
+    val sourceQueue = if (remoteSyncQueue) model.togetherRemoteQueue else model.queue
+    val sourceQueueIndex = if (remoteSyncQueue) {
+        model.togetherRemoteQueueIndex.takeIf { it in model.togetherRemoteQueue.indices }
+            ?: model.togetherRemoteQueue.indexOfFirst { it.key == song.key }
+    } else model.queueIndex
+    val visibleQueue = remember(sourceQueue, sourceQueueIndex, model.playbackMode, remoteSyncQueue) {
         if (model.playbackMode == btm.m.auraplayer.ROAMING_PLAYBACK_MODE) {
-            model.queue.take((model.queueIndex + 1).coerceIn(0, model.queue.size))
+            sourceQueue.take((sourceQueueIndex + 1).coerceIn(0, sourceQueue.size))
         } else {
-            model.queue
+            sourceQueue
         }
     }
     val tracks = remember(visibleQueue, song.key) {
         visibleQueue.ifEmpty { listOf(song) }
     }
-    val targetIndex = remember(tracks, model.queueIndex, song.key) {
-        val idx = model.queueIndex
+    val targetIndex = remember(tracks, sourceQueueIndex, song.key) {
+        val idx = sourceQueueIndex
         when {
             idx in tracks.indices && tracks[idx].key == song.key -> idx
             else -> tracks.indexOfFirst { it.key == song.key }.takeIf { it >= 0 }
@@ -1210,10 +1219,8 @@ internal fun PlayerCoverflowStage(
         PlayerQueueCounterBadge(
             currentOneBased = targetIndex + 1,
             totalCount = tracks.size,
+            navigationStyle = model.settings.value.navigation,
             miuixBackdrop = miuixBackdrop,
-            menuTint = menuTint,
-            expressive = expressive,
-            oneUi = oneUi,
             onClick = params.onCoverflowExit,
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1298,7 +1305,7 @@ internal fun PlayerCoverflowStage(
                 pageSize = PageSize.Fixed(metrics.cardSize),
                 pageSpacing = metrics.pageSpacing,
                 contentPadding = PaddingValues(horizontal = stageHorizontalPadding),
-                userScrollEnabled = interactive && tracks.size > 1,
+                userScrollEnabled = interactive && tracks.size > 1 && !model.togetherGuestReadOnly,
                 flingBehavior = PagerDefaults.flingBehavior(
                     state = pagerState,
                     pagerSnapDistance = PagerSnapDistance.atMost(4),
@@ -1341,16 +1348,11 @@ internal fun PlayerCoverflowStage(
                             val translationPx = metrics.cardSize.toPx() * transform.translationXFactor
                             transformOrigin = TransformOrigin.Center
                             cameraDistance = if (appearance.coverflowParallax) 8.5f * density.density else cameraDist
-                            if (appearance.coverflowParallax) {
-                                val depthFactor = 1f - absOffset.coerceAtMost(1.8f) * 0.78f
-                                val centerFocus = (1f - (absOffset / 1.5f).coerceIn(0f, 1f))
-                                rotationY = transform.rotationY
-                                translationX = translationPx + parallaxTilt.x * (22.dp.toPx() * depthFactor)
-                                translationY = parallaxTilt.y * (16.dp.toPx() * (0.25f + 0.75f * centerFocus))
-                            } else {
-                                rotationY = transform.rotationY
-                                translationX = translationPx
-                            }
+                            // 滚动/布局层不再读取陀螺仪倾角：视差平移与 3D 旋转合并进下面的
+                            // gyroCardLayer 单层处理，避免每帧同时失效父子两层 graphicsLayer。
+                            rotationY = transform.rotationY
+                            translationX = translationPx
+                            translationY = 0f
                             scaleX = transform.scale
                             scaleY = transform.scale
                             val slotHeroAlpha = if (isActiveTrackState.value) params.heroContentAlpha.value else 1f
@@ -1373,22 +1375,42 @@ internal fun PlayerCoverflowStage(
                             },
                         contentAlignment = Alignment.BottomCenter,
                     ) {
+                    // 陀螺仪 3D 视差单独一层，只改旋转矩阵；模糊/圆角裁切留在下面独立的静态内容层，
+                    // 这样视差每帧只需重新合成已缓存的图层纹理，不必把 RenderEffect 挂在同一旋转节点上重算。
+                    val gyroCardLayer = if (appearance.coverflowParallax) {
+                        Modifier.graphicsLayer {
+                            transformOrigin = TransformOrigin.Center
+                            val offset = offsetState.value
+                            val absOffset = abs(offset)
+                            // 只让主卡与相邻卡参与陀螺仪视差（最多 3 页），离屏侧卡不再逐帧失效图层。
+                            if (absOffset < 1.65f) {
+                                val depthFactor = 1f - absOffset.coerceAtMost(1.8f) * 0.78f
+                                val centerFocus = 1f - (absOffset / 1.5f).coerceIn(0f, 1f)
+                                val gyroTiltScale = 0.65f + 0.35f * centerFocus
+                                cameraDistance = 7.0f * density.density
+                                rotationY = -parallaxTilt.x * 20f * gyroTiltScale
+                                rotationX = parallaxTilt.y * 17f * gyroTiltScale
+                                translationX = parallaxTilt.x * (22.dp.toPx() * depthFactor)
+                                translationY = parallaxTilt.y * (16.dp.toPx() * (0.25f + 0.75f * centerFocus))
+                            } else {
+                                rotationX = 0f
+                                rotationY = 0f
+                                translationX = 0f
+                                translationY = 0f
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
                     Box(
                         modifier = Modifier
                             .then(if (adaptIrregular) Modifier.fitCoverAspectRatio(cardRatio) else Modifier.fillMaxSize())
+                            .then(gyroCardLayer)
                             .graphicsLayer {
-                                transformOrigin = TransformOrigin.Center
-                                val offset = offsetState.value
-                                if (appearance.coverflowParallax) {
-                                    val centerFocus = 1f - (abs(offset) / 1.5f).coerceIn(0f, 1f)
-                                    val gyroTiltScale = 0.65f + 0.35f * centerFocus
-                                    cameraDistance = 7.0f * density.density
-                                    rotationY = -parallaxTilt.x * 20f * gyroTiltScale
-                                    rotationX = parallaxTilt.y * 17f * gyroTiltScale
-                                }
                                 // 滚动中不逐帧重算侧卡模糊，落位后再恢复景深；减少 RenderEffect 重建卡顿。
+                                // 这一层不读取 parallaxTilt：陀螺仪视差期间内容纹理与模糊结果保持缓存。
                                 renderEffect = if (advancedMaterial && !pagerState.isScrollInProgress) {
-                                    val radiusDp = computeCoverflowCardTransform(offset).blurRadiusDp * blurScale()
+                                    val radiusDp = computeCoverflowCardTransform(offsetState.value).blurRadiusDp * blurScale()
                                     if (radiusDp > .35f) sharedBlurEffect(radiusDp * density.density) else null
                                 } else {
                                     null
@@ -1412,10 +1434,11 @@ internal fun PlayerCoverflowStage(
                             placeholderTint = activeInk.copy(alpha = 0.3f),
                             spatialState = if (isActiveTrack) spatialCoverState else SpatialCoverResolveState.Idle,
                             spatialActive = isActiveTrack && spatialCoverRendering,
-                            spatialTilt = if (isActiveTrack && spatialCoverRendering) {
-                                scaleSpatialParallaxTilt(spatialTilt.value, appearance.spatialCoverSensitivity)
+                            // 通过 Provider 在绘制期读取陀螺仪倾角：空间封面开启时也不会每个视差 tick 重组当前卡片。
+                            spatialTiltProvider = if (isActiveTrack && spatialCoverRendering) {
+                                { scaleSpatialParallaxTilt(spatialTilt.value, appearance.spatialCoverSensitivity) }
                             } else {
-                                Offset.Zero
+                                null
                             },
                             motionVideoPath = if (isActiveTrack) motionVideoPath else null,
                             motionPlaying = isActiveTrack && motionVideoAllowed && mixVisual == null,
@@ -1479,22 +1502,45 @@ internal fun PlayerCoverflowStage(
                     } else {
                         metrics.cardSize
                     }
+                    val reflectionShape = remember(cornerRadius) {
+                        RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius)
+                    }
+                    val reflectionBlurPx = with(density) {
+                        (if (advancedMaterial) 6.dp else 4.dp).toPx()
+                    }
+                    // 反射倒影同样把 3D 视差与外层离屏/渐变遮罩拆开：
+                    // 旋转只作用在外层变换节点，内部 DstIn 遮罩与图片模糊纹理随视差保持缓存。
+                    val gyroReflectionLayer = if (appearance.coverflowParallax) {
+                        Modifier.graphicsLayer {
+                            val offset = offsetState.value
+                            val absOffset = abs(offset)
+                            if (absOffset < 1.65f) {
+                                val depthFactor = 1f - absOffset.coerceAtMost(1.8f) * 0.78f
+                                val centerFocus = 1f - (absOffset / 1.5f).coerceIn(0f, 1f)
+                                val gyroTiltScale = 0.65f + 0.35f * centerFocus
+                                cameraDistance = 8.0f * density.density
+                                rotationY = -parallaxTilt.x * 16f * gyroTiltScale
+                                rotationX = -parallaxTilt.y * 10f * gyroTiltScale
+                                translationX = parallaxTilt.x * (22.dp.toPx() * depthFactor)
+                                translationY = parallaxTilt.y * (16.dp.toPx() * (0.25f + 0.75f * centerFocus)) +
+                                    parallaxTilt.y * 4.dp.toPx()
+                            } else {
+                                rotationX = 0f
+                                rotationY = 0f
+                                translationX = 0f
+                                translationY = 0f
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
                     Box(
                         modifier = Modifier
                             .padding(top = 6.dp)
                             .size(reflectionWidth, metrics.reflectionHeight)
-                            .graphicsLayer {
-                                val centerFocus = 1f - (abs(offsetState.value) / 1.5f).coerceIn(0f, 1f)
-                                val gyroTiltScale = 0.65f + 0.35f * centerFocus
-                                if (appearance.coverflowParallax) {
-                                    cameraDistance = 8.0f * density.density
-                                    rotationY = -parallaxTilt.x * 16f * gyroTiltScale
-                                    rotationX = -parallaxTilt.y * 10f * gyroTiltScale
-                                    translationY = parallaxTilt.y * 4.dp.toPx()
-                                }
-                                compositingStrategy = CompositingStrategy.Offscreen
-                            }
-                            .clip(RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius))
+                            .then(gyroReflectionLayer)
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .clip(reflectionShape)
                             .drawWithCache {
                                 val fade = Brush.verticalGradient(
                                     0f to Color.Black.copy(alpha = 0.28f),
@@ -1507,7 +1553,6 @@ internal fun PlayerCoverflowStage(
                                 }
                             },
                     ) {
-                        val reflectionBlur = remember(advancedMaterial) { if (advancedMaterial) 6.dp else 4.dp }
                         AsyncImage(
                             model = reflectionRequest,
                             contentDescription = null,
@@ -1518,7 +1563,9 @@ internal fun PlayerCoverflowStage(
                                 .height(reflectionImageHeight)
                                 .align(Alignment.TopCenter)
                                 .graphicsLayer { scaleY = -1f }
-                                .blur(reflectionBlur, BlurredEdgeTreatment.Rectangle),
+                                .graphicsLayer {
+                                    renderEffect = if (reflectionBlurPx > .5f) sharedBlurEffect(reflectionBlurPx) else null
+                                },
                         )
                     }
                 }

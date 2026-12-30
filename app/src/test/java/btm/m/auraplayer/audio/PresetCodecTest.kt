@@ -36,7 +36,15 @@ class PresetCodecTest {
         rejected { it.getJSONObject("dsp").getJSONArray("bands").getJSONObject(0).put("type", "EXECUTE") }
         assertTrue(runCatching { PresetCodec.decode("x".repeat(PresetCodec.MAX_BYTES + 1)) }.isFailure)
         assertTrue(runCatching { DspConfig(width = Double.NaN).validate() }.isFailure)
-        assertTrue(runCatching { DspConfig(bands = List(9) { EqBand(1000.0, 0.0) }).validate() }.isFailure)
+        assertTrue(runCatching { DspConfig(bands = List(11) { EqBand(1000.0, 0.0) }).validate() }.isFailure)
+    }
+    @Test fun tenBandCustomPresetRoundTripsThroughCodec() {
+        val tenBands = btm.m.auraplayer.ui.buildTenBandEqBands(listOf(EqBand(1000.0, 3.5), EqBand(8000.0, -2.0)))
+        assertEquals(10, tenBands.size)
+        val preset = BuiltInPresets.all[1].copy(name = "十段均衡", config = BuiltInPresets.all[1].config.copy(bands = tenBands))
+        val decoded = PresetCodec.decode(PresetCodec.encode(preset))
+        assertEquals(10, decoded.config.bands.size)
+        assertEquals(tenBands, decoded.config.bands)
     }
     @Test fun selectedLibraryPresetDisplacesCoreButUsageControlsOtherSlots() {
         val all = BuiltInPresets.all

@@ -29,6 +29,7 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
     val store = app.nowPlaying
     val state by store.state.collectAsStateWithLifecycle()
     val playbackPreferences = remember(context) { PlaybackPreferences(context) }
+    val unlockFrameRateLimits = app.settings.value.unlockAllFrameRateLimits
     var smartSourceSwitch by remember(context) { mutableStateOf(playbackPreferences.smartSourceSwitch) }
     var previousRestartsCurrent by remember(context) { mutableStateOf(playbackPreferences.previousRestartsCurrent) }
     var autoResumeOnLaunch by remember(context) { mutableStateOf(playbackPreferences.autoResumeOnLaunch) }
@@ -255,6 +256,11 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                 SwitchPreference(tr("player_show_audio_info", "正在播放界面显示音频信息"), checked = state.showAudioInfo) { value -> store.update { it.copy(showAudioInfo = value) } }
                 SwitchPreference(tr("player_swipe_tracks", "左右滑动切歌"), checked = state.swipeTracks) { value -> store.update { it.copy(swipeTracks = value) } }
                 SwitchPreference(
+                    title = tr("song_row_swipe_actions", "歌曲行左右滑快捷操作"),
+                    summary = tr("song_row_swipe_actions_summary", "右滑收藏 / 取消收藏，左滑下一首播放。关闭后避免误触"),
+                    checked = state.songRowSwipeActions,
+                ) { value -> store.update { it.copy(songRowSwipeActions = value) } }
+                SwitchPreference(
                     title = tr("player_single_tap_one_song", "歌单单击只播这一首"),
                     summary = tr("player_single_tap_one_song_summary", "关闭时点击列表中的歌曲会把整个歌单加入播放队列"),
                     checked = state.singleTapPlaysOnlySong,
@@ -308,17 +314,27 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
         }
         item {
             Group(tr("player_display_power", "显示与功耗")) {
+                if (unlockFrameRateLimits) {
+                    Preference(
+                        title = tr("player_frame_rate_unlocked", "已解除所有帧率限制"),
+                        summary = tr("player_frame_rate_unlocked_summary", "当前播放器与歌词跟随屏幕最高刷新率运行；在「系统设置-外观」关闭该开关后，下方低功耗与刷新率档位才会重新生效"),
+                    ) {}
+                }
                 SwitchPreference(
                     title = tr("player_immersive_low_power", "沉浸歌词低功耗"),
                     summary = tr("player_immersive_low_power_summary", "开启后沉浸歌词降亮度并限制到 30Hz，关闭歌词模糊、发光、逐字动效与背景模糊、封面动效；关闭则恢复完整动效并按下方刷新率档位运行"),
                     checked = state.immersiveLowPower,
-                ) { value -> store.update { it.copy(immersiveLowPower = value) } }
+                ) { value ->
+                    if (value) app.settings.update { it.copy(unlockAllFrameRateLimits = false) }
+                    store.update { it.copy(immersiveLowPower = value) }
+                }
                 GlassDropdownPreference(
                     title = tr("player_immersive_refresh_rate", "沉浸歌词刷新率（AOD/低功耗优先）"),
                     items = IMMERSIVE_REFRESH_RATE_OPTIONS.map { "${it}Hz" },
                     selectedIndex = IMMERSIVE_REFRESH_RATE_OPTIONS.indexOf(state.immersiveRefreshRateHz).coerceAtLeast(0),
                     backdrop = LocalToolbarBackdrop.current,
                 ) { index ->
+                    app.settings.update { it.copy(unlockAllFrameRateLimits = false) }
                     store.update { it.copy(immersiveRefreshRateHz = IMMERSIVE_REFRESH_RATE_OPTIONS[index]) }
                 }
                 SwitchPreference(
@@ -387,6 +403,11 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                 ) { value -> store.update { it.copy(colorOsLyrics = value) } }
                 SwitchPreference(tr("player_lyrics_awake", "显示歌词时屏幕常亮"), checked = state.keepLyricsAwake) { value -> store.update { it.copy(keepLyricsAwake = value) } }
                 SwitchPreference(tr("player_lyrics_immersive", "歌词自动沉浸"), checked = state.immersiveLyrics) { value -> store.update { it.copy(immersiveLyrics = value) } }
+                SwitchPreference(
+                    title = tr("player_cover_artist_lyrics", "封面模式歌手行显示歌词"),
+                    summary = tr("player_cover_artist_lyrics_summary", "开启后在播放页封面模式用歌手行显示当前歌词，支持换行过渡与逐字高亮"),
+                    checked = state.coverArtistLyrics,
+                ) { value -> store.update { it.copy(coverArtistLyrics = value) } }
                 SwitchPreference(
                     title = tr("player_lyric_double_tap_seek", "双击歌词跳转"),
                     summary = tr("player_lyric_double_tap_seek_summary", "开启后需连续双击歌词才跳转播放；关闭时单击歌词直接跳转"),

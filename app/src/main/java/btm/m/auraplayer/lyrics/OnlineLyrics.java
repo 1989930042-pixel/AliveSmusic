@@ -158,7 +158,7 @@ public final class OnlineLyrics {
                 sb.append("no match");
                 continue;
             }
-            List<LyricLine> lines = LyricParse.parse(f.body, f.translation, f.roma);
+            List<LyricLine> lines = LyricParse.parse(f.body, f.translation, f.roma, q.durationMs);
             int tr = 0;
             for (LyricLine l : lines) if (l.translation != null) tr++;
             sb.append(f.id).append(' ').append(f.words ? "word-timed" : "line-timed").append(' ')

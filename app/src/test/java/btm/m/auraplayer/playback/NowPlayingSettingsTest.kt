@@ -15,6 +15,7 @@ class NowPlayingSettingsTest {
         assertEquals(GlowProgressStyle.OFF, expected.glowProgress)
         assertEquals(50, expected.materialColorMix)
         assertTrue(expected.showVolume && expected.showAudioInfo && expected.swipeTracks && expected.artistWordmarkLogo)
+        assertTrue(expected.songRowSwipeActions)
         assertEquals(CoverTheme.SQUARE, expected.coverTheme)
         assertFalse(expected.bilibiliAutoCover16x9)
         assertEquals(2.0f, expected.tiledSwitchDwellSeconds, 0.001f)
@@ -32,6 +33,23 @@ class NowPlayingSettingsTest {
         assertFalse(expected.lyricSizeInMoreSheet)
         assertFalse(expected.singAndTranslationInMoreSheet)
         assertFalse(expected.vocalSepInMoreSheet)
+    }
+
+    @Test fun coverArtistLyricsSwitchDefaultsOffAndSurvivesRestart() {
+        assertFalse(NowPlayingConfig().coverArtistLyrics)
+        assertFalse(NowPlayingCodec.decode("{}").coverArtistLyrics)
+        val on = NowPlayingConfig().copy(coverArtistLyrics = true)
+        assertTrue(NowPlayingCodec.decode(NowPlayingCodec.encode(on)).coverArtistLyrics)
+        val off = NowPlayingCodec.decode("""{"coverArtistLyrics":false}""")
+        assertFalse(NowPlayingCodec.decode(NowPlayingCodec.encode(off)).coverArtistLyrics)
+    }
+
+    @Test fun songRowSwipeActionsToggleSurvivesRestart() {
+        val off = NowPlayingCodec.decode("""{"songRowSwipeActions":false}""")
+        assertFalse(off.songRowSwipeActions)
+        assertFalse(NowPlayingCodec.decode(NowPlayingCodec.encode(off)).songRowSwipeActions)
+        val custom = NowPlayingConfig(songRowSwipeActions = false)
+        assertFalse(NowPlayingCodec.decode(NowPlayingCodec.encode(custom)).songRowSwipeActions)
     }
 
     @Test fun colorOsLyricsDefaultFollowsRuntimePackageForRepackedBuilds() {

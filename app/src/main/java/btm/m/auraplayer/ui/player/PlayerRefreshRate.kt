@@ -28,14 +28,14 @@ internal enum class PlayerRefreshScene {
 internal fun playerRefreshTargetForScene(
     scene: PlayerRefreshScene,
     immersiveRefreshRateHz: Float,
-): Float? = when (scene) {
-    PlayerRefreshScene.SIMULATED_AOD -> PLAYER_SIMULATED_AOD_REFRESH_RATE_HZ
-    PlayerRefreshScene.IMMERSIVE_LOW_POWER -> PLAYER_IMMERSIVE_REFRESH_RATE_HZ
-    PlayerRefreshScene.IMMERSIVE -> immersiveRefreshRateHz
-    PlayerRefreshScene.LYRICS_IDLE,
-    PlayerRefreshScene.LANDSCAPE_IDLE,
-    -> PLAYER_LOW_REFRESH_RATE_HZ
-    PlayerRefreshScene.ACTIVE -> null
+    unlockAllFrameRateLimits: Boolean = false,
+): Float? = when {
+    unlockAllFrameRateLimits -> null
+    scene == PlayerRefreshScene.SIMULATED_AOD -> PLAYER_SIMULATED_AOD_REFRESH_RATE_HZ
+    scene == PlayerRefreshScene.IMMERSIVE_LOW_POWER -> PLAYER_IMMERSIVE_REFRESH_RATE_HZ
+    scene == PlayerRefreshScene.IMMERSIVE -> immersiveRefreshRateHz
+    scene == PlayerRefreshScene.LYRICS_IDLE || scene == PlayerRefreshScene.LANDSCAPE_IDLE -> PLAYER_LOW_REFRESH_RATE_HZ
+    else -> null
 }
 
 /**

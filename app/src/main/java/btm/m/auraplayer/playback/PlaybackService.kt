@@ -479,8 +479,9 @@ class PlaybackService : MediaLibraryService() {
             null
         }
         val app = application as AuraApplication
+        // 不再给全部音源统一塞网易云 Referer：各 CDN 的防盗链域名由 CloudHttpClient.media 分流，
+        // 否则汽水/抖音与 B 站等音源会被 403 拒绝（表现为一直缓冲、进度卡 0）。
         val http = OkHttpDataSource.Factory(btm.m.auraplayer.data.CloudHttpClient.media)
-            .setDefaultRequestProperties(mapOf("Referer" to "https://music.163.com/"))
         val audioCache = PlaybackAudioCache.get(this)
         val resolving = ResolvingDataSource.Factory(http) { spec ->
             if (spec.uri.scheme == "aura" && spec.uri.host == "netease") {
@@ -617,7 +618,10 @@ class PlaybackService : MediaLibraryService() {
                 val id = spec.uri.lastPathSegment.orEmpty()
                 if (id.isBlank()) throw java.io.IOException("INVALID_EXTRA_SONG")
                 val level = spec.uri.getQueryParameter("quality") ?: "128"
-                val resolvedUrl = CloudResolve.await(15_000L, "$provider#$id@$level") {
+                // 汽水 VIP 完整流可能是 spade_a 加密音频，需要整段下载 + 解密后再交给播放器；
+                // 放宽该音源的解析等待时间，避免下载/解密还没结束就被 CloudResolve 超时中断。
+                val resolveTimeoutMs = if (provider == "soda") 50_000L else 15_000L
+                val resolvedUrl = CloudResolve.await(resolveTimeoutMs, "$provider#$id@$level") {
                     btm.m.auraplayer.data.ExtraMusicApi.audio(provider, id, level)
                 } ?: throw java.io.IOException("EXTRA_NO_URL")
                 spec.withUri(Uri.parse(resolvedUrl))
@@ -2615,7 +2619,12 @@ class PlaybackService : MediaLibraryService() {
         if (btm.m.auraplayer.data.isExtraMusicProvider(host)) {
             val extraApp = application as AuraApplication
             val trackId = uri.lastPathSegment ?: return null
-            val level = uri.getQueryParameter("quality") ?: "128"
+            val extraPrefs = PlaybackPreferences(this)
+            val requestedLevel = uri.getQueryParameter("quality") ?: extraPrefs.extraQuality(host).level
+            val requestedQuality = StreamQuality.entries.firstOrNull { it.level == requestedLevel } ?: StreamQuality.STANDARD
+            val meteredExtra = btm.m.auraplayer.data.NetworkTrafficPolicy.isMetered(this)
+            val effectiveQuality = extraPrefs.effectiveQuality(host, requestedQuality, meteredExtra)
+            val level = effectiveQuality.level
             val key = playbackAudioCacheKey(host, trackId, level, extraApp.extraAudioCacheScope(host))
             val effective = uri.buildUpon().clearQuery().appendQueryParameter("quality", level).build()
             return PlaybackCacheTarget(host, trackId, level, key, effective)

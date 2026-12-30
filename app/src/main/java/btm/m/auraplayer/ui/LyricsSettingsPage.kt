@@ -86,6 +86,26 @@ fun LyricsSettingsPage(
         }
         item(key = "lyrics_display") {
             Group(tr("lyrics_group_display", "歌词显示")) {
+                SwitchPreference(
+                    title = tr("player_lyric_intro_dots", "前奏等待三点动画"),
+                    summary = tr(
+                        "player_lyric_intro_dots_summary",
+                        "首句人声开始前显示呼吸三点与交接渐隐；暂停、拖动或低功耗时自动收敛",
+                    ),
+                    checked = state.lyricIntroDots,
+                ) { enabled ->
+                    store.update { it.copy(lyricIntroDots = enabled) }
+                }
+                SwitchPreference(
+                    title = tr("ai_word_lyrics", "AI 逐字歌词（实验）"),
+                    summary = tr(
+                        "ai_word_lyrics_summary",
+                        "网络借用真实逐字轴，缺失时用本机 16 kHz 能量与起音对齐；只在端侧分析，不上传音频，默认关闭",
+                    ),
+                    checked = state.aiWordLyrics,
+                ) { enabled ->
+                    store.update { it.copy(aiWordLyrics = enabled) }
+                }
                 GlassDropdownPreference(
                     title = tr("player_lyric_size", "歌词大小"),
                     items = lyricScalePresets.map { "${it.roundToInt()}%" },

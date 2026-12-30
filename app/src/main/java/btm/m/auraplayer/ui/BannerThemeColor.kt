@@ -170,14 +170,14 @@ private val themePrefetchInFlight = ConcurrentHashMap.newKeySet<String>()
 /** 可等待的取色预热：冷启动遮罩需要等私人 FM 卡片主题色算完再揭示，避免揭罩后整卡变色。 */
 internal suspend fun warmHomeBannerTheme(context: Context, bannerUri: String) {
     if (bannerUri.isBlank()) return
-    if (preloadPersistedHomeBannerTheme(context, bannerUri)) return
+    if (withContext(Dispatchers.IO) { preloadPersistedHomeBannerTheme(context, bannerUri) }) return
     runCatching { computeAndCacheBannerLab(context.applicationContext, bannerUri) }
 }
 
 /** 复用已经为私人 FM 卡片解码好的封面位图算主色，避免取色再单独走一次 Coil 请求/解码。 */
 internal suspend fun warmHomeBannerThemeFromBitmap(context: Context, bannerUri: String, bitmap: Bitmap) {
     if (bannerUri.isBlank()) return
-    if (preloadPersistedHomeBannerTheme(context, bannerUri)) return
+    if (withContext(Dispatchers.IO) { preloadPersistedHomeBannerTheme(context, bannerUri) }) return
     val computed = withContext(Dispatchers.IO) {
         runCatching { extractRestrainedDominantLab(bitmap) }.getOrNull()
     } ?: return
@@ -195,6 +195,9 @@ internal fun prefetchHomeBannerTheme(context: Context, bannerUri: String) {
     val appContext = context.applicationContext
     themePrefetchScope.launch {
         try {
+            // 冷启动后内存缓存为空，先在工作线程补读磁盘持久化主色，命中就不用再解码封面；
+            // 绝不在调用方主线程读 SharedPreferences。
+            if (preloadPersistedHomeBannerTheme(appContext, bannerUri)) return@launch
             computeAndCacheBannerLab(appContext, bannerUri)
         } finally {
             themePrefetchInFlight.remove(bannerUri)
@@ -207,7 +210,11 @@ internal fun prefetchHomeBannerTheme(context: Context, bannerUri: String) {
  * chroma soft-capping (independent of Material Kolor / Monet).
  */
 @Composable
-internal fun rememberHomeBannerTheme(bannerUri: String, enabled: Boolean = true): HomeBannerTheme {
+internal fun rememberHomeBannerTheme(
+    bannerUri: String,
+    enabled: Boolean = true,
+    animate: Boolean = true,
+): HomeBannerTheme {
     val context = LocalContext.current
     val baseSurface = MiuixTheme.colorScheme.surface
     val dark = baseSurface.luminance() < 0.5f
@@ -229,6 +236,13 @@ internal fun rememberHomeBannerTheme(bannerUri: String, enabled: Boolean = true)
         }
         cachedBannerLab(bannerUri)?.let {
             value = it
+            return@produceState
+        }
+        val persisted = withContext(Dispatchers.IO) {
+            if (preloadPersistedHomeBannerTheme(context, bannerUri)) cachedBannerLab(bannerUri) else null
+        }
+        if (persisted != null) {
+            value = persisted
             return@produceState
         }
         value = computeAndCacheBannerLab(context, bannerUri)
@@ -265,6 +279,8 @@ internal fun rememberHomeBannerTheme(bannerUri: String, enabled: Boolean = true)
         }
     }
 
+    // 歌单详情页等大页面不需要 9 路颜色动画：直接消费取色结果，避免 420ms 内整页持续重组。
+    if (!animate) return rawTheme
     val spec = tween<Color>(durationMillis = 420, easing = FastOutSlowInEasing)
     return HomeBannerTheme(
         isCustom = rawTheme.isCustom,

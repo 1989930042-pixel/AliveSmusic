@@ -1,12 +1,16 @@
 package btm.m.auraplayer.ui
 
 import android.widget.Toast
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -28,6 +32,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
@@ -45,7 +50,9 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -65,8 +72,11 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -78,11 +88,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
+import btm.m.auraplayer.AuraApplication
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.R
 import btm.m.auraplayer.data.*
 import btm.m.auraplayer.ui.navigation.InteractiveHighlight
 import btm.m.auraplayer.ui.player.findCachedArtworkMemoryEntry
+import btm.m.auraplayer.ui.player.heroActionPress
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -103,17 +115,22 @@ import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import ui.feice.mochi.effect.content.MochiBlurCrossfade
+import ui.feice.mochi.effect.content.MochiBlurTransitions
 import btm.m.auraplayer.ui.navigation.appleMusicTabIcon
 import btm.m.auraplayer.ui.player.LocalSongActions
 import btm.m.auraplayer.ui.player.SongActionRequest
 import java.util.Calendar
 import java.util.UUID
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 @Composable
@@ -166,6 +183,13 @@ private val AuraMyTabIcon: ImageVector by lazy {
 internal val ListArtworkCornerRadius = 11.dp
 /** 歌单封面（收藏网格、首页卡片、详情页头图）统一请求尺寸：同一张位图可被共享元素与详情页直接复用，避免二次解码和尺寸不一致。 */
 internal const val PlaylistCoverRequestPx = 512
+// 歌单全宽 Hero 需要比列表卡片更高的采样；来源卡片的 512px 缓存图先作为共享转场占位，
+// 高清图到达后再无缝替换，避免展开首帧空白或整段发糊。
+private const val PlaylistHeroCoverRequestPx = 1024
+
+/** 歌单 Hero 全宽封面的高度：随屏宽/屏高伸缩，并限制在手机与平板都稳定的范围内。 */
+internal fun playlistHeroCoverHeight(maxWidth: Dp, screenHeight: Dp): Dp =
+    minOf(maxWidth, screenHeight * .46f).coerceAtLeast(220.dp).coerceAtMost(420.dp)
 internal val LocalFastScrolling = compositionLocalOf { false }
 
 @Composable
@@ -184,6 +208,8 @@ fun Artwork(
     requestSizePx: Int? = null,
     /** 列表小封面允许非精确采样，用略低的分辨率换取更快的解码和更小的内存占用。 */
     compactRequest: Boolean = false,
+    /** 占位背景色；null 时沿用主题蓝渐变，歌单全宽 Hero 传入主题底色避免共享转场露出蓝色矩形。 */
+    placeholderColor: Color? = null,
 ) {
     val context = LocalContext.current
     // 一镜展开期目标页画的是已离屏录制的纹理，此时发起的封面解码/纹理上传在展开期看不到；
@@ -214,6 +240,14 @@ fun Artwork(
             ?.takeIf { it.exactUriMatch && it.image.width >= minSyncWidth }
             ?.let { runCatching { it.image.toBitmap() }.getOrNull() }
     }
+    // Hero 大图会主动请求更高分辨率；来源卡片已解码的 512px 缓存可作为转场层的临时封面，
+    // 保证展开期间封面立即在场，高清结果到达后再替换。取色用的 96px 采样图不参与。
+    val heroPlaceholderBitmap = remember(cachedEntry, deferInSeamlessLite) {
+        if (deferInSeamlessLite) null
+        else cachedEntry
+            ?.takeIf { it.exactUriMatch && it.image.width >= 320 }
+            ?.let { runCatching { it.image.toBitmap().asImageBitmap() }.getOrNull() }
+    }
     val request = remember(uri, context, deferLoading, thumbnail, cachedBitmap, syncBitmap, cachedEntry, requestSizePx, compactRequest) {
         if (uri.isBlank() || deferLoading || cachedBitmap != null || syncBitmap != null) null
         else if (thumbnail) LocalArtworkThumbnail(uri).request(context)
@@ -226,10 +260,12 @@ fun Artwork(
                 .build()
         }
     }
-    // 同步直出的 hero 封面在首帧就存在：直接告诉转场封面已就绪，页面内容可以从 4% 进度开始淡入，
-    // 不必等到 34% 兜底点（与 v41 的时序一致）。
-    LaunchedEffect(syncBitmap, deferInSeamlessLite) {
-        if (!deferInSeamlessLite && syncBitmap != null) markSeamlessHeroReady?.invoke()
+    // 同步直出或已有来源封面缓存时，hero 封面在首帧就存在：直接告诉转场封面已就绪，
+    // 页面内容可以从 4% 进度开始淡入，不必等到 34% 兜底点（与 v41 的时序一致）。
+    LaunchedEffect(syncBitmap, heroPlaceholderBitmap, deferInSeamlessLite) {
+        if (!deferInSeamlessLite && (syncBitmap != null || heroPlaceholderBitmap != null)) {
+            markSeamlessHeroReady?.invoke()
+        }
     }
     // 同步直出不会触发 AsyncImage 的 onSuccess，自适应封面要在这里补登记一次宽高比。
     LaunchedEffect(syncBitmap, adapt) {
@@ -238,7 +274,12 @@ fun Artwork(
                 ?.let { measuredRatio = it }
         }
     }
-    val effectiveShape = shape ?: if (circular) CircleShape else RoundedCornerShape(cornerRadius)
+    val smoothCards = LocalSmoothCornerCards.current
+    val effectiveShape = shape ?: if (circular) CircleShape else if (smoothCards && cornerRadius > 0.dp) {
+        AuraSmoothRoundedCornerShape(cornerRadius)
+    } else RoundedCornerShape(cornerRadius)
+    // 歌单 Hero 封面就在页面树内作为共享元素参与一镜展开：不再登记独立 hero 层，
+    // 避免离屏纹理与独立层坐标/裁剪不一致时把占位背景露成蓝色矩形。
     var asyncLoaded by remember(uri, request) { mutableStateOf(false) }
     var fadeEntered by remember(uri, fadeInOnLoad) { mutableStateOf(!fadeInOnLoad) }
     LaunchedEffect(uri, fadeInOnLoad) {
@@ -255,9 +296,11 @@ fun Artwork(
         label = "artworkFadeIn",
     )
     val imageModifier = Modifier.fillMaxSize().graphicsLayer { alpha = imageAlpha }
+    val placeholder = placeholderColor?.let { SolidColor(it) }
+        ?: Brush.linearGradient(listOf(MiuixTheme.colorScheme.primaryContainer, MiuixTheme.colorScheme.surfaceContainer))
     val cardModifier = (if (adapt) Modifier.fitCoverAspectRatio(aspectRatio) else Modifier.fillMaxSize())
         .clip(effectiveShape)
-        .background(Brush.linearGradient(listOf(MiuixTheme.colorScheme.primaryContainer, MiuixTheme.colorScheme.surfaceContainer)))
+        .background(placeholder)
     Box(modifier, contentAlignment = Alignment.Center) {
         Box(cardModifier, contentAlignment = Alignment.Center) {
             if (cachedBitmap != null) {
@@ -307,7 +350,9 @@ internal fun Song.shouldShowVipBadge(settings: btm.m.auraplayer.data.Appearance)
     cloud && vip && when (provider) {
         btm.m.auraplayer.data.PROVIDER_QQ -> settings.qqShowVipBadge
         btm.m.auraplayer.data.PROVIDER_KUGOU -> settings.kugouShowVipBadge
-        btm.m.auraplayer.data.PROVIDER_SODA, btm.m.auraplayer.data.PROVIDER_BODIAN, btm.m.auraplayer.data.PROVIDER_KUWO -> false
+        btm.m.auraplayer.data.PROVIDER_SODA -> settings.sodaShowVipBadge
+        btm.m.auraplayer.data.PROVIDER_BODIAN -> settings.bodianShowVipBadge
+        btm.m.auraplayer.data.PROVIDER_KUWO -> settings.kuwoShowVipBadge
         else -> settings.neteaseShowVipBadge
     }
 
@@ -659,22 +704,26 @@ internal class PlaylistAppendRevealTracker(
             known.clear(); pending.clear()
             return
         }
-        val currentKeys = tracks.mapTo(HashSet(tracks.size)) { it.key }
-        // 刷新替换、删除、筛选或切换排序后，旧键集合发生变化（或重排后集合不变）时重建基线；
-        // 只有纯追加分页的新键进入待揭示集合。
-        if (currentKeys.size <= known.size || known.any { it !in currentKeys }) {
-            known.clear(); known.addAll(currentKeys); pending.clear()
+        if (tracks.size <= known.size) {
+            known.clear(); tracks.mapTo(known) { it.key }; pending.clear()
             return
         }
-        var added = 0
+        // 先只收集新增键，不构建整份当前键集合；若 「旧键数 + 新增键数 ≠ 当前曲目数」，
+        // 说明存在删除/替换/重排，重新建立基线。这样 700 首大歌单翻页追加是 O(n) 无大分配。
+        val additions = ArrayList<String>(4)
         for (song in tracks) {
-            if (known.add(song.key)) {
-                // 直接按展示列表顺序固定序号：默认倒序时新页会 prepend，但屏幕顶部行仍先出现。
-                pending[song.key] = added.coerceIn(0, 8)
-                added++
-            }
+            if (song.key !in known) additions.add(song.key)
         }
-        if (added > 0) expiresAt = now() + 1800L
+        if (known.size + additions.size != tracks.size) {
+            known.clear(); tracks.mapTo(known) { it.key }; pending.clear()
+            return
+        }
+        additions.forEachIndexed { index, key ->
+            known.add(key)
+            // 直接按展示列表顺序固定序号：默认倒序时新页会 prepend，但屏幕顶部行仍先出现。
+            pending[key] = index.coerceIn(0, 8)
+        }
+        if (additions.isNotEmpty()) expiresAt = now() + 1800L
     }
 
     fun consumeOrder(key: String): Int {
@@ -719,8 +768,12 @@ private fun LazyListScope.songRows(
     onToggleSelect: ((Song) -> Unit)? = null,
     onLongPress: ((Song) -> Unit)? = null,
     revealOrderFor: ((Song) -> Int)? = null,
+    initialRevealOrderFor: ((Song) -> Int)? = null,
+    showDividers: Boolean = false,
     // 本地 content 封面统一走 224px 采样 + 磁盘缩略图缓存；网络封面会自动忽略该开关。
     useLocalThumbnails: Boolean = true,
+    swipeActionsEnabled: Boolean = false,
+    onSwipeAction: ((Song, SongSwipeAction) -> Unit)? = null,
 ) {
     val rowCount = (tracks.size + columns - 1) / columns
     items(
@@ -740,33 +793,57 @@ private fun LazyListScope.songRows(
     ) { rowIndex ->
         val start = rowIndex * columns
         val end = (start + columns).coerceAtMost(tracks.size)
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).animateItem(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        val firstSong = tracks[start]
+        val rowInitialOrder = if (start < end) initialRevealOrderFor?.invoke(firstSong) ?: -1 else -1
+        // 落地首屏渐显挂在整行容器上，让分隔线和歌曲一起浮出；分页追加仍按单曲原有节奏揭示。
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .animateItem()
+                .playlistAppendReveal("initial-row:${firstSong.key}", rowInitialOrder),
         ) {
-            for (index in start until end) {
-                val song = tracks[index]
-                val revealOrder = revealOrderFor?.invoke(song) ?: -1
-                Box(Modifier.weight(1f).playlistAppendReveal(song.key, revealOrder)) {
-                    SongRow(
-                        song = song,
-                        model = model,
-                        onClick = {
-                            if (selectionMode && onToggleSelect != null) onToggleSelect(song)
-                            else if (onPlay != null) onPlay(index)
-                            // 设置里可切换"单击只播这一首"，默认保持整张歌单入队。
-                            else model.playFromListTap(tracks, index)
-                        },
-                        onLongAction = onRemove?.takeIf { onRemoveAllowed?.invoke(song) != false }?.let { { it(song) } },
-                        selectionMode = selectionMode,
-                        selected = song.key in selectedKeys,
-                        showDragHandle = false,
-                        onLongPress = onLongPress?.let { { it(song) } },
-                        useLocalThumbnail = useLocalThumbnails,
-                    )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = horizontalPadding),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                for (index in start until end) {
+                    val song = tracks[index]
+                    val revealOrder = revealOrderFor?.invoke(song) ?: -1
+                    Box(Modifier.weight(1f).playlistAppendReveal(song.key, revealOrder)) {
+                        val rowContent: @Composable () -> Unit = {
+                            SongRow(
+                                song = song,
+                                model = model,
+                                onClick = {
+                                    if (selectionMode && onToggleSelect != null) onToggleSelect(song)
+                                    else if (onPlay != null) onPlay(index)
+                                    // 设置里可切换"单击只播这一首"，默认保持整张歌单入队。
+                                    else model.playFromListTap(tracks, index)
+                                },
+                                onLongAction = onRemove?.takeIf { onRemoveAllowed?.invoke(song) != false }?.let { { it(song) } },
+                                selectionMode = selectionMode,
+                                selected = song.key in selectedKeys,
+                                showDragHandle = false,
+                                onLongPress = onLongPress?.let { { it(song) } },
+                                useLocalThumbnail = useLocalThumbnails,
+                            )
+                        }
+                        if (swipeActionsEnabled && columns == 1 && !selectionMode && onSwipeAction != null) {
+                            SwipeableSongRow(
+                                enabled = true,
+                                isFavorite = model.isFavorite(song),
+                                onAction = { action -> onSwipeAction(song, action) },
+                            ) { rowContent() }
+                        } else {
+                            rowContent()
+                        }
+                    }
                 }
+                repeat(columns - (end - start)) { Spacer(Modifier.weight(1f)) }
             }
-            repeat(columns - (end - start)) { Spacer(Modifier.weight(1f)) }
+            if (showDividers && columns == 1 && rowIndex < rowCount - 1) {
+                PlaylistSongDivider(Modifier.padding(horizontal = horizontalPadding))
+            }
         }
     }
 }
@@ -1082,7 +1159,24 @@ internal fun PlaylistHeaderSearchBar(
     onExpandedChange: (Boolean) -> Unit,
     onSearch: () -> Unit,
     placeholder: String = tr("playlist_search_hint", "搜索歌单内歌曲、歌手或专辑"),
+    /** 歌单封面铺到搜索框后方时为胶囊加更实的浅色玻璃底，保证深色文字可读。 */
+    overHero: Boolean = false,
+    /** 由封面上的搜索按钮主动唤出时递增，用于展开后立即聚焦并拉起键盘。 */
+    focusRequestToken: Int = 0,
+    /** 搜索胶囊在窗口中的位置，用于搜索按钮→搜索框的无缝位移/展开动画。 */
+    onBarBounds: ((Rect) -> Unit)? = null,
+    /** 无缝变形期间隐藏取消按钮的入场布局动画，保证搜索框目标宽度一次到位。 */
+    animateCancel: Boolean = true,
 ) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(expanded, focusRequestToken) {
+        if (expanded) {
+            withFrameNanos { }
+            runCatching { focusRequester.requestFocus() }
+            keyboard?.show()
+        }
+    }
     if (LocalAppUiStyle.current == AppUiStyle.ONE) {
         val palette = rememberActiveOneUiPalette()
         val focusManager = LocalFocusManager.current
@@ -1098,8 +1192,9 @@ internal fun PlaylistHeaderSearchBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
+                    .onGloballyPositioned { onBarBounds?.invoke(it.boundsInWindow()) }
                     .clip(CircleShape)
-                    .background(Color(palette.cardAlt), CircleShape)
+                    .background(if (overHero) Color(palette.cardAlt).copy(alpha = .94f) else Color(palette.cardAlt), CircleShape)
                     .clickable { if (!expanded) onExpandedChange(true) }
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1123,9 +1218,10 @@ internal fun PlaylistHeaderSearchBar(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {
                         focusManager.clearFocus()
+                        keyboard?.hide()
                         onSearch()
                     }),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (query.isEmpty()) {
@@ -1151,6 +1247,7 @@ internal fun PlaylistHeaderSearchBar(
                 OneUiButton(
                     onClick = {
                         focusManager.clearFocus()
+                        keyboard?.hide()
                         onQueryChange("")
                         onExpandedChange(false)
                     },
@@ -1176,6 +1273,7 @@ internal fun PlaylistHeaderSearchBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
+                    .onGloballyPositioned { onBarBounds?.invoke(it.boundsInWindow()) }
                     .clip(CircleShape)
                     .background(scheme.surfaceContainerHigh, CircleShape)
                     .clickable { if (!expanded) onExpandedChange(true) }
@@ -1201,9 +1299,10 @@ internal fun PlaylistHeaderSearchBar(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {
                         focusManager.clearFocus()
+                        keyboard?.hide()
                         onSearch()
                     }),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (query.isEmpty()) {
@@ -1229,6 +1328,7 @@ internal fun PlaylistHeaderSearchBar(
                 MaterialExpressiveButton(
                     onClick = {
                         focusManager.clearFocus()
+                        keyboard?.hide()
                         onQueryChange("")
                         onExpandedChange(false)
                     },
@@ -1242,8 +1342,6 @@ internal fun PlaylistHeaderSearchBar(
     val scheme = MiuixTheme.colorScheme
     val shape = remember { Capsule(RoundedCornerStyle.Continuous) }
     val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    val focusRequester = remember { FocusRequester() }
     val animationScope = rememberCoroutineScope()
     val highlight = remember(animationScope) {
         InteractiveHighlight(animationScope) { size, offset ->
@@ -1263,8 +1361,9 @@ internal fun PlaylistHeaderSearchBar(
             modifier = Modifier
                 .weight(1f)
                 .height(CouiSearchBarDefaults.surfaceHeight)
+                .onGloballyPositioned { onBarBounds?.invoke(it.boundsInWindow()) }
                 .clip(shape)
-                .playlistHeaderSearchSurface(shape)
+                .playlistHeaderSearchSurface(shape, overHero)
                 .then(highlight.gestureModifier)
                 .then(highlight.modifier)
                 .clickable(interactionSource = null, indication = null) {
@@ -1333,8 +1432,16 @@ internal fun PlaylistHeaderSearchBar(
         }
         AnimatedVisibility(
             visible = searchActive,
-            enter = fadeIn(AuraMotion.scaledTween(220)) + expandHorizontally(expandFrom = Alignment.End),
-            exit = fadeOut(AuraMotion.scaledTween(180)) + shrinkHorizontally(shrinkTowards = Alignment.End),
+            enter = if (animateCancel) {
+                fadeIn(AuraMotion.scaledTween(220)) + expandHorizontally(expandFrom = Alignment.End)
+            } else {
+                EnterTransition.None
+            },
+            exit = if (animateCancel) {
+                fadeOut(AuraMotion.scaledTween(180)) + shrinkHorizontally(shrinkTowards = Alignment.End)
+            } else {
+                ExitTransition.None
+            },
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.width(CouiSearchBarDefaults.cancelGap))
@@ -1342,7 +1449,7 @@ internal fun PlaylistHeaderSearchBar(
                     modifier = Modifier
                         .height(CouiSearchBarDefaults.surfaceHeight)
                         .clip(shape)
-                        .playlistHeaderSearchSurface(shape)
+                        .playlistHeaderSearchSurface(shape, overHero)
                         .clickable {
                             focusManager.clearFocus()
                             keyboard?.hide()
@@ -1366,7 +1473,7 @@ internal fun PlaylistHeaderSearchBar(
 }
 
 @Composable
-private fun Modifier.playlistHeaderSearchSurface(shape: Capsule): Modifier {
+internal fun Modifier.playlistHeaderSearchSurface(shape: Capsule, overHero: Boolean = false): Modifier {
     val backdrop = LocalToolbarBackdrop.current
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < .5f
@@ -1379,18 +1486,33 @@ private fun Modifier.playlistHeaderSearchSurface(shape: Capsule): Modifier {
         else -> Color(0xFFF5F5F5)
     }
     if (backdrop == null || !advancedMaterial || !isRuntimeShaderSupported()) {
-        return background(surfaceTint.copy(alpha = if (advancedMaterial) .92f else 1f), shape)
+        val alpha = when {
+            overHero -> .94f
+            advancedMaterial -> .92f
+            else -> 1f
+        }
+        return background(surfaceTint.copy(alpha = alpha), shape)
     }
     val tintAlpha = when {
+        overHero -> if (usesMochiGlass()) .62f else .76f
         usesMochiGlass() -> if (colorStyle) .32f else .26f
         colorStyle -> .62f
         else -> .58f
     }
     val collapsed = LocalToolbarCollapsed.current
     val tokenShadow = SearchMaterialTokens.shadow(SearchMaterialTokens.Toolbar, dark)
-    val searchShadow = tokenShadow.copy(
-        alpha = tokenShadow.alpha + collapsed() * .18f,
-    )
+    // 歌单页搜索框叠在封面/hero 上时只保留很轻的贴边阴影：原折叠态加重的阴影会在浅色背景上
+    // 形成一圈明显的灰黑光晕，和 Sonify 式干净搜索胶囊不符，也会在搜索展开/收起时显得脏。
+    val searchShadow = if (overHero) {
+        tokenShadow.copy(
+            alpha = tokenShadow.alpha * .32f,
+            radius = tokenShadow.radius * .55f,
+        )
+    } else {
+        tokenShadow.copy(
+            alpha = tokenShadow.alpha + collapsed() * .18f,
+        )
+    }
     return materialSurfaceShadow(shape, searchShadow)
         .drawAppGlassBackdrop(
         backdrop = backdrop,
@@ -1409,6 +1531,108 @@ private fun Modifier.playlistHeaderSearchSurface(shape: Capsule): Modifier {
         shadow = null,
         onDrawSurface = { drawRect(surfaceTint.copy(alpha = tintAlpha)) },
     )
+}
+
+/**
+ * 歌单页搜索按钮 → 顶栏搜索框的无缝位移/展开动画层。
+ * 直接按屏幕坐标插值圆角矩形与图标位置，起始帧与封面上的圆形搜索按钮重合，结束帧与顶栏胶囊等宽等高；
+ * 进度只在绘制/图层阶段读取，动画过程不触发整页重组。
+ */
+@Composable
+internal fun PlaylistSearchMorphOverlay(
+    from: Rect,
+    target: Rect,
+    progress: () -> Float,
+    overlayAlpha: () -> Float = { 1f },
+    accentOverride: Color? = null,
+) {
+    if (from.width <= 0f || target.width <= 0f) return
+    val density = LocalDensity.current
+    val scheme = MiuixTheme.colorScheme
+    val heroAccent = accentOverride ?: scheme.primary
+    val dark = scheme.surface.luminance() < .5f
+    val surfaceTint = when {
+        LocalAuraColorStyle.current.isDynamicEnabled || usesHyperGlass() ->
+            lerp(scheme.surfaceContainer, scheme.primaryContainer, if (dark) .22f else .16f)
+        dark -> Color(0xFF242424)
+        else -> Color(0xFFF5F5F5)
+    }
+    val surfaceColor = surfaceTint.copy(alpha = if (dark) .86f else .92f)
+    val heroContainer = heroAccent.copy(alpha = .16f)
+    val iconSize = 22.dp
+    val iconSizePx = with(density) { iconSize.toPx() }
+    val targetIconInsetPx = with(density) {
+        (if (LocalAppUiStyle.current == AppUiStyle.HYPER) 22.dp else 26.dp).toPx()
+    }
+    val iconBaseX = from.center.x - iconSizePx / 2f
+    val iconBaseY = from.center.y - iconSizePx / 2f
+    val targetIconX = target.left + targetIconInsetPx
+    val targetIconY = target.top + target.height / 2f
+    val iconBaseModifier = Modifier
+        .offset { IntOffset(iconBaseX.roundToInt(), iconBaseY.roundToInt()) }
+        .size(iconSize)
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = overlayAlpha().coerceIn(0f, 1f) }) {
+    Canvas(Modifier.fillMaxSize()) {
+        val p = progress().coerceIn(0f, 1f)
+        val w = from.width + (target.width - from.width) * p
+        val h = from.height + (target.height - from.height) * p
+        val cx = from.center.x + (target.center.x - from.center.x) * p
+        val cy = from.center.y + (target.center.y - from.center.y) * p
+        val radius = h / 2f
+        val topLeft = Offset(cx - w / 2f, cy - h / 2f)
+        val size = Size(w, h)
+        // 起始帧：与封面圆形搜索按钮同色；结束帧：接近顶栏玻璃搜索胶囊的底色，随后由真实搜索框淡入接棒。
+        drawRoundRect(
+            color = androidx.compose.ui.graphics.lerp(heroContainer, surfaceColor, p),
+            topLeft = topLeft,
+            size = size,
+            cornerRadius = CornerRadius(radius, radius),
+        )
+        if (p > .08f) {
+            drawRoundRect(
+                color = Color.White.copy(alpha = (if (dark) .10f else .34f) * p),
+                topLeft = topLeft,
+                size = size,
+                cornerRadius = CornerRadius(radius, radius),
+                style = Stroke(width = 0.8.dp.toPx()),
+            )
+        }
+    }
+    // 图标从圆形按钮中心滑到搜索框左侧；起始用按钮前景色，结束用搜索框图标色，交叉淡入淡出。
+    val iconVector = MiuixIcons.Symbol.Search.toImageVector()
+    Icon(
+        imageVector = iconVector,
+        contentDescription = null,
+        tint = heroAccent,
+        modifier = iconBaseModifier.graphicsLayer {
+            val p = progress().coerceIn(0f, 1f)
+            val cx = from.center.x + (targetIconX - from.center.x) * p
+            val cy = from.center.y + (targetIconY - from.center.y) * p
+            translationX = cx - from.center.x
+            translationY = cy - from.center.y
+            val s = 1f - .08f * p
+            scaleX = s
+            scaleY = s
+            alpha = (1f - p).coerceIn(0f, 1f)
+        },
+    )
+    Icon(
+        imageVector = iconVector,
+        contentDescription = null,
+        tint = scheme.onSurfaceVariantSummary,
+        modifier = iconBaseModifier.graphicsLayer {
+            val p = progress().coerceIn(0f, 1f)
+            val cx = from.center.x + (targetIconX - from.center.x) * p
+            val cy = from.center.y + (targetIconY - from.center.y) * p
+            translationX = cx - from.center.x
+            translationY = cy - from.center.y
+            val s = 1f - .08f * p
+            scaleX = s
+            scaleY = s
+            alpha = p.coerceIn(0f, 1f)
+        },
+    )
+    }
 }
 
 /**
@@ -1474,25 +1698,35 @@ private fun PlaylistHeroStretchBackdrop(
 }
 
 @Composable
+private fun PlaylistSongDivider(modifier: Modifier = Modifier) {
+    HorizontalDivider(
+        modifier = modifier.padding(start = 56.dp),
+        thickness = 0.6.dp,
+        color = MiuixTheme.colorScheme.onSurface.copy(alpha = .08f),
+    )
+}
+
+@Composable
 private fun PlaylistHeroHeader(
     title: String,
     coverUri: String,
     metaText: String,
     bannerTheme: HomeBannerTheme,
-    immersiveTopPadding: Dp,
-    pageMargin: Dp,
     playEnabled: Boolean,
-    pageTopWindow: State<Float>,
-    heroTopWindow: State<Float>,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
     /** null = 不显示收藏按钮；true/false = 已收藏/未收藏（仅酷狗的他人歌单）。 */
     collected: Boolean? = null,
     onToggleCollect: () -> Unit = {},
+    /** 非空时在操作行显示圆形搜索按钮（Sonify 布局）。 */
+    onSearch: (() -> Unit)? = null,
+    /** 搜索态暂时隐藏其余操作按钮，只让圆形搜索按钮无缝变形为顶部搜索框。 */
+    searchActive: Boolean = false,
+    /** 搜索按钮在窗口中的位置，用于搜索按钮 → 搜索框的无缝位移动画。 */
+    onSearchBounds: ((Rect) -> Unit)? = null,
+    /** 滚出顶部时的 hero 退让进度（0=顶部，1=完全退让），只在绘制期读取以保持帧锁定。 */
+    coverScroll: () -> Float = { 0f },
 ) {
-    val layout = LocalAuraLayout.current
-    // 去掉背景封面模糊后，用更大的封面作为视觉主体。
-    val coverSize = if (layout.tablet) 164.dp else 144.dp
     val adaptiveTextColors = rememberAdaptiveBannerTextColors(
         bannerUri = coverUri,
         bannerStyle = LocalBannerStyle.IMMERSIVE,
@@ -1501,143 +1735,294 @@ private fun PlaylistHeroHeader(
     )
     val titleColor = if (bannerTheme.isCustom) adaptiveTextColors.titleColor else MiuixTheme.colorScheme.onSurface
     val subtitleColor = if (bannerTheme.isCustom) adaptiveTextColors.subtitleColor else MiuixTheme.colorScheme.onSurfaceVariantSummary
-    val playAccent = if (bannerTheme.isCustom) bannerTheme.accent else MiuixTheme.colorScheme.primary
-    val playOnAccent = if (bannerTheme.isCustom) bannerTheme.onAccent else MiuixTheme.colorScheme.onPrimary
-    val shuffleBg = titleColor.copy(alpha = 0.14f)
-    val topPad = immersiveTopPadding + 10.dp
-    val haptics = LocalHapticFeedback.current
+    val accent = if (bannerTheme.isCustom) bannerTheme.accent else MiuixTheme.colorScheme.primary
+    val onAccent = if (bannerTheme.isCustom) bannerTheme.onAccent else MiuixTheme.colorScheme.onPrimary
+    val surfaceColor = bannerTheme.surfaceColor
     val collectScale by rememberFavoriteBounce(collected == true)
+    val heroReveal = rememberSeamlessHeroReveal()
+    val actionSqueeze by animateFloatAsState(
+        targetValue = if (searchActive) 1f else 0f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "playActionSqueeze",
+    )
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val heroSinkPx = with(LocalDensity.current) { 78.dp.toPx() }
+    val contentOverlap = 28.dp
 
-    Box(Modifier.fillMaxWidth()) {
-        // 歌单详情页不再绘制整屏模糊封面背景，只用主题纯色底 + 更大的实际封面。
-        Box(Modifier.matchParentSize().background(bannerTheme.surfaceColor))
-        Row(
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(surfaceColor),
+    ) {
+        val coverHeight = playlistHeroCoverHeight(maxWidth, screenHeight)
+        // 全宽 1:1 大封面铺到状态栏/顶栏/搜索框下方，底部用连续渐隐直接溶入主题表面色。
+        // 不再叠加预模糊倒影带：那层灰黑横带会把标题区和歌曲列表整体压低，也容易在浅色封面上显脏。
+        Column(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(coverHeight),
+            ) {
+                // 封面保持清晰且只跟随列表自然上移：不叠加实时模糊/缩放/下沉。
+                Artwork(
+                    coverUri,
+                    Modifier.fillMaxSize(),
+                    cornerRadius = 0.dp,
+                    adaptIrregular = false,
+                    deferInSeamlessLite = false,
+                    fadeInOnLoad = true,
+                    requestSizePx = PlaylistHeroCoverRequestPx,
+                    placeholderColor = surfaceColor,
+                )
+                // 封面底部向主题底色渐隐，保留上方约一半清晰封面；末段完全落到 surfaceColor，
+                // 与下方表面无硬接缝，也保证标题和操作区有足够对比度。
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(coverHeight * .48f)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.28f to surfaceColor.copy(alpha = .12f),
+                                0.55f to surfaceColor.copy(alpha = .52f),
+                                0.80f to surfaceColor.copy(alpha = .90f),
+                                1f to surfaceColor,
+                            )
+                        ),
+                )
+            }
+        }
+
+        // Sonify 风格：标题与 meta 居中落在封面底部渐隐区，操作行由「圆形随机 + 主播放胶囊 + 可选的圆形收藏」组成。
+        // 一镜展开期间前景文字与按钮先隐藏，落地后再随 heroReveal 柔和上浮，封面单独完成共享元素形变。
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = topPad, start = pageMargin, end = pageMargin, bottom = 28.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(top = coverHeight - contentOverlap)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 12.dp)
+                .graphicsLayer {
+                    val p = coverScroll().coerceIn(0f, 1f)
+                    val t = ((p - .55f) / .40f).coerceIn(0f, 1f)
+                    val scrollFade = 1f - t * t * (3f - 2f * t)
+                    val reveal = heroReveal.value
+                    alpha = scrollFade * reveal
+                    translationY = -(1f - scrollFade) * heroSinkPx * .16f + (1f - reveal) * 18.dp.toPx()
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            val coverModifier = if (LocalAdaptIrregularCovers.current && coverUri.isNotBlank()) {
-                Modifier.width(coverSize).heightIn(max = coverSize)
-            } else {
-                Modifier.size(coverSize)
-            }
-            Artwork(
-                coverUri,
-                coverModifier,
-                cornerRadius = 16.dp,
-                deferInSeamlessLite = false,
-                fadeInOnLoad = true,
-                requestSizePx = PlaylistCoverRequestPx,
+            Text(
+                text = title,
+                fontSize = 26.sp,
+                lineHeight = 32.sp,
+                fontWeight = FontWeight.Bold,
+                color = titleColor,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp),
             )
-            Spacer(Modifier.width(16.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            Spacer(Modifier.height(4.dp))
+            MochiBlurCrossfade(
+                targetState = metaText,
+                transition = MochiBlurTransitions.Subtle,
+                modifier = Modifier.fillMaxWidth(),
+            ) { shownMeta ->
                 Text(
-                    text = title,
-                    style = MiuixTheme.textStyles.title3,
-                    fontWeight = FontWeight.Bold,
-                    color = titleColor,
-                    maxLines = 2,
+                    text = shownMeta,
+                    style = MiuixTheme.textStyles.body2,
+                    color = subtitleColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                AnimatedContent(
-                    targetState = metaText,
-                    transitionSpec = {
-                        (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                            slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 3 })
-                            .togetherWith(fadeOut(tween(140, easing = FastOutSlowInEasing)))
-                            .using(SizeTransform(clip = false))
+            }
+            Spacer(Modifier.height(16.dp))
+            // 刻意不用 backdrop 玻璃采样，避免在歌单页录制层内自引用导致部分机型进入时闪退。
+            // 搜索态保留 52dp 高度，操作行向搜索按钮一侧挤压、轻微模糊并淡出，让位给顶部搜索框。
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .graphicsLayer {
+                        val p = actionSqueeze
+                        alpha = 1f - p * 0.94f
+                        scaleX = 1f - p * 0.62f
+                        scaleY = 1f - p * 0.10f
+                        translationX = 42.dp.toPx() * p
+                        transformOrigin = TransformOrigin(1f, 0.5f)
                     },
-                    label = "heroMetaSmooth",
-                ) { shownMeta ->
-                    Text(
-                        text = shownMeta,
-                        style = MiuixTheme.textStyles.body2,
-                        color = subtitleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Row(
-                    modifier = Modifier.padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .alpha(if (playEnabled) 1f else 0.45f)
-                            .clickable(enabled = playEnabled, onClick = onPlay)
-                            .background(playAccent)
-                            .padding(horizontal = 18.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Image(
-                                painter = painterResource(R.drawable.ic_player_play),
-                                contentDescription = tr("play", "播放"),
-                                modifier = Modifier.size(18.dp),
-                                colorFilter = ColorFilter.tint(playOnAccent),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = tr("play", "播放"),
-                                color = playOnAccent,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .alpha(if (playEnabled) 1f else 0.45f)
-                            .clickable(enabled = playEnabled, onClick = onShuffle)
-                            .background(shuffleBg),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            painter = painterResource(R.drawable.ic_player_shuffle),
-                            contentDescription = tr("shuffle", "随机播放"),
-                            modifier = Modifier.size(20.dp),
-                            colorFilter = ColorFilter.tint(titleColor),
-                        )
-                    }
-                    if (collected != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    haptics.performAuraConfirm()
-                                    onToggleCollect()
-                                }
-                                .background(if (collected) playAccent else shuffleBg),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                painter = painterResource(
-                                    if (collected) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite,
-                                ),
-                                contentDescription = if (collected) tr("uncollect_playlist", "取消收藏")
-                                else tr("collect_playlist", "收藏歌单"),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val actionEnabled = !searchActive
+                PlaylistHeroRoundButton(
+                    iconRes = R.drawable.ic_player_shuffle,
+                    description = tr("shuffle", "随机播放"),
+                    container = accent.copy(alpha = .16f),
+                    content = accent,
+                    glowColor = accent,
+                    enabled = playEnabled && actionEnabled,
+                    onClick = onShuffle,
+                )
+                PlaylistHeroPillButton(
+                    iconRes = R.drawable.ic_player_play,
+                    iconSize = 20.dp,
+                    label = tr("play", "播放"),
+                    container = accent,
+                    content = onAccent,
+                    enabled = playEnabled && actionEnabled,
+                    glowColor = accent,
+                    modifier = Modifier.weight(1f),
+                    onClick = onPlay,
+                )
+                if (collected != null) {
+                    PlaylistHeroRoundButton(
+                        description = if (collected) tr("uncollect_playlist", "取消收藏")
+                        else tr("collect_playlist", "收藏歌单"),
+                        container = if (collected) accent else accent.copy(alpha = .16f),
+                        content = if (collected) onAccent else accent,
+                        glowColor = accent,
+                        enabled = actionEnabled,
+                        customIcon = {
+                            CollectStarIcon(
+                                checked = collected,
+                                tint = if (collected) onAccent else accent,
                                 modifier = Modifier
                                     .size(22.dp)
                                     .graphicsLayer {
                                         scaleX = collectScale
                                         scaleY = collectScale
                                     },
-                                colorFilter = ColorFilter.tint(if (collected) playOnAccent else titleColor),
                             )
-                        }
-                    }
+                        },
+                        onClick = onToggleCollect,
+                    )
+                }
+                if (onSearch != null) {
+                    PlaylistHeroRoundButton(
+                        iconVector = MiuixIcons.Symbol.Search.toImageVector(),
+                        description = tr("search", "搜索"),
+                        container = accent.copy(alpha = .16f),
+                        content = accent,
+                        glowColor = accent,
+                        enabled = actionEnabled,
+                        onBounds = onSearchBounds,
+                        onClick = onSearch,
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistHeroRoundButton(
+    iconRes: Int? = null,
+    iconVector: ImageVector? = null,
+    description: String,
+    container: Color,
+    content: Color,
+    glowColor: Color = container,
+    enabled: Boolean = true,
+    iconScale: Float = 1f,
+    onBounds: ((Rect) -> Unit)? = null,
+    customIcon: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(52.dp)
+            .onGloballyPositioned { onBounds?.invoke(it.boundsInWindow()) }
+            // 按下瞬间直接响应；光晕与高光按按钮自身轮廓（圆形 / 胶囊）绘制，所有 Hero 按钮共用同一反馈。
+            .heroActionPress(
+                glowColor = glowColor,
+                pressScale = 1.08f,
+                enabled = enabled,
+                onClick = onClick,
+            )
+            .clip(CircleShape)
+            .alpha(if (enabled) 1f else 0.45f)
+            .background(container),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (customIcon != null) {
+            customIcon()
+        } else {
+            val iconModifier = Modifier
+                .size(22.dp)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                }
+            if (iconVector != null) {
+                Icon(
+                    imageVector = iconVector,
+                    contentDescription = description,
+                    modifier = iconModifier,
+                    tint = content,
+                )
+            } else if (iconRes != null) {
+                Image(
+                    painter = painterResource(iconRes),
+                    contentDescription = description,
+                    modifier = iconModifier,
+                    colorFilter = ColorFilter.tint(content),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistHeroPillButton(
+    iconRes: Int,
+    iconSize: Dp,
+    label: String,
+    container: Color,
+    content: Color,
+    enabled: Boolean,
+    glowColor: Color = container,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .height(52.dp)
+            // 与圆形按钮共用同一按压反馈：同形胶囊光晕、白色高光与 1.08 弹簧放大完全统一。
+            .heroActionPress(
+                glowColor = glowColor,
+                pressScale = 1.08f,
+                enabled = enabled,
+                onClick = onClick,
+            )
+            .clip(CircleShape)
+            .alpha(if (enabled) 1f else 0.45f)
+            .background(container),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Image(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                modifier = Modifier.size(iconSize),
+                colorFilter = ColorFilter.tint(content),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                color = content,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -1651,6 +2036,11 @@ internal fun CollectionPage(
     cloud: CloudPlaylistContent?,
     searchQuery: String = "",
     searchExpanded: Boolean = false,
+    onSearchOpen: (() -> Unit)? = null,
+    /** 封面搜索按钮实时窗口位置，供页面级无缝变形动画使用。 */
+    onSearchAnchorChanged: (Rect) -> Unit = {},
+    /** 顶栏搜索框胶囊底部的窗口 Y 坐标；搜索展开后用于把首条歌曲对齐到搜索框下方。 */
+    searchHeaderBottomProvider: () -> Float = { 0f },
     immersiveTopPadding: Dp = 0.dp,
     bannerTheme: HomeBannerTheme? = null,
     addToPlaylist: Boolean = false,
@@ -1666,9 +2056,13 @@ internal fun CollectionPage(
     providedTracks: List<Song>? = null,
     providedFilteredTracks: List<Song>? = null,
     providedCoverUri: String? = null,
+    active: Boolean = true,
 ) {
-    // 落地前保持轻量：网络补拉只在 entry.settled 后启动，不随尾段材质预热提前抢帧。
+    // 落地前保持轻量：网络补拉/取色只在 entry.settled 且完整材质错峰挂载后启动，
+    // 不和弹簧尾帧、离屏纹理释放、Alive 材质首次挂载撞在同一帧。
     val seamlessSettled = LocalSeamlessSettled.current
+    val seamlessChromeReady = LocalSeamlessChromeReady.current
+    val seamlessPageReady = seamlessSettled && seamlessChromeReady
     val revision = model.history.revision
     val localPlaylist = remember(collection.key, revision) { model.history.playlists().find { "playlist:${it.id}" == collection.key } }
     // 只在确实需要的分支里构建索引：云端歌单首帧不再对整个曲库做 associateBy，
@@ -1697,16 +2091,16 @@ internal fun CollectionPage(
     // 空歌单兜底：云端页拿到 0 首但歌单本身有曲目（或加载失败）时，自动执行一次与下拉刷新等价的绕过缓存刷新。
     var emptyRecoveryDone by remember(collection.key) { mutableStateOf(false) }
     // 一镜展开期间不发起歌单首屏请求；落地后由这里补发，避免首屏响应在展开窗口里重组整页。
-    LaunchedEffect(seamlessSettled, cloud, cloud?.songs?.size, cloud?.loading, cloud?.failed, cloud?.hasMore) {
+    LaunchedEffect(seamlessPageReady, cloud, cloud?.songs?.size, cloud?.loading, cloud?.failed, cloud?.hasMore) {
         val c = cloud ?: return@LaunchedEffect
-        if (!seamlessSettled) return@LaunchedEffect
+        if (!seamlessPageReady) return@LaunchedEffect
         if (c.songs.isEmpty() && !c.loading && !c.failed && c.hasMore) {
             model.ensureCloudPlaylistLoaded(c)
         }
     }
-    LaunchedEffect(seamlessSettled, cloud, cloud?.songs?.size, cloud?.loading, cloud?.failed, cloud?.loadedAt) {
+    LaunchedEffect(seamlessPageReady, cloud, cloud?.songs?.size, cloud?.loading, cloud?.failed, cloud?.loadedAt) {
         // 一镜展开/收起期间不抢主线程和网络，落地并让界面空闲一拍后再触发补拉。
-        if (!seamlessSettled) return@LaunchedEffect
+        if (!seamlessPageReady) return@LaunchedEffect
         delay(260)
         val c = cloud ?: return@LaunchedEffect
         if (!emptyRecoveryDone && !c.loading && c.songs.isEmpty() &&
@@ -1715,8 +2109,8 @@ internal fun CollectionPage(
             model.refreshCloudContent(c)
         }
     }
-    LaunchedEffect(seamlessSettled, cloud, searchActive, cloud?.songs?.size, cloud?.loading, cloud?.hasMore, cloud?.failed, model.account != null) {
-        if (!seamlessSettled) return@LaunchedEffect
+    LaunchedEffect(seamlessPageReady, cloud, searchActive, cloud?.songs?.size, cloud?.loading, cloud?.hasMore, cloud?.failed, model.account != null) {
+        if (!seamlessPageReady) return@LaunchedEffect
         // 只让出一帧给首屏布局/揭示动效，不再固定等 200ms，翻页衔接更跟手。
         withFrameNanos { }
         if (cloud != null && shouldAutoLoadRemainingPlaylistTracks(
@@ -1734,9 +2128,9 @@ internal fun CollectionPage(
         }
     }
     // 歌单页落地后顺序补拉剩余页，避免 700 首歌单长期只显示/播放前几十首。
-    LaunchedEffect(seamlessSettled, cloud, cloud?.songs?.size, cloud?.loading, cloud?.hasMore, cloud?.failed) {
+    LaunchedEffect(seamlessPageReady, cloud, cloud?.songs?.size, cloud?.loading, cloud?.hasMore, cloud?.failed) {
         val c = cloud ?: return@LaunchedEffect
-        if (!seamlessSettled || c.loading || c.failed || !c.hasMore) return@LaunchedEffect
+        if (!seamlessPageReady || c.loading || c.failed || !c.hasMore) return@LaunchedEffect
         if (c.source == "playlist") {
             // 逐页紧接着补拉，只按帧让出，避免 700 首歌单每翻一页白等 300ms。
             withFrameNanos { }
@@ -1747,6 +2141,7 @@ internal fun CollectionPage(
         providedFilteredTracks ?: filterPlaylistSongs(tracks, searchQuery)
     }
     val isLocalUserPlaylist = localPlaylist != null
+    val isAggregateCollection = model.isAggregateCollectionKey(collection.key)
     val isOwnedCloudPlaylist = model.isOwnedNeteasePlaylist(cloud)
     val isOwnedKugouPlaylist = cloud?.takeIf { it.source == "playlist" }?.playlist?.let {
         it.provider == PROVIDER_KUGOU && model.isKugouOwnPlaylist(it)
@@ -1788,7 +2183,7 @@ internal fun CollectionPage(
         cloud?.playlist?.specialType,
         tracks,
     ) {
-        firstNonBlankSongArtwork(tracks.distinctBy { it.key })
+        firstNonBlankSongArtwork(tracks)
     }
     LaunchedEffect(collection.key, fallbackSongCover) {
         if (fallbackSongCover.isNotBlank()) model.rememberPlaylistCoverUri(collection.key, fallbackSongCover)
@@ -1803,8 +2198,26 @@ internal fun CollectionPage(
         if (candidateCoverUri.isNotBlank()) retainedCoverUri = candidateCoverUri
     }
     val coverUri = candidateCoverUri.ifBlank { retainedCoverUri }
-    // 转场期间先跳过封面取色解码，真正落地后再补主题色，避免尾段抢帧。
-    val resolvedTheme = bannerTheme ?: rememberHomeBannerTheme(coverUri, enabled = seamlessSettled)
+    // 转场期间先跳过封面取色解码，真正落地并挂载完整材质后再补主题色，避免尾段抢帧；
+    // 详情页直接使用取色结果，不做 420ms 九路颜色动画。
+    val resolvedTheme = bannerTheme ?: rememberHomeBannerTheme(
+        coverUri,
+        enabled = seamlessPageReady,
+        animate = false,
+    )
+    // 歌曲列表等展开动画真正落地（再多让一帧绘制）后再进入组合，避免一镜展开期间列表首屏
+    // 组合/封面请求拖慢弹簧尾帧；普通进入（seamlessSettled 默认 true）首帧直接显示。
+    var listContentVisible by remember(collection.key) { mutableStateOf(seamlessSettled) }
+    LaunchedEffect(seamlessSettled, collection.key) {
+        if (seamlessSettled) {
+            if (!listContentVisible) {
+                withFrameNanos { }
+                listContentVisible = true
+            }
+        } else {
+            listContentVisible = false
+        }
+    }
     // 取色完成或材质切换时通知转场重录纹理；收起/落地后 invalidator 自身会忽略。
     val seamlessInvalidate = LocalSeamlessContentInvalidator.current
     LaunchedEffect(resolvedTheme, seamlessSettled) {
@@ -1818,19 +2231,27 @@ internal fun CollectionPage(
     val pageMargin = layout.pageMargin
     val columns = layout.listColumns
     val listState = rememberLazyListState()
-    LaunchedEffect(searchQuery) { listState.scrollToItem(0) }
     val playlistReveal = remember(collection.key) { PlaylistAppendRevealTracker() }
+    // 一镜展开期间不构建整份歌曲键集合：等落地后列表首屏组合完成两帧再建立分页揭示基线，
+    // 避免大歌单 O(n) 初始化挤占转场尾帧与 hero 落地渐显；普通进入仍首帧同步建立。
+    // 用非状态的布尔数组记录，基线建立后不触发整页重组，不打断首屏歌曲渐显动画。
+    val playlistRevealReady = remember(collection.key) { booleanArrayOf(seamlessSettled) }
+    val latestPlaylistTracks by rememberUpdatedState(tracks)
+    LaunchedEffect(seamlessSettled, collection.key, cloud != null) {
+        if (cloud == null || !seamlessSettled || playlistRevealReady[0]) return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        playlistRevealReady[0] = true
+        playlistReveal.onTracks(latestPlaylistTracks)
+    }
     remember(collection.key, tracks, cloud != null) {
         // 必须用排序后的 tracks：新页歌曲按当前排序落入列表后，新行揭示序号按展示顺序领取。
-        if (cloud != null) playlistReveal.onTracks(tracks)
+        if (cloud != null && playlistRevealReady[0]) playlistReveal.onTracks(tracks)
         Unit
     }
     val playlistRevealOrder: ((Song) -> Int)? = remember(collection.key, cloud != null) {
         if (cloud != null) ({ song: Song -> playlistReveal.consumeOrder(song.key) }) else null
     }
-    val activeTopPadding = if (immersiveTopPadding > 0.dp) immersiveTopPadding else padding.calculateTopPadding()
-    // 平板横屏：hero 的模糊封面背景要从窗口最顶端铺下来，不能停在状态栏下面留一条纯色。
-    val heroBleedsTop = LocalAuraLayout.current.let { it.tablet && it.landscape }
     // 落地后的主题色动画会让本页每帧重组一次；时长是对全表求和，必须缓存，
     // 否则 700 首的歌单在动画期间每帧都要重新累加一遍。
     val countText = remember(filtering, filteredTracks.size, cloud?.total, tracks.size) {
@@ -1847,6 +2268,16 @@ internal fun CollectionPage(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val auraApp = LocalContext.current.applicationContext as AuraApplication
+    val nowPlayingConfig by auraApp.nowPlaying.state.collectAsStateWithLifecycle()
+    val songRowSwipeEnabled = nowPlayingConfig.songRowSwipeActions && !selectionMode && !searchActive
+    // 左右滑只执行快捷操作本身：不弹 Toast，也不提供撤销胶囊。
+    fun performSongSwipe(song: Song, action: SongSwipeAction) {
+        when (action) {
+            SongSwipeAction.Favorite -> model.toggleFavorite(song)
+            SongSwipeAction.PlayNext -> model.requestPlayNext(song)
+        }
+    }
     var orderedTracks by remember(collection.key) { mutableStateOf(filteredTracks) }
     var draggingKey by remember(collection.key) { mutableStateOf<String?>(null) }
     var dragSource by remember(collection.key) { mutableStateOf<String?>(null) }
@@ -1999,12 +2430,33 @@ internal fun CollectionPage(
     val bottomExtra = if (selectionMode) 76.dp else 0.dp
     val isDraggingOrSettling = canReorder && (draggingKey != null || settlingKey != null)
     val displayTracks = if (isDraggingOrSettling) orderedTracks else filteredTracks
+    // 一镜展开落地后的首屏歌曲错峰渐显：只在转场进入时记录原始列表前 8 行一次，
+    // 之后搜索筛选/排序变化产生的新行不会重复触发入场动画；普通进入完全不启用。
+    val initialRevealOrderFor: ((Song) -> Int)? = remember(collection.key) {
+        if (seamlessSettled || displayTracks.isEmpty()) {
+            null
+        } else {
+            val orders = HashMap<String, Int>(9)
+            val limit = minOf(displayTracks.size, 8)
+            for (i in 0 until limit) orders[displayTracks[i].key] = i
+            ({ song: Song -> orders[song.key] ?: -1 })
+        }
+    }
+    val playDisplayedSong: (Song, Int) -> Unit = { song, displayIndex ->
+        if (filtering) {
+            val fullIndex = tracks.indexOfFirst { it.key == song.key }.takeIf { it >= 0 } ?: displayIndex
+            model.playPlaylistSearchResult(song, tracks, fullIndex, cloud)
+        } else {
+            model.playCollectionFromTap(displayTracks, displayIndex, cloud)
+        }
+    }
     // V3.9.68: 长按歌曲直接进入图2的多选批量模式（底部工具栏已有删除），不再弹额外的小面板；
     // 单曲移除仍可从行尾“更多”或批量删除完成，四个来源（本地/网易云/酷狗/QQ）统一走同一套删除。
     var playlistConfirmSong by remember(collection.key) { mutableStateOf<Song?>(null) }
     var playlistRemoving by remember(collection.key) { mutableStateOf(false) }
     val canRemoveSong: (Song) -> Boolean = { song ->
-        localPlaylist != null ||
+        isAggregateCollection ||
+            localPlaylist != null ||
             (isOwnedCloudPlaylist && song.netease && song.id > 0L) ||
             (isOwnedKugouPlaylist && song.isKugou && song.kugouHash.isNotBlank()) ||
             (isOwnedQqPlaylist && song.isQq && song.qqMid().isNotBlank())
@@ -2040,6 +2492,56 @@ internal fun CollectionPage(
     val pageTopWindow = remember { mutableFloatStateOf(0f) }
     val heroTopWindow = remember { mutableFloatStateOf(0f) }
     val heroHeightPx = remember { mutableFloatStateOf(0f) }
+    // 搜索态列表定位：目标让首条歌曲正好落在顶栏搜索胶囊下方（参考 Sonify 搜索结果布局）。
+    val searchResultsGapPx = with(density) { 14.dp.toPx() }
+    val fallbackSearchResultsTopPx = WindowInsets.statusBars.getTop(density).toFloat() +
+        with(density) { (AuraTopBarRowHeight + CouiSearchBarDefaults.height + 36.dp).toPx() }
+    fun searchResultsScrollOffsetPx(): Int {
+        val barBottom = searchHeaderBottomProvider()
+        val resultsTop = if (barBottom > 0f) {
+            (barBottom - pageTopWindow.floatValue) + searchResultsGapPx
+        } else {
+            fallbackSearchResultsTopPx
+        }
+        val heroHeight = heroHeightPx.floatValue
+        if (heroHeight <= 0f) return -1
+        return (heroHeight - resultsTop).coerceAtLeast(0f).roundToInt()
+    }
+    var searchWasExpanded by remember(collection.key) { mutableStateOf(searchExpanded) }
+    LaunchedEffect(searchExpanded) {
+        val wasExpanded = searchWasExpanded
+        searchWasExpanded = searchExpanded
+        if (searchExpanded) {
+            // 等顶栏搜索框完成布局并上报胶囊底边，再用同一段 tween 把列表平滑上移到搜索结果位置。
+            withFrameNanos { }
+            withFrameNanos { }
+            val targetOffset = searchResultsScrollOffsetPx()
+            if (targetOffset >= 0) {
+                val currentOffset = if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset else 0
+                val delta = (targetOffset - currentOffset).toFloat()
+                if (delta > 1f) {
+                    listState.animateScrollBy(delta, tween(durationMillis = 380, easing = FastOutSlowInEasing))
+                }
+            }
+        } else if (wasExpanded) {
+            // 取消搜索平滑回到歌单顶部，圆形搜索按钮与其他操作按钮随之恢复。
+            withFrameNanos { }
+            val currentOffset = if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset else -1
+            if (currentOffset > 0) {
+                listState.animateScrollBy(-currentOffset.toFloat(), tween(durationMillis = 340, easing = FastOutSlowInEasing))
+            } else {
+                listState.animateScrollToItem(0)
+            }
+        }
+    }
+    LaunchedEffect(searchQuery) {
+        // 输入、清空关键词时结果始终从搜索框下方的第一条重新开始，不再跳回被顶栏遮住的 hero 顶部。
+        if (searchExpanded) {
+            withFrameNanos { }
+            val targetOffset = searchResultsScrollOffsetPx()
+            if (targetOffset >= 0) listState.scrollToItem(0, scrollOffset = targetOffset)
+        }
+    }
 
     LaunchedEffect(isRefreshing) {
         if (!isRefreshing) return@LaunchedEffect
@@ -2065,6 +2567,165 @@ internal fun CollectionPage(
         }
     }
 
+    // ---------- 歌单悬浮定位按钮：状态与行为 ----------
+    val uploadProgress = if (listContentVisible) {
+        model.neteaseCloudUploadProgress.takeIf { cloud?.source == NETEASE_CLOUD_DRIVE_SOURCE }
+    } else null
+    val currentSongKey = model.current?.key
+    val currentTrackIndex = if (currentSongKey == null) -1 else displayTracks.indexOfFirst { it.key == currentSongKey }
+    val locateController = LocalCollectionLocateController.current
+    val locateOwner = remember(collection.key) { Any() }
+    var locateBusy by remember(collection.key) { mutableStateOf(false) }
+    var locateGeneration by remember(collection.key) { mutableIntStateOf(0) }
+    val locateJob = remember(collection.key) { arrayOfNulls<Job>(1) }
+    var locateExtraBottomPx by remember(collection.key) { mutableIntStateOf(0) }
+    val locateExtraBottom = with(density) { locateExtraBottomPx.coerceAtLeast(0).toDp() }
+    var locateExtraTopPx by remember(collection.key) { mutableIntStateOf(0) }
+    val locateExtraTop = with(density) { locateExtraTopPx.coerceAtLeast(0).toDp() }
+    var locateFlashKey by remember(collection.key) { mutableStateOf<String?>(null) }
+    val locateFlash = remember(collection.key) { Animatable(0f) }
+    val locateStatusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val locateTopInsetPx = locateStatusTopPx + with(density) { AuraTopBarRowHeight.toPx() }
+    val locateBottomPadding = padding.calculateBottomPadding()
+    val locateBottomInsetPx = remember(density, locateBottomPadding) {
+        with(density) { locateBottomPadding.toPx() }
+    }
+    val currentRowFullyVisible by remember(listState, currentSongKey, locateTopInsetPx, locateBottomInsetPx) {
+        derivedStateOf {
+            val songKey = currentSongKey ?: return@derivedStateOf false
+            val info = listState.layoutInfo
+            val viewport = info.viewportSize.height
+            if (viewport <= 0) return@derivedStateOf false
+            info.visibleItemsInfo.any { item ->
+                collectionLocateRowKeyMatches(item.key, songKey) &&
+                    item.offset >= locateTopInsetPx &&
+                    item.offset + item.size <= viewport - locateBottomInsetPx
+            }
+        }
+    }
+    val locateAvailable = currentSongKey != null && currentTrackIndex >= 0 &&
+        !searchActive && !selectionMode && !isDraggingOrSettling &&
+        active && seamlessSettled && listContentVisible
+    val locateVisible = locateAvailable && !currentRowFullyVisible
+    val locateInvokerRef = remember(collection.key) { arrayOfNulls<() -> Unit>(1) }
+    val stableLocateClick: () -> Unit = remember(collection.key) { { locateInvokerRef[0]?.invoke() } }
+    val performLocate: () -> Unit = {
+        val songKey = currentSongKey
+        if (songKey != null && !locateBusy) {
+            locateJob[0]?.cancel()
+            val generation = ++locateGeneration
+            locateBusy = true
+            locateJob[0] = scope.launch {
+                try {
+                    locateFlashKey = null
+                    locateFlash.snapTo(0f)
+                    if (locateExtraBottomPx != 0 || locateExtraTopPx != 0) {
+                        locateExtraBottomPx = 0
+                        locateExtraTopPx = 0
+                        withFrameNanos { }
+                        withFrameNanos { }
+                    }
+                    val trackIndex = displayTracks.indexOfFirst { it.key == songKey }
+                    if (trackIndex < 0) return@launch
+                    val rowColumns = collectionLocateRowColumns(columns, listeningRank, canReorder, selectionMode)
+                    val itemIndex = 1 + (if (uploadProgress != null) 1 else 0) + trackIndex / rowColumns
+                    listState.animateScrollToItem(itemIndex)
+                    withFrameNanos { }
+                    var centered = false
+                    for (attempt in 0 until 5) {
+                        val info = listState.layoutInfo
+                        val viewportH = info.viewportSize.height.toFloat()
+                        val item = info.visibleItemsInfo.firstOrNull { it.index == itemIndex }
+                        if (item == null) {
+                            listState.animateScrollToItem(itemIndex)
+                            withFrameNanos { }
+                            continue
+                        }
+                        val delta = item.offset + item.size / 2f - viewportH / 2f
+                        if (abs(delta) <= 1f) {
+                            centered = true
+                            break
+                        }
+                        listState.animateScrollBy(delta, tween(300, easing = FastOutSlowInEasing))
+                        withFrameNanos { }
+                        val after = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
+                            ?: continue
+                        val remaining = after.offset + after.size / 2f - viewportH / 2f
+                        if (abs(remaining) <= 1f) {
+                            centered = true
+                            break
+                        }
+                        if (remaining > 1f) {
+                            // 末尾空间不足被夹住：补足底部留白后再次滚动到正中。
+                            locateExtraBottomPx += ceil(remaining).toInt() + 2
+                            withFrameNanos { }
+                            withFrameNanos { }
+                        } else {
+                            // 列表顶部空间不足：补足顶部留白，让前几行也能滚到屏幕正中。
+                            locateExtraTopPx += ceil(-remaining).toInt() + 2
+                            withFrameNanos { }
+                            withFrameNanos { }
+                        }
+                    }
+                    if (!centered) {
+                        val info = listState.layoutInfo
+                        val viewportH = info.viewportSize.height.toFloat()
+                        val item = info.visibleItemsInfo.firstOrNull { it.index == itemIndex }
+                        if (item != null) {
+                            val delta = item.offset + item.size / 2f - viewportH / 2f
+                            if (delta > 1f) {
+                                locateExtraBottomPx += ceil(delta).toInt() + 2
+                                withFrameNanos { }
+                                withFrameNanos { }
+                                listState.animateScrollBy(delta, tween(200, easing = FastOutSlowInEasing))
+                                withFrameNanos { }
+                            } else if (delta < -1f) {
+                                locateExtraTopPx += ceil(-delta).toInt() + 2
+                                withFrameNanos { }
+                                withFrameNanos { }
+                                listState.animateScrollBy(delta, tween(200, easing = FastOutSlowInEasing))
+                                withFrameNanos { }
+                            }
+                        }
+                    }
+                    val flashItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
+                    if (flashItem != null) {
+                        locateFlashKey = songKey
+                        locateFlash.snapTo(0f)
+                        locateFlash.animateTo(1f, tween(110))
+                        locateFlash.animateTo(0f, tween(560, easing = LinearOutSlowInEasing))
+                        if (locateFlashKey == songKey) locateFlashKey = null
+                    }
+                } finally {
+                    if (locateGeneration == generation) {
+                        locateBusy = false
+                        locateJob[0] = null
+                    }
+                }
+            }
+        }
+    }
+    locateInvokerRef[0] = performLocate
+    LaunchedEffect(collection.key, currentSongKey, searchActive, selectionMode, isDraggingOrSettling, active) {
+        if (searchActive || selectionMode || isDraggingOrSettling || !active || locateBusy ||
+            locateExtraBottomPx != 0 || locateExtraTopPx != 0 || locateFlashKey != null) {
+            locateGeneration++
+            locateJob[0]?.cancel()
+            locateJob[0] = null
+            locateBusy = false
+            if (locateExtraBottomPx != 0) locateExtraBottomPx = 0
+            if (locateExtraTopPx != 0) locateExtraTopPx = 0
+            if (locateFlashKey != null) locateFlashKey = null
+            locateFlash.snapTo(0f)
+        }
+    }
+    SideEffect {
+        locateController?.update(locateOwner, locateVisible, stableLocateClick)
+    }
+    DisposableEffect(locateController, locateOwner) {
+        onDispose { locateController?.clear(locateOwner) }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -2085,7 +2746,7 @@ internal fun CollectionPage(
         onRefresh = { if (draggingKey == null) isRefreshing = true },
         modifier = Modifier.fillMaxSize(),
         pullToRefreshState = pullToRefreshState,
-        contentPadding = PaddingValues(top = if (heroBleedsTop) 0.dp else activeTopPadding, bottom = padding.calculateBottomPadding()),
+        contentPadding = PaddingValues(top = 0.dp, bottom = padding.calculateBottomPadding()),
         topAppBarScrollBehavior = LocalPageScroll.current,
         color = MiuixTheme.colorScheme.primary,
         refreshTexts = listOf(
@@ -2109,7 +2770,18 @@ internal fun CollectionPage(
         WheelLazyColumn(
             pageContentModifier().let { if (searchActive) it.imePadding() else it },
             state = listState,
-            contentPadding = PaddingValues(bottom = padding.calculateBottomPadding() + bottomExtra),
+            contentPadding = PaddingValues(
+                top = locateExtraTop,
+                bottom = padding.calculateBottomPadding() + bottomExtra + locateExtraBottom +
+                    // 搜索态首条结果要滚到搜索框下方；结果很少时内容高度不足，
+                    // LazyColumn 会把滚动偏移夹回顶部导致列表向下位移。按屏幕高度与结果行数
+                    // 补足可滚动余量（每行按保守下界 48dp 估算），既保证目标偏移始终可达，
+                    // 结果多到能撑满一屏后也不再产生多余空白。
+                    if (searchActive) {
+                        (LocalConfiguration.current.screenHeightDp.dp - 48.dp * displayTracks.size)
+                            .coerceAtLeast(0.dp)
+                    } else 0.dp,
+            ),
             userScrollEnabled = draggingKey == null,
         ) {
             item("playlist_hero", contentType = "playlist_hero") {
@@ -2124,19 +2796,27 @@ internal fun CollectionPage(
                     coverUri = coverUri,
                     metaText = metaText,
                     bannerTheme = resolvedTheme,
-                    immersiveTopPadding = activeTopPadding,
-                    pageMargin = pageMargin,
                     playEnabled = displayTracks.isNotEmpty(),
-                    pageTopWindow = pageTopWindow,
-                    heroTopWindow = heroTopWindow,
                     onPlay = { model.playCollection(displayTracks, content = if (filtering) null else cloud) },
                     onShuffle = { model.playCollection(displayTracks, content = if (filtering) null else cloud, shuffle = true) },
                     collected = playlistCollectedState,
                     onToggleCollect = onPlaylistCollectToggle,
+                    onSearch = onSearchOpen,
+                    searchActive = searchActive,
+                    onSearchBounds = onSearchAnchorChanged,
+                    coverScroll = {
+                        val h = heroHeightPx.floatValue
+                        val p = if (listState.firstVisibleItemIndex > 0) {
+                            1f
+                        } else if (h > 1f) {
+                            ((pageTopWindow.floatValue - heroTopWindow.floatValue) / h).coerceIn(0f, 1f)
+                        } else 0f
+                        p
+                    },
                 )
                 }
             }
-            val uploadProgress = model.neteaseCloudUploadProgress.takeIf { cloud?.source == NETEASE_CLOUD_DRIVE_SOURCE }
+            if (listContentVisible) {
             if (uploadProgress != null) item("cloud_upload_progress", contentType = "cloud_upload_progress") {
                 Text(
                     tr("netease_cloud_upload_progress", "正在上传第 %1\$d 首，共 %2\$d 首")
@@ -2160,7 +2840,7 @@ internal fun CollectionPage(
                             selected = song.key in selectedKeys,
                             onClick = {
                                 if (selectionMode) onToggleSelect(song)
-                                else model.playCollectionFromTap(displayTracks, index, if (filtering) null else cloud)
+                                else playDisplayedSong(song, index)
                             },
                             onLongPress = { onEnterSelection(song) },
                         )
@@ -2171,7 +2851,12 @@ internal fun CollectionPage(
                     val isDragging = draggingKey == song.key
                     val isSettling = settlingKey == song.key
                     val isFloating = isDragging || isSettling
-                    val rowRevealOrder = if (!selectionMode) playlistRevealOrder?.invoke(song) ?: -1 else -1
+                    val appendRevealOrder = if (!selectionMode) playlistRevealOrder?.invoke(song) ?: -1 else -1
+                    val rowRevealOrder = when {
+                        appendRevealOrder >= 0 -> appendRevealOrder
+                        selectionMode -> -1
+                        else -> initialRevealOrderFor?.invoke(song) ?: -1
+                    }
                     val placementModifier = if (isDragging || isSettling || !selectionMode) {
                         Modifier
                     } else {
@@ -2315,20 +3000,34 @@ internal fun CollectionPage(
                                 .fillMaxWidth()
                                 .then(rowDragModifier),
                         ) {
-                        SongRow(
-                            song = song,
-                            model = model,
-                            onClick = {
-                                if (selectionMode) onToggleSelect(song)
-                                else model.playCollectionFromTap(displayTracks, index, if (filtering) null else cloud)
-                            },
-                            onLongAction = if (canRemoveSong(song)) ({ requestRemoveSong(song) }) else null,
-                            selectionMode = selectionMode,
-                            selected = song.key in selectedKeys,
-                            showDragHandle = true,
-                            onLongPress = { onSongLongPress(song) },
-                            dragHandleModifier = handleDragModifier,
-                        )
+                        val rowContent: @Composable () -> Unit = {
+                            SongRow(
+                                song = song,
+                                model = model,
+                                onClick = {
+                                    if (selectionMode) onToggleSelect(song)
+                                    else playDisplayedSong(song, index)
+                                },
+                                onLongAction = if (canRemoveSong(song)) ({ requestRemoveSong(song) }) else null,
+                                selectionMode = selectionMode,
+                                selected = song.key in selectedKeys,
+                                showDragHandle = true,
+                                onLongPress = { onSongLongPress(song) },
+                                dragHandleModifier = handleDragModifier,
+                            )
+                        }
+                        if (songRowSwipeEnabled && !isFloating) {
+                            SwipeableSongRow(
+                                enabled = draggingKey == null && settlingKey == null,
+                                isFavorite = model.isFavorite(song),
+                                onAction = { action -> performSongSwipe(song, action) },
+                            ) { rowContent() }
+                        } else {
+                            rowContent()
+                        }
+                        }
+                        if (!selectionMode && index < displayTracks.lastIndex) {
+                            PlaylistSongDivider()
                         }
                     }
                 }
@@ -2339,14 +3038,22 @@ internal fun CollectionPage(
                     // 平板歌单详情固定两列，避免三列时单行信息被压得过窄。
                     columns = minOf(columns, 2),
                     horizontalPadding = pageMargin,
-                    onRemove = if (localPlaylist != null || isOwnedCloudPlaylist || isOwnedKugouPlaylist || isOwnedQqPlaylist) requestRemoveSong else null,
+                    onRemove = if (localPlaylist != null || isAggregateCollection ||
+                        isOwnedCloudPlaylist || isOwnedKugouPlaylist || isOwnedQqPlaylist
+                    ) requestRemoveSong else null,
                     onRemoveAllowed = canRemoveSong,
-                    onPlay = { model.playCollectionFromTap(displayTracks, it, if (filtering) null else cloud) },
+                    onPlay = { index ->
+                        displayTracks.getOrNull(index)?.let { song -> playDisplayedSong(song, index) }
+                    },
                     selectionMode = selectionMode,
                     selectedKeys = selectedKeys,
                     onToggleSelect = onToggleSelect,
                     onLongPress = onSongLongPress,
                     revealOrderFor = playlistRevealOrder,
+                    initialRevealOrderFor = initialRevealOrderFor,
+                    showDividers = columns == 1,
+                    swipeActionsEnabled = songRowSwipeEnabled && columns == 1,
+                    onSwipeAction = { song, action -> performSongSwipe(song, action) },
                 )
             }
             if (cloud != null && (cloud.hasMore || cloud.loading || cloud.failed)) item("cloud_song_paging", contentType = "cloud_song_paging") {
@@ -2355,8 +3062,21 @@ internal fun CollectionPage(
                     CloudPagingFooter(cloud.loading, cloud.failed, detail) { model.loadMoreCloudSongsFor(cloud) }
                 }
             }
+            }
         }
         }
+
+        PlaylistScrollIndicator(
+            listState = listState,
+            songs = displayTracks,
+            sortOrder = sortOrder,
+            columns = collectionLocateRowColumns(columns, listeningRank, canReorder, selectionMode),
+            headerCount = 1 + if (uploadProgress != null) 1 else 0,
+            contentPadding = PaddingValues(top = 72.dp, bottom = padding.calculateBottomPadding()),
+            enabled = !searchActive && !selectionMode && !isDraggingOrSettling &&
+                listContentVisible && displayTracks.isNotEmpty(),
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
 
         val activeKey = draggingKey ?: settlingKey
         val activeSong = activeKey?.let { key -> displayTracks.firstOrNull { it.key == key } }
@@ -2415,20 +3135,47 @@ internal fun CollectionPage(
         }
         }
     }
+    if (locateFlashKey != null) {
+        Canvas(
+            Modifier
+                .matchParentSize()
+                .zIndex(8f),
+        ) {
+            val songKey = locateFlashKey ?: return@Canvas
+            val alpha = locateFlash.value
+            if (alpha <= 0f) return@Canvas
+            val row = listState.layoutInfo.visibleItemsInfo.firstOrNull {
+                collectionLocateRowKeyMatches(it.key, songKey)
+            } ?: return@Canvas
+            val stroke = 1.5.dp.toPx()
+            drawRect(
+                color = CollectionLocateFlashColor.copy(alpha = 0.9f * alpha),
+                topLeft = Offset(stroke / 2f, row.offset + stroke / 2f),
+                size = Size(size.width - stroke, row.size - stroke),
+                style = Stroke(width = stroke),
+            )
+        }
+    }
     }
     val pendingRemoveSong = playlistConfirmSong
     if (pendingRemoveSong != null) {
         val pendingKey = pendingRemoveSong.key
         val localOwner = localPlaylist
+        val aggregateOwner = collection.key.takeIf { isAggregateCollection }
         val cloudOwner = cloud?.takeIf { isOwnedCloudPlaylist || isOwnedKugouPlaylist || isOwnedQqPlaylist }?.playlist
         BatchDeleteConfirmDialog(
             show = true,
             title = tr("remove_from_playlist", "从歌单移除"),
-            summary = if (localOwner != null) {
-                tr("remove_song_confirm_local", "确认将《%s》从当前歌单移除吗？只会从歌单移除，不会删除本地音频文件。")
-                    .format(pendingRemoveSong.title.ifBlank { tr("unknown_title", "未命名歌曲") })
-            } else {
-                tr("remove_song_confirm_cloud", "确认将《%s》从云端歌单中移除吗？")
+            summary = when {
+                aggregateOwner != null -> tr(
+                    "remove_song_confirm_aggregate",
+                    "确认将《%s》从当前聚合歌单移除吗？不会删除歌曲文件，也不会取消云端收藏。",
+                ).format(pendingRemoveSong.title.ifBlank { tr("unknown_title", "未命名歌曲") })
+                localOwner != null -> tr(
+                    "remove_song_confirm_local",
+                    "确认将《%s》从当前歌单移除吗？只会从歌单移除，不会删除本地音频文件。",
+                ).format(pendingRemoveSong.title.ifBlank { tr("unknown_title", "未命名歌曲") })
+                else -> tr("remove_song_confirm_cloud", "确认将《%s》从云端歌单中移除吗？")
                     .format(pendingRemoveSong.title.ifBlank { tr("unknown_title", "未命名歌曲") })
             },
             confirmLabel = tr("remove", "移除"),
@@ -2440,6 +3187,13 @@ internal fun CollectionPage(
                         model.removeSongsFromLocalPlaylist(localOwner.id, setOf(pendingKey))
                         playlistConfirmSong = null
                         Toast.makeText(toastContext, tr("removed_from_playlist", "已从歌单移除"), Toast.LENGTH_SHORT).show()
+                    } else if (aggregateOwner != null) {
+                        if (model.removeSongsFromAggregateCollection(aggregateOwner, setOf(pendingKey))) {
+                            playlistConfirmSong = null
+                            Toast.makeText(toastContext, tr("removed_from_playlist", "已从歌单移除"), Toast.LENGTH_SHORT).show()
+                        } else {
+                            playlistConfirmSong = null
+                        }
                     } else if (cloudOwner != null) {
                         playlistRemoving = true
                         val done: (Boolean) -> Unit = { ok ->
@@ -2703,3 +3457,5 @@ private fun PlaylistSongPicker(model: AuraViewModel, playlist: LocalPlaylist, di
         }, Modifier.fillMaxWidth().padding(top = 12.dp), colors = ButtonDefaults.buttonColorsPrimary()) { Text(tr("save", "保存")) }
     }
 }
+
+

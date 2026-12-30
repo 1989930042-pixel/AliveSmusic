@@ -2139,6 +2139,12 @@ class AuraMixManager(
                 } else if (tfliteStem != null) {
                     bStem = tfliteStem
                 }
+                val aBarOffsetMs = if (aBeatMs > 0.0) MixBridgeAnalysis.downbeatOffsetMs(
+                    tailBuf, aStartOffset, needed, ch, aBeatMs, aBeatOffsetMs,
+                ) else Double.NaN
+                val bBarOffsetMs = if (composeBBeatMs > 0.0) MixBridgeAnalysis.downbeatOffsetMs(
+                    bStem ?: buf, 0, needed, ch, composeBBeatMs, composeBOffset,
+                ) else Double.NaN
                 val composed = VocalBridgeComposer.compose(
                     aBuffer = tailBuf,
                     aWindowStartMs = aWindowStart,
@@ -2155,6 +2161,8 @@ class AuraMixManager(
                     aBeatOffsetMs = aBeatOffsetMs,
                     bBeatMs = composeBBeatMs,
                     bBeatOffsetMs = composeBOffset,
+                    aBarOffsetMs = aBarOffsetMs,
+                    bBarOffsetMs = bBarOffsetMs,
                     bStemBuffer = bStem,
                     bSettleGain = bSettleScale,
                 )

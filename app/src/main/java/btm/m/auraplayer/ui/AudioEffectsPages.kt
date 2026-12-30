@@ -520,7 +520,7 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
             }
         }
         item {
-            OverallEqResponseCard(config = c, headroom = headroom, enabled = controlsEnabled)
+            OverallEqResponseCard(config = c, headroom = headroom, enabled = controlsEnabled, onBandsChange = { bands -> change { it.copy(bands = bands) } })
         }
         item { Group(tr("effect_headroom", "增益余量")) {
             HeadroomVisualizer(breakdown = headroom, enabled = controlsEnabled)
@@ -540,7 +540,7 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
                 if (c.bands.size > 1) Preference(tr("remove_eq_band", "移除此频段"), enabled = customEnabled) { change { it.copy(bands = it.bands.filterIndexed { i, _ -> i != index }) } }
             }
         }
-        if (c.bands.size < 8) item { EffectsCard { Preference(tr("add_eq_band", "添加均衡频段"), enabled = customEnabled) { change { it.copy(bands = it.bands + EqBand(1000.0, 0.0)) } } } }
+        if (c.bands.size < 10) item { EffectsCard { Preference(tr("add_eq_band", "添加均衡频段"), enabled = customEnabled) { change { it.copy(bands = it.bands + EqBand(1000.0, 0.0)) } } } }
         item { Group(tr("effect_spatial", "空间与音色")) {
             SpatialVisualPreview(width = c.width, crossfeed = c.crossfeed, saturation = c.saturation, enabled = controlsEnabled)
             SliderPreference(tr("effect_width", "立体声宽度"), c.width.toFloat(), .5f..1.4f, "${(c.width * 100).roundToInt()}%", controlsEnabled, steps = 17, defaultValue = 1f) { value -> change { it.copy(width = value.toDouble()) } }

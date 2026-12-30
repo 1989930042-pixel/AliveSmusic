@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.navigation.alive
 
+import btm.m.auraplayer.ui.performAuraHapticFeedback
+
 import android.graphics.BlurMaskFilter
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
@@ -20,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.computedStateOf
@@ -66,10 +67,14 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -211,7 +216,7 @@ internal fun AliveNavBar(
                                 if (change.changedToUp()) {
                                     selectionX += change.position.x - change.previousPosition.x
                                     val target = indexAt(selectionX)
-                                    view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                    view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                                     onSelectState(target)
                                     change.consume()
                                 }
@@ -254,6 +259,7 @@ internal fun AliveNavBar(
         contentAlignment = Alignment.Center,
     ) {
         val pillShape = RoundedCornerShape(percent = 50)
+        val pillScratch = remember { AlivePillScratch() }
         val pillHeightPx = with(density) { (height - AliveNavMetrics.IndicatorPaddingVertical * 2).toPx() }
         val pressScale = alivePressScale(pillHeightPx, density.density)
         var indicatorStart by remember { mutableFloatStateOf(0f) }
@@ -327,6 +333,7 @@ internal fun AliveNavBar(
                         } else {
                             null
                         },
+                        scratch = pillScratch,
                     )
                 },
         )
@@ -404,7 +411,6 @@ private fun androidx.compose.foundation.layout.RowScope.AliveNavItem(
     }
     // 绘制期读滑块位置：图标不重组，颜色逐帧跟手。
     val tintProducer = remember { ColorProducer { tintAt() } }
-    val labelTint by remember { androidx.compose.runtime.derivedStateOf { tintAt() } }
     val painter = rememberVectorPainter(auraTabImageVector(id))
 
     Box(
@@ -440,24 +446,57 @@ private fun androidx.compose.foundation.layout.RowScope.AliveNavItem(
                 )
             }
             if (showLabel && label != null) {
-                BasicText(
-                    text = label,
-                    style = TextStyle(
-                        color = labelTint,
-                        fontSize = labelSize,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center,
-                    ),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                AliveNavLabel(
+                    label = label,
+                    labelSize = labelSize,
+                    tintProvider = { tintAt() },
                 )
             }
         }
     }
 }
 
-/** `glassPressScale`：按 10dp 内缩换算，最小 0.9。 */
-private fun alivePressScale(shorterSidePx: Float, density: Float): Float = if (shorterSidePx <= 0f) {
+@Composable
+private fun AliveNavLabel(
+    label: String,
+    labelSize: androidx.compose.ui.unit.TextUnit,
+    tintProvider: () -> Color,
+) {
+    val textMeasurer = rememberTextMeasurer()
+    val style = remember(labelSize) {
+        TextStyle(
+            fontSize = labelSize,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+        )
+    }
+    val layoutHolder = remember { arrayOfNulls<TextLayoutResult>(1) }
+    val latestTint = rememberUpdatedState(tintProvider)
+    Box(
+        modifier = Modifier
+            .layout { _, constraints ->
+                val result = textMeasurer.measure(
+                    text = label,
+                    style = style,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 2,
+                    constraints = Constraints(maxWidth = constraints.maxWidth),
+                )
+                layoutHolder[0] = result
+                layout(result.size.width, result.size.height) {}
+            }
+            .drawBehind {
+                val result = layoutHolder[0] ?: return@drawBehind
+                drawText(
+                    textLayoutResult = result,
+                    color = latestTint.value(),
+                    topLeft = Offset.Zero,
+                )
+            },
+    )
+}
+
+/** `glassPressScale`：按 10dp 内缩换算，最小 0.9。 */private fun alivePressScale(shorterSidePx: Float, density: Float): Float = if (shorterSidePx <= 0f) {
     1f
 } else {
     maxOf((shorterSidePx - 10f * density) / shorterSidePx, .9f)
@@ -523,6 +562,26 @@ private fun aliveIndicatorBounds(
     return Offset(start, right.coerceIn(start, max))
 }
 
+private class AlivePillScratch {
+    val path = Path()
+    val glowPaint = android.graphics.Paint().apply {
+        color = android.graphics.Color.WHITE
+        style = android.graphics.Paint.Style.STROKE
+        isAntiAlias = true
+    }
+    private var filterGlow = Float.NaN
+
+    fun prepareGlowPaint(glow: Float, alpha: Float): android.graphics.Paint {
+        glowPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt()
+        glowPaint.strokeWidth = glow * 2.4f
+        if (filterGlow != glow) {
+            filterGlow = glow
+            glowPaint.maskFilter = BlurMaskFilter(glow * .9f, BlurMaskFilter.Blur.NORMAL)
+        }
+        return glowPaint
+    }
+}
+
 /** 滑块本体：填充 + 贴边白内晕 + 细高光 + 蓝色跟手光（只在这一层裁切内显示）。 */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawAlivePill(
     fill: Color,
@@ -531,13 +590,15 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawAlivePill(
     rimWidthPx: Float,
     rimAlpha: Float,
     followBrush: Brush?,
+    scratch: AlivePillScratch,
 ) {
     drawRect(fill)
     followBrush?.let { drawRect(brush = it) }
     val radius = size.height / 2f
     val glow = glowWidthPx.coerceAtLeast(1f)
     val inset = glow * .5f
-    val path = Path().apply {
+    val path = scratch.path.apply {
+        rewind()
         addRoundRect(
             RoundRect(
                 inset, inset, size.width - inset, size.height - inset,
@@ -547,14 +608,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawAlivePill(
     }
     clipPath(path) {
         drawIntoCanvas { canvas ->
-            val paint = android.graphics.Paint().apply {
-                color = android.graphics.Color.WHITE
-                alpha = (glowAlpha.coerceIn(0f, 1f) * 255f).toInt()
-                style = android.graphics.Paint.Style.STROKE
-                strokeWidth = glow * 2.4f
-                isAntiAlias = true
-                maskFilter = BlurMaskFilter(glow * .9f, BlurMaskFilter.Blur.NORMAL)
-            }
+            val paint = scratch.prepareGlowPaint(glow, glowAlpha)
             canvas.nativeCanvas.drawRoundRect(
                 glow * 1.2f, glow * 1.2f,
                 size.width - glow * 1.2f, size.height - glow * 1.2f,

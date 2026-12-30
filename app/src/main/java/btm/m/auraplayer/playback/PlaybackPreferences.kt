@@ -1,8 +1,11 @@
 package btm.m.auraplayer.playback
 
 import android.content.Context
+import btm.m.auraplayer.data.PROVIDER_BODIAN
 import btm.m.auraplayer.data.PROVIDER_KUGOU
+import btm.m.auraplayer.data.PROVIDER_KUWO
 import btm.m.auraplayer.data.PROVIDER_QQ
+import btm.m.auraplayer.data.PROVIDER_SODA
 
 enum class StreamQuality(val level: String) { STANDARD("standard"), HIGHER("higher"), HIGH("exhigh"), LOSSLESS("lossless"), HIRES("hires"), SPATIAL("jyeffect"), SURROUND("sky"), DOLBY("dolby"), VIVID("vivid"), MASTER("jymaster") }
 enum class LyricTranslationSource { LLM, NETWORK }
@@ -30,6 +33,12 @@ class PlaybackPreferences(context: Context) {
          */
         fun normalizeQualityForProvider(provider: String, quality: StreamQuality): StreamQuality = when (provider) {
             PROVIDER_KUGOU -> if (quality == StreamQuality.HIGH) StreamQuality.HIGHER else quality
+            PROVIDER_SODA -> StreamQuality.STANDARD
+            PROVIDER_BODIAN, PROVIDER_KUWO -> when {
+                quality == StreamQuality.HIGH -> StreamQuality.HIGHER
+                quality.ordinal >= StreamQuality.LOSSLESS.ordinal -> StreamQuality.LOSSLESS
+                else -> quality
+            }
             else -> quality
         }
 
@@ -90,9 +99,20 @@ class PlaybackPreferences(context: Context) {
         }
         set(value) { prefs.edit().putString("kugou_quality", value.level).apply() }
 
+    /** 扩展音源默认音质：汽水仅标准；波点/酷我支持标准、较高(320k)、无损(FLAC)。 */
+    fun extraQuality(provider: String): StreamQuality {
+        val raw = prefs.getString("extra_quality_$provider", StreamQuality.STANDARD.level) ?: StreamQuality.STANDARD.level
+        return normalizeQualityForProvider(provider, StreamQuality.entries.firstOrNull { it.level == raw } ?: StreamQuality.STANDARD)
+    }
+
+    fun setExtraQuality(provider: String, value: StreamQuality) {
+        prefs.edit().putString("extra_quality_$provider", normalizeQualityForProvider(provider, value).level).apply()
+    }
+
     fun defaultQualityForProvider(provider: String): StreamQuality = when (provider) {
         PROVIDER_QQ -> qqQuality
         PROVIDER_KUGOU -> kugouQuality
+        PROVIDER_SODA, PROVIDER_BODIAN, PROVIDER_KUWO -> extraQuality(provider)
         else -> neteaseQuality
     }
 

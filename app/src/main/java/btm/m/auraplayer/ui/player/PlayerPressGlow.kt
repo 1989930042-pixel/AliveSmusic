@@ -23,6 +23,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -133,10 +135,12 @@ internal fun Modifier.homePressBloom(
     glowColor: Color,
     pressScale: Float = 1.16f,
     flashAlpha: Float = 0.36f,
+    flashScale: Float = 0.78f,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ): Modifier {
     val staticAod = LocalStaticAod.current
+    val haptics = LocalHapticFeedback.current
     val currentOnClick by rememberUpdatedState(onClick)
     val scale = remember { Animatable(1f) }
     val flash = remember { Animatable(0f) }
@@ -151,7 +155,7 @@ internal fun Modifier.homePressBloom(
             drawContent()
             val f = flash.value
             if (!staticAod && f > 0.01f) {
-                val radius = size.maxDimension * 0.78f
+                val radius = size.maxDimension * flashScale
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
@@ -170,6 +174,7 @@ internal fun Modifier.homePressBloom(
             if (!enabled) return@pointerInput
             detectTapGestures(
                 onPress = {
+                    if (!staticAod) haptics.performAuraConfirm()
                     if (!staticAod) {
                         scope.launch { scale.animateTo(pressScale, AuraMotion.scaledTween(80, easing = FastOutSlowInEasing)) }
                         scope.launch { flash.animateTo(1f, AuraMotion.scaledTween(60)) }
@@ -204,9 +209,128 @@ internal fun Modifier.homePressBloom(
         }
         .semantics(mergeDescendants = true) {
             role = Role.Button
-            onClick {
-                currentOnClick()
-                true
+            if (enabled) {
+                onClick {
+                    currentOnClick()
+                    true
+                }
+            } else {
+                disabled()
+            }
+        }
+}
+
+/**
+ * 歌单 Hero 全部操作按钮（圆形与播放胶囊）共用的即时按压反馈：
+ * - pointerInput 在按下瞬间直接驱动，不经过 clickable 的按压判定延迟；
+ * - 弹簧放大 1.08，光晕与白色高光都按控件自身外轮廓（圆形 / 胶囊）绘制，形状完全一致；
+ * - 常态不发光，松手或取消立即回落。
+ */
+@Composable
+internal fun Modifier.heroActionPress(
+    glowColor: Color,
+    pressScale: Float = 1.08f,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+): Modifier {
+    val staticAod = LocalStaticAod.current
+    val haptics = LocalHapticFeedback.current
+    val currentOnClick by rememberUpdatedState(onClick)
+    val scale = remember { Animatable(1f) }
+    val glow = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    return this
+        .graphicsLayer {
+            transformOrigin = TransformOrigin(0.5f, 0.5f)
+            scaleX = scale.value
+            scaleY = scale.value
+        }
+        .drawWithContent {
+            val g = glow.value
+            val capsuleRadius = CornerRadius(size.height / 2f, size.height / 2f)
+            if (!staticAod && g > 0.01f) {
+                // 同形柔光：按按钮高度比例向外扩几层胶囊圆角光晕，圆形自然得到圆形光晕。
+                val steps = listOf(
+                    0.16f to 0.055f,
+                    0.11f to 0.09f,
+                    0.065f to 0.14f,
+                )
+                for ((expandRatio, alpha) in steps) {
+                    val expand = size.height * expandRatio
+                    val w = size.width + expand * 2f
+                    val h = size.height + expand * 2f
+                    val r = h / 2f
+                    drawRoundRect(
+                        color = glowColor.copy(alpha = alpha * g),
+                        topLeft = Offset(-expand, -expand),
+                        size = androidx.compose.ui.geometry.Size(w, h),
+                        cornerRadius = CornerRadius(r, r),
+                    )
+                }
+            }
+            drawContent()
+            if (!staticAod && g > 0.01f) {
+                // 白色核心高光同样贴合控件轮廓：圆形是圆形高光，胶囊是横向胶囊高光。
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.03f * g),
+                            Color.White.copy(alpha = 0.13f * g),
+                            Color.White.copy(alpha = 0.03f * g),
+                            Color.Transparent,
+                        ),
+                    ),
+                    size = size,
+                    cornerRadius = capsuleRadius,
+                )
+            }
+        }
+        .pointerInput(enabled, staticAod) {
+            if (!enabled) return@pointerInput
+            detectTapGestures(
+                onPress = {
+                    if (!staticAod) haptics.performAuraConfirm()
+                    if (!staticAod) {
+                        scope.launch { scale.animateTo(pressScale, AuraMotion.scaledTween(68, easing = FastOutSlowInEasing)) }
+                        scope.launch { glow.animateTo(1f, AuraMotion.scaledTween(48)) }
+                    }
+                    val released = tryAwaitRelease()
+                    if (released) {
+                        scope.launch {
+                            if (!staticAod) {
+                                if (scale.value < pressScale * 0.88f) {
+                                    scale.animateTo(pressScale, AuraMotion.scaledTween(42, easing = FastOutSlowInEasing))
+                                }
+                                launch { glow.animateTo(0f, AuraMotion.scaledTween(190)) }
+                                scale.animateTo(
+                                    1f,
+                                    spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium,
+                                    ),
+                                )
+                            }
+                        }
+                    } else {
+                        scope.launch {
+                            scale.animateTo(1f, AuraMotion.scaledTween(110))
+                            glow.animateTo(0f, AuraMotion.scaledTween(100))
+                        }
+                    }
+                },
+                onTap = { currentOnClick() },
+            )
+        }
+        .semantics(mergeDescendants = true) {
+            role = Role.Button
+            if (enabled) {
+                onClick {
+                    currentOnClick()
+                    true
+                }
+            } else {
+                disabled()
             }
         }
 }

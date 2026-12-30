@@ -20,7 +20,7 @@ data class DspConfig(
 ) {
     fun validate(): DspConfig = apply {
         fun range(v: Double, lo: Double, hi: Double) = require(v.isFinite() && v in lo..hi) { "PARAMETER_RANGE" }
-        require(bands.size <= 8) { "TOO_MANY_BANDS" }
+        require(bands.size <= 10) { "TOO_MANY_BANDS" }
         bands.forEach { range(it.frequency, 20.0, 20000.0); range(it.gainDb, -9.0, 6.0); range(it.q, .3, 3.0) }
         range(preampDb, -18.0, 0.0); range(width, .5, 1.4); range(crossfeed, 0.0, .3); range(saturation, 0.0, .25)
         range(thresholdDb, -30.0, -3.0); range(ratio, 1.0, 4.0); range(attackMs, 1.0, 100.0); range(releaseMs, 30.0, 1000.0)
@@ -125,7 +125,7 @@ object PresetCodec {
         return DspPreset("imported-${UUID.randomUUID()}", name, description, readConfig(j.getJSONObject("dsp")))
     }
     fun readConfig(j: JSONObject): DspConfig {
-        val array = j.getJSONArray("bands"); require(array.length() <= 8)
+        val array = j.getJSONArray("bands"); require(array.length() <= 10)
         return DspConfig(j.getBoolean("bypass"), List(array.length()) { i ->
             val b = array.getJSONObject(i)
             EqBand(b.getDouble("frequency"), b.getDouble("gainDb"), b.getDouble("q"), FilterType.valueOf(b.getString("type")))

@@ -2,8 +2,10 @@ package btm.m.auraplayer
 
 import org.json.JSONObject
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.os.Bundle
 import android.content.res.Configuration
 import androidx.media3.common.MediaItem
 import btm.m.auraplayer.data.*
@@ -17,9 +19,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.Path.Companion.toOkioPath
+import java.lang.ref.WeakReference
 
 /**
  * 通知栏自定义按钮与播放界面之间的轻量桥，由 AuraViewModel 存活期间注册：
@@ -61,7 +67,6 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
     lateinit var cutoutRing: CutoutRingSettings; private set
     lateinit var desktopWidget: DesktopWidgetSettings; private set
     lateinit var cutoutRingController: btm.m.auraplayer.ui.CutoutRingOverlayController; private set
-    lateinit var lyricLibrary: btm.m.auraplayer.lyrics.LyricLibraryStore; private set
     lateinit var lyricsRepository: btm.m.auraplayer.lyrics.LyricsRepository; private set
     lateinit var floatingLyrics: FloatingLyricsSettings; private set
     lateinit var floatingLyricsController: btm.m.auraplayer.ui.FloatingLyricsOverlayController; private set
@@ -101,6 +106,19 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
      */
     @Volatile var notificationControlsBridge: NotificationControlsBridge? = null
     private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @Volatile private var resumedActivityRef: WeakReference<Activity>? = null
+    /** 本地会话（Keystore 解密）放到 IO 线程完成后置真；ViewModel 等它再恢复账号与云端首页。 */
+    private val _sessionReady = MutableStateFlow(false)
+    internal val sessionReady: StateFlow<Boolean> = _sessionReady.asStateFlow()
+    /** 用户先于冷启动读取写入了会话时，丢弃旧的读取结果，避免覆盖新登录态。 */
+    @Volatile private var sessionWriteRevision = 0L
+    private val lyricLibraryLazy by lazy { btm.m.auraplayer.lyrics.LyricLibraryStore(this) }
+    val lyricLibrary: btm.m.auraplayer.lyrics.LyricLibraryStore get() = lyricLibraryLazy
+
+    /** 当前前台 Activity；汽水 WebView 签名页需要挂到它的窗口上运行隐藏 WebView。 */
+    fun foregroundActivity(): Activity? =
+        resumedActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // 统一内存压力分级：内存吃紧清图片/翻译/空间封面内存缓存，UI 隐藏只保留可快速恢复的内存。
@@ -131,8 +149,6 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         neteaseListenStore = NeteaseListenStore(this)
         listeningProfileStore = ListeningProfileStore(this)
         session = SecureSession(this)
-        accountsState = MultiAccountStateCodec.decode(session.read())
-        cookie = accountsState.activeCookie
         endpoint = getSharedPreferences("aura.cloud", MODE_PRIVATE).getString("endpoint", "").orEmpty()
         val sharedMetadataCache = CloudMetadataCache(cacheDir.resolve("cloud-metadata"))
         api = NeteaseApi({ endpoint }, { cookie }, metadataCache = sharedMetadataCache)
@@ -144,11 +160,29 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             CloudAccount(id, qqPrefs.getString("qqNickname", "").orEmpty().ifBlank { "QQ $id" },
                 qqPrefs.getString("qqAvatar", "").orEmpty())
         }
-        qqAccountsState = MultiAccountStateCodec.migrateLegacyAccount(MultiAccountStateCodec.decode(session.readQq()), legacyQq)
-        qqCookie = qqAccountsState.activeCookie
-        qqAccountsState.activeAccount?.let { qqUin = it.userId.toString() }
-        session.saveQq(MultiAccountStateCodec.encode(qqAccountsState))
         qqPrefs.edit().remove("qqUserId").remove("qqNickname").remove("qqAvatar").apply()
+        val sessionReadRevision = sessionWriteRevision
+        // Keystore AES/GCM 解密与 QQ 会话迁移写回都放到 IO 线程，首帧不再等三次 Keystore 调用。
+        startupScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val accounts = MultiAccountStateCodec.decode(session.read())
+                val rawQq = session.readQq()
+                val qqState = MultiAccountStateCodec.migrateLegacyAccount(MultiAccountStateCodec.decode(rawQq), legacyQq)
+                val encodedQq = MultiAccountStateCodec.encode(qqState)
+                // 旧版每次启动都无条件重写 QQ 会话；仅在迁移/内容变化时回写，减少一次 Keystore 加密。
+                if (encodedQq.isNotEmpty() && encodedQq != rawQq.trim()) session.saveQq(encodedQq)
+                LoadedSession(accounts, qqState, session.readBilibili())
+            }
+            if (sessionWriteRevision == sessionReadRevision) {
+                accountsState = loaded.accounts
+                cookie = loaded.accounts.activeCookie
+                qqAccountsState = loaded.qqState
+                qqCookie = loaded.qqState.activeCookie
+                qqAccountsState.activeAccount?.let { qqUin = it.userId.toString() }
+                bilibiliCookie = loaded.bilibiliCookie
+            }
+            _sessionReady.value = true
+        }
         qq = QqMusicApi({ qqEndpoint }, { qqUin }, { qqCookie }, metadataCache = sharedMetadataCache)
         getSharedPreferences("aura.cloud", MODE_PRIVATE).let { prefs ->
             kugouCookie = prefs.getString("kugouCookie", "").orEmpty()
@@ -156,7 +190,6 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             kugouAvatar = prefs.getString("kugouAvatar", "").orEmpty()
         }
         kugou = KugouApi(this) { kugouCookie }
-        bilibiliCookie = session.readBilibili()
         getSharedPreferences("aura.cloud", MODE_PRIVATE).let { prefs ->
             bilibiliMid = prefs.getLong("bilibiliMid", 0L)
             bilibiliNickname = prefs.getString("bilibiliNickname", "").orEmpty()
@@ -168,7 +201,6 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         cutoutRing = CutoutRingSettings(this)
         desktopWidget = DesktopWidgetSettings(this)
         cutoutRingController = btm.m.auraplayer.ui.CutoutRingOverlayController(this, cutoutRing)
-        lyricLibrary = btm.m.auraplayer.lyrics.LyricLibraryStore(this)
         lyricsRepository = btm.m.auraplayer.lyrics.LyricsRepository(
             context = this,
             llmConfigProvider = { llmTranslation.current },
@@ -176,10 +208,16 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             preferEmbeddedLyricsProvider = { nowPlaying.state.value.preferEmbeddedLyrics },
             lyricLibraryProvider = { lyricLibrary },
             preferLyricLibraryProvider = { nowPlaying.state.value.preferLyricLibrary },
+            aiWordLyricsProvider = { nowPlaying.state.value.aiWordLyrics },
             bilibiliLyricsProvider = { song -> bilibili.fetchLyrics(song) },
             extraLyricsProvider = { song ->
                 if (isExtraMusicProvider(song.provider)) {
-                    btm.m.auraplayer.lyrics.LyricParse.parse(ExtraMusicApi.lyrics(song.provider, song).orEmpty())
+                    btm.m.auraplayer.lyrics.LyricParse.parse(
+                        ExtraMusicApi.lyrics(song.provider, song).orEmpty(),
+                        null,
+                        null,
+                        song.duration,
+                    )
                 } else emptyList()
             },
         )
@@ -188,6 +226,22 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         hyperIslandLyrics = HyperIslandLyricsSettings(this)
         lyriconProviderController = btm.m.auraplayer.playback.LyriconProviderController(this)
         hyperIslandLyricsController = btm.m.auraplayer.playback.HyperIslandLyricsController(this, hyperIslandLyrics)
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                resumedActivityRef = WeakReference(activity)
+            }
+
+            override fun onActivityDestroyed(activity: Activity) {
+                if (resumedActivityRef?.get() === activity) resumedActivityRef = null
+                SodaWebSigner.onActivityDestroyed(activity)
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        })
         // 启动首帧后再做下载恢复、缓存治理与小组件刷新，把启动路径让给 Compose 首屏。
         startupScope.launch {
             delay(650L)
@@ -241,7 +295,13 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(3))
             .build()
     }
+    private data class LoadedSession(
+        val accounts: MultiAccountState,
+        val qqState: MultiAccountState,
+        val bilibiliCookie: String,
+    )
     private fun persistAccounts(next: MultiAccountState) {
+        sessionWriteRevision++
         accountsState = next
         cookie = next.activeCookie
         val encoded = MultiAccountStateCodec.encode(next)
@@ -300,6 +360,7 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         persistQqAccounts(MultiAccountStateCodec.upsertAndActivate(qqAccountsState, user, cookieValue))
     }
     private fun persistQqAccounts(next: MultiAccountState) {
+        sessionWriteRevision++
         qqAccountsState = next
         qqCookie = next.activeCookie
         qqUin = next.activeAccount?.userId?.toString() ?: QqSession(qqCookie).uin()
@@ -335,6 +396,7 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
     /** Bilibili 登录 Cookie 使用 Android Keystore 加密保存；资料字段只存昵称/头像/mid。 */
     fun saveBilibiliSession(cookieValue: String) {
         val next = cookieValue.trim()
+        sessionWriteRevision++
         bilibiliCookie = next
         session.saveBilibili(next)
         bilibili.clearCaches()
@@ -350,6 +412,7 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             .apply()
     }
     fun clearBilibiliSession() {
+        sessionWriteRevision++
         bilibiliCookie = ""
         session.saveBilibili("")
         bilibiliMid = 0L
@@ -398,6 +461,8 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
                 avatar = json.optString("avatar"),
                 session = json.optString("session"),
                 likedId = json.optString("likedId"),
+                vipLabel = json.optString("vipLabel"),
+                vipExpireAt = json.optLong("vipExpireAt", 0L),
             )
         }.getOrNull()
     }
@@ -407,14 +472,21 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             .put("uid", account.uid).put("nickname", account.nickname)
             .put("avatar", account.avatar).put("session", account.session)
             .put("likedId", account.likedId)
+            .put("vipLabel", account.vipLabel).put("vipExpireAt", account.vipExpireAt)
         getSharedPreferences("aura.cloud", MODE_PRIVATE).edit()
             .putString(extraAccountKey(account.provider), json.toString()).apply()
         ExtraMusicApi.clearCaches(account.provider)
     }
 
     fun clearExtraAccount(provider: String) {
-        getSharedPreferences("aura.cloud", MODE_PRIVATE).edit()
-            .remove(extraAccountKey(provider)).apply()
+        // 汽水登录态单独缓存在 extra.soda.cookie（get_qrcode/check_qrconnect 会读取它）；
+        // 只删 extraAccount.soda 会让退出后仍带旧 sessionid 发请求，必须一起清掉。
+        val editor = getSharedPreferences("aura.cloud", MODE_PRIVATE).edit()
+            .remove(extraAccountKey(provider))
+        if (provider == PROVIDER_SODA) {
+            editor.remove("extra.soda.cookie").remove("extra.soda.welfare")
+        }
+        editor.apply()
         ExtraMusicApi.clearCaches(provider)
     }
 

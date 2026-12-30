@@ -43,8 +43,8 @@ android {
     defaultConfig {
         minSdk = 33
         targetSdk = 37
-        versionCode = 4000000
-        versionName = "V4.0"
+        versionCode = 4001035
+        versionName = "V4.1.35"
         buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
         buildConfigField("boolean", "DEFAULT_COLOR_OS_LYRICS", "false")
         ndk {
@@ -168,6 +168,7 @@ dependencies {
     implementation("io.github.proify.lyricon:provider:0.1.85")
     implementation("com.github.Adonai:jaudiotagger:2.3.15")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("io.github.webrtc-sdk:android:125.6422.07")
     implementation("androidx.work:work-runtime-ktx:2.11.0")
     implementation("com.mocharealm.accompanist:lyrics-core:0.4.7")
     implementation("com.materialkolor:material-color-utilities:6.1.0")

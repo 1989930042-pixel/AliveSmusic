@@ -5,11 +5,13 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,9 +42,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import btm.m.auraplayer.R
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.sin
@@ -227,4 +233,30 @@ internal fun aodStage(progress: Float, start: Float, end: Float): Float {
     if (end <= start) return if (progress >= end) 1f else 0f
     val p = ((progress - start) / (end - start)).coerceIn(0f, 1f)
     return p * p * (3f - 2f * p)
+}
+
+/**
+ * 收藏按钮统一使用星星图标：未收藏为空心星，已收藏为实心星；
+ * 切换时轻微回弹，尺寸与原先的 22–24dp 图标位保持一致。
+ */
+@Composable
+internal fun CollectStarIcon(
+    checked: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    val scale by animateFloatAsState(
+        targetValue = if (checked) 1f else .94f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 720f),
+        label = "collectStarIcon",
+    )
+    Image(
+        painter = painterResource(if (checked) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite),
+        contentDescription = null,
+        modifier = modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        },
+        colorFilter = ColorFilter.tint(tint),
+    )
 }

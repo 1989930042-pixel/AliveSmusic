@@ -185,24 +185,46 @@ internal fun Modifier.dockPresenceLayer(
     renderEffect = if (!state.hidden || blur > .5f) BlurEffect(blur, blur, TileMode.Clamp) else null
 }
 
-/** 半径按 0.5px 吸附后在局部 SparseArray 内复用 BlurEffect，避免逐帧新建 RenderEffect。 */
+/**
+ * 动态模糊 8 档量化：1 / 2 / 4 / 8 / 16 / 32 / 64 / 128 px（0.5px 以下视为无模糊）。
+ * 模糊半径的观感本来就不对 0.5px 级变化敏感，量化后逐帧动画只需在 8 个 BlurEffect 之间切换。
+ */
+private val AURA_BLUR_QUANTIZED_RADII = floatArrayOf(0f, 1f, 2f, 4f, 8f, 16f, 32f, 64f, 128f)
+
+internal fun quantizeAuraBlurRadius(radiusPx: Float): Float {
+    if (!radiusPx.isFinite() || radiusPx < 0.5f) return 0f
+    var best = AURA_BLUR_QUANTIZED_RADII[1]
+    var bestDistance = Float.MAX_VALUE
+    for (i in 1 until AURA_BLUR_QUANTIZED_RADII.size) {
+        val level = AURA_BLUR_QUANTIZED_RADII[i]
+        val distance = kotlin.math.abs(kotlin.math.ln(level / radiusPx.coerceAtLeast(0.5f)))
+        if (distance < bestDistance) {
+            bestDistance = distance
+            best = level
+        }
+    }
+    return best
+}
+
+/** 半径按 8 档量化后在局部 SparseArray 内复用 BlurEffect，避免逐帧新建 RenderEffect。 */
 internal fun cachedBlurEffect(cache: SparseArray<BlurEffect>, radiusPx: Float): BlurEffect {
-    val key = (radiusPx * 2f).roundToInt().coerceAtLeast(1)
+    val r = quantizeAuraBlurRadius(radiusPx)
+    if (r <= 0f) return sharedBlurEffect(0f)
+    val key = r.roundToInt().coerceAtLeast(1)
     cache.get(key)?.let { return it }
-    val r = key / 2f
     return BlurEffect(r, r, TileMode.Clamp).also { cache.put(key, it) }
 }
 
-private val sharedBlurEffects = ConcurrentHashMap<Int, BlurEffect>(48)
+private val sharedBlurEffects = ConcurrentHashMap<Int, BlurEffect>(16)
 
 /**
  * 播放器转场等跨多个图层/组合作用域的逐帧动态模糊共用缓存：
- * 以 0.5px 为步进复用同一个 BlurEffect，减少每帧底层 RenderEffect 创建与分配。
+ * 使用同一套 8 档量化半径复用 BlurEffect，减少每帧底层 RenderEffect 创建与分配。
  */
 internal fun sharedBlurEffect(radiusPx: Float): BlurEffect {
-    val key = (radiusPx * 2f).roundToInt().coerceAtLeast(1)
+    val r = quantizeAuraBlurRadius(radiusPx)
+    val key = r.roundToInt().coerceAtLeast(0)
     sharedBlurEffects[key]?.let { return it }
-    val r = key / 2f
     val effect = BlurEffect(r, r, TileMode.Clamp)
     sharedBlurEffects.putIfAbsent(key, effect)
     return effect

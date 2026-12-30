@@ -6,11 +6,14 @@ import android.view.RoundedCorner
 import android.view.ViewTreeObserver
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.activity.compose.PredictiveBackHandler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -19,16 +22,23 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TileMode
@@ -37,7 +47,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -45,15 +57,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import btm.m.auraplayer.ui.navigation.alive.AlivePerformanceGovernor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -83,7 +101,11 @@ internal class SeamlessSource(
      * 退回本次转场最近一次有效的矩形，避免返回动画目标突然丢失或跳到 (0,0)。
      */
     fun bounds(): Rect? {
-        val fresh = runCatching { boundsProvider() }.getOrNull()?.takeIf { it.width > 0f && it.height > 0f }
+        val fresh = try {
+            boundsProvider()?.takeIf { it.width > 0f && it.height > 0f }
+        } catch (_: Throwable) {
+            null
+        }
         if (fresh != null) {
             lastBounds = fresh
             return fresh
@@ -135,14 +157,26 @@ private fun mix(start: Rect, end: Rect, progress: Float) = Rect(mix(start.left, 
 
 /** Match the card's continuous corners at the source and circular screen corners at the endpoint. */
 private fun Path.seamlessMask(rect: Rect, corners: SeamlessCorners, squircle: Float) {
+    seamlessMask(rect, corners.topLeft, corners.topRight, corners.bottomRight, corners.bottomLeft, squircle)
+}
+
+/** 逐帧路径复用：直接传四个圆角值，避免每帧分配 SeamlessCorners。 */
+private fun Path.seamlessMask(
+    rect: Rect,
+    topLeft: Float,
+    topRight: Float,
+    bottomRight: Float,
+    bottomLeft: Float,
+    squircle: Float,
+) {
     reset()
     val limit = min(rect.width, rect.height).coerceAtLeast(0f) / 2f
     val extension = mix(1f, 1.1f, squircle)
     val control = mix(.5522848f, .643f, squircle)
-    val tl = (corners.topLeft * extension).coerceIn(0f, limit)
-    val tr = (corners.topRight * extension).coerceIn(0f, limit)
-    val br = (corners.bottomRight * extension).coerceIn(0f, limit)
-    val bl = (corners.bottomLeft * extension).coerceIn(0f, limit)
+    val tl = (topLeft * extension).coerceIn(0f, limit)
+    val tr = (topRight * extension).coerceIn(0f, limit)
+    val br = (bottomRight * extension).coerceIn(0f, limit)
+    val bl = (bottomLeft * extension).coerceIn(0f, limit)
     val l = rect.left; val t = rect.top; val r = rect.right; val b = rect.bottom
     moveTo(l + tl, t)
     lineTo(r - tr, t)
@@ -171,6 +205,26 @@ internal class SeamlessEntry(val source: SeamlessSource, val initialBounds: Rect
     var settled by mutableStateOf(false)
     /** 当前承载页面的 View，用于在转场结束时立即释放高刷请求。 */
     var hostView: android.view.View? = null
+    /** 本 entry 是否持有高刷引用；并行转场期间按 entry 引用计数，旧页关闭不会提前释放新页的高刷。 */
+    private var boostHeld: Boolean = false
+    /** 一次转场只上报一次掉帧降级，避免多条并行 entry 重复触发全局材质降级。 */
+    var jankReported: Boolean = false
+
+    fun ensureBoost(view: android.view.View?, durationMs: Long) {
+        val v = view ?: return
+        if (!boostHeld) {
+            boostHeld = true
+            btm.m.auraplayer.data.SeamlessAnimationBooster.retain(v, durationMs)
+        } else {
+            btm.m.auraplayer.data.SeamlessAnimationBooster.extend(v, durationMs)
+        }
+    }
+
+    fun releaseBoost(view: android.view.View? = hostView) {
+        if (!boostHeld) return
+        boostHeld = false
+        view?.let { btm.m.auraplayer.data.SeamlessAnimationBooster.releaseRetained(it) }
+    }
 
     suspend fun close(initialVelocity: Float = 0f, effectOrigin: Float? = null) {
         // Retain the gesture's target through commit; do not retarget the final approach.
@@ -189,40 +243,61 @@ internal class SeamlessEntry(val source: SeamlessSource, val initialBounds: Rect
         try {
             progress.animateTo(0f, seamlessCloseSpec(speed), initialVelocity = closingVelocity)
         } finally {
-            hostView?.let { btm.m.auraplayer.data.SeamlessAnimationBooster.release(it) }
+            releaseBoost(hostView)
         }
     }
 }
 
 internal class SeamlessNavigationState {
-    val entries = mutableStateMapOf<Int, SeamlessEntry>()
+    /** 以稳定 pageId 为 key：并行收尾时移除下方页面不会让上方页面的组合状态重建。 */
+    val entries = mutableStateMapOf<Long, SeamlessEntry>()
     /** 任一页面正在展开/落地前或收起时视为动画进行中；供叶子组件暂停动效而不重组根节点。 */
     val animationActive: State<Boolean> = derivedStateOf {
-        entries.values.any { it.closing || !it.settled }
+        entries.values.any { it.gesturing || it.closing || !it.settled }
     }
     var pendingSource: SeamlessSource? = null
     var rootWasSeamless = false
     /** 一镜展开总开关关闭时，不录制快照、不创建 SeamlessEntry，走原来的经典转场。 */
     var enabled: Boolean = true
+    /**
+     * 还有多少个源卡片等待点击帧录制快照。转场期间首页/下层页会画冻结快照；
+     * 只要存在待捕获请求就临时恢复实时绘制一帧，但保留已冻结的快照纹理，
+     * 避免连续点击时反复解冻、重录整页导致闪屏。
+     */
+    val capturePending = mutableIntStateOf(0)
+    val captureRequested: Boolean get() = capturePending.intValue > 0
+
+    fun requestCapture() {
+        capturePending.intValue += 1
+    }
+
+    fun consumeCapture() {
+        if (capturePending.intValue > 0) capturePending.intValue -= 1
+    }
+
+    fun resetTransientCapture() {
+        capturePending.intValue = 0
+        pendingSource = null
+    }
     /** 点击入口的当帧就提前拉起 120Hz 性能提示，覆盖首帧录制与首帧展开。 */
     var onBoost: (() -> Unit)? = null
     /** 按下卡片首帧就提前提频，让显示模式切换发生在点击之前，不压在点击帧上。 */
     var onPreBoost: (() -> Unit)? = null
 
-    fun open(index: Int, enabled: Boolean) {
+    fun open(pageId: Long, enabled: Boolean, isRoot: Boolean = false) {
         val source = pendingSource
         pendingSource = null
         val bounds = if (enabled && this.enabled) source?.bounds() else null
-        if (index == 0) rootWasSeamless = bounds != null
+        if (isRoot) rootWasSeamless = bounds != null
         if (source != null && bounds != null && bounds.width > 0f && bounds.height > 0f) {
-            entries[index] = SeamlessEntry(source, bounds)
-        } else entries.remove(index)
+            entries[pageId] = SeamlessEntry(source, bounds)
+        } else entries.remove(pageId)
     }
 }
 
 internal val LocalSeamlessNavigation = compositionLocalOf<SeamlessNavigationState?> { null }
 
-/** 收藏歌单无缝转场期间让顶栏/搜索栏改用静态材质，避免与应用底栏的 Alive 毛玻璃叠加录制整页。 */
+/** 一镜展开/收起期间目标页内的玻璃与 Alive 表面改用静态材质，落地后再错峰恢复完整材质。 */
 internal val LocalSeamlessLiteChrome = compositionLocalOf { false }
 
 /**
@@ -230,6 +305,24 @@ internal val LocalSeamlessLiteChrome = compositionLocalOf { false }
  * 默认 true 保证普通页面或不在转场容器内的页面行为不变。
  */
 internal val LocalSeamlessSettled = compositionLocalOf { true }
+
+/** 一镜展开落地并错峰挂载完整材质后为 true；歌单页用它再启动主题取色与网络补拉。 */
+internal val LocalSeamlessChromeReady = compositionLocalOf { true }
+
+/**
+ * 一镜展开落地后揭示详情页前景内容（标题、按钮、顶栏控件）的进度。
+ * 展开过程中先让封面单独完成共享元素形变，落地后再柔和显出文字与操作，避免内容跟着卡片一起被拉伸。
+ */
+@Composable
+internal fun rememberSeamlessHeroReveal(): State<Float> {
+    val settled = LocalSeamlessSettled.current
+    return animateFloatAsState(
+        targetValue = if (settled) 1f else 0f,
+        // 略放缓落地渐显，与歌单首屏歌曲的错峰上浮形成同一段连续节奏，而不是硬切后各自收尾。
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "seamlessHeroReveal",
+    )
+}
 
 /** 目标页内容异步更新（例如 hero 封面解码完成）时，通知一镜转场重录离屏纹理，避免落地硬切。 */
 internal val LocalSeamlessContentInvalidator = compositionLocalOf<(() -> Unit)?> { null }
@@ -258,10 +351,15 @@ internal class SeamlessCardSource internal constructor(
         // Request a fresh capture in the draw pass that happens in this same event frame,
         // before the page overlay is drawn. All other frames draw the card directly.
         captureRequest.intValue++
+        navigation.requestCapture()
         navigation.pendingSource = source
         navigation.onBoost?.invoke()
     }
-    fun clearIfPending() { if (navigation.pendingSource === source) navigation.pendingSource = null }
+    fun clearIfPending() {
+        if (navigation.pendingSource === source) {
+            navigation.pendingSource = null
+        }
+    }
 }
 
 /** Arm the card snapshot for this tap, and clear it if the action did not open a page. */
@@ -332,7 +430,10 @@ internal fun rememberSeamlessCardSource(
                     layer.record { self.drawContent() }
                 }
                 if (needsPressCapture) capturedPress[0] = token
-                if (needsHandoffCapture) capturedRequest[0] = captureRequest.intValue
+                if (needsHandoffCapture) {
+                    capturedRequest[0] = captureRequest.intValue
+                    navigation.consumeCapture()
+                }
                 // 录制帧用 drawLayer 出图，避免同一帧里 drawContent() 重复绘制子节点。
                 if (recordThisFrame && layer.size.width > 0 && layer.size.height > 0) drawLayer(layer)
                 else drawContent()
@@ -362,8 +463,16 @@ internal fun Modifier.seamlessFreezeDraw(
     frozen: State<Boolean>,
     armed: State<Boolean>,
     holder: SeamlessFreezeHolder,
+    paused: State<Boolean>? = null,
 ): Modifier = drawWithContent {
     val layer = holder.layer
+    if (!frozen.value) holder.recordedLayer = null
+    // 新点击需要让源卡片重录自己的快照：临时恢复实时绘制一帧，但保留已经录好的整页快照，
+    // 下一帧直接继续画旧快照，不再销毁/重建整页离屏层。
+    if (frozen.value && paused?.value == true) {
+        drawContent()
+        return@drawWithContent
+    }
     if (frozen.value && armed.value && layer != null && !layer.isReleased) {
         val self = this
         if (holder.recordedLayer !== layer) {
@@ -378,7 +487,6 @@ internal fun Modifier.seamlessFreezeDraw(
             drawContent()
         }
     } else {
-        if (!frozen.value) holder.recordedLayer = null
         drawContent()
     }
 }
@@ -399,6 +507,17 @@ internal fun SeamlessFreezeLayerBinder(
         }
     }
 }
+
+/**
+ * 下层页面是否应冻结为整页纹理：仅限已落地、未关闭、未手势跟随的页面，
+ * 且上方存在正在转场的一镜页（freezeWhenCovered）。动画中的上下层页面继续走各自 contentLayer。
+ */
+internal fun seamlessSettledPageFreezeable(
+    covered: Boolean,
+    settled: Boolean,
+    closing: Boolean,
+    gesturing: Boolean,
+): Boolean = covered && settled && !closing && !gesturing
 
 /**
  * 源页面冻结容器：结构在 covered 切换时保持不变，避免页面子树被销毁重建；
@@ -437,20 +556,25 @@ private const val SEAMLESS_DETAIL_ALPHA_END = AuraMotion.HeroContentFadeEnd
 private const val SEAMLESS_SOURCE_FADE_START = AuraMotion.SourceSnapshotFadeStart
 private const val SEAMLESS_SOURCE_FADE_END = AuraMotion.SourceSnapshotFadeEnd
 
-/** 落地后继续画已录制离屏纹理的帧数，之后才切回完整材质并释放纹理。 */
+/** 落地后继续画已录制离屏纹理的帧数，之后才切回实时绘制。 */
 private const val SEAMLESS_SETTLE_HOLD_FRAMES = 2
+/** 切回实时绘制后再延迟的帧数，让完整 Alive/玻璃材质错峰挂载，避免和释放快照压在同一帧。 */
+private const val SEAMLESS_CHROME_RESTORE_DELAY_FRAMES = 2
 
 @Composable
 internal fun SeamlessPageFrame(
     entry: SeamlessEntry?,
-    lightTransition: Boolean = false,
     heroTransition: Boolean = false,
     speed: Float = 1f,
     dim: Float = .32f,
     tilt: Boolean = true,
     freezeWhenCovered: Boolean = false,
+    drawBackdrop: Boolean = true,
+    backdropCoverage: (() -> Float)? = null,
     content: @Composable () -> Unit,
 ) {
+    val landingHaptics = LocalHapticFeedback.current
+
     if (entry == null) {
         val animationActive = LocalSeamlessNavigation.current?.animationActive
         if (animationActive != null) {
@@ -477,6 +601,41 @@ internal fun SeamlessPageFrame(
     // 不再在 90% 尾段提前触发完整材质切换与整页离屏重录，避免收尾帧同时叠加
     // 「弹簧收尾 + 布局重组 + 整页重录」；玻璃材质恢复晚 2 帧（约 16ms）换取更稳的尾帧。
     val settledReady = remember(entry) { mutableStateOf(false) }
+    // 自适应降级：连续两帧超过 22ms 时临时撤掉 3D 倾斜层，保留弹簧位移、圆角遮罩与压暗；
+    // 同时通知 Alive 材质总闸进入短时降级窗口，避免「一镜展开 + Alive 材质」叠加拖垮主线程。
+    // 下一轮转场会重新从完整 3D 动效开始，正常机型不触发。
+    val tiltSuppressed = remember(entry) { mutableStateOf(false) }
+    LaunchedEffect(entry) { tiltSuppressed.value = false }
+    LaunchedEffect(entry, entry.closing) {
+        if (entry.settled && !entry.closing) return@LaunchedEffect
+        var lastFrame = 0L
+        var jankFrames = 0
+        var warmupFrames = 4
+        while (true) {
+            withFrameNanos { now ->
+                if (lastFrame != 0L) {
+                    val delta = now - lastFrame
+                    if (warmupFrames > 0) {
+                        warmupFrames--
+                    } else if (delta > 22_000_000L) {
+                        jankFrames++
+                        if (jankFrames >= 2) {
+                            if (tilt && !tiltSuppressed.value) tiltSuppressed.value = true
+                            if (drawBackdrop && !entry.jankReported) {
+                                entry.jankReported = true
+                                AlivePerformanceGovernor.reportJank()
+                            }
+                            jankFrames = 0
+                        }
+                    } else if (delta < 15_000_000L) {
+                        jankFrames = (jankFrames - 1).coerceAtLeast(0)
+                    }
+                }
+                lastFrame = now
+            }
+            if (entry.settled && !entry.closing) break
+        }
+    }
     LaunchedEffect(entry.settled) {
         if (entry.settled) {
             repeat(SEAMLESS_SETTLE_HOLD_FRAMES) { withFrameNanos { } }
@@ -488,12 +647,23 @@ internal fun SeamlessPageFrame(
     val contentFull by remember(entry) {
         derivedStateOf { settledReady.value }
     }
+    // 相位错峰：离屏快照释放、页面切回实时绘制后，再等 2 帧才挂载完整 Alive/玻璃材质，
+    // 避免「录制层移除 + 整页重绘 + 多个实时 backdrop/着色器首次挂载」压在同一帧。
+    val fullChromeReady = remember(entry) { mutableStateOf(false) }
+    LaunchedEffect(settledReady.value) {
+        if (settledReady.value) {
+            repeat(SEAMLESS_CHROME_RESTORE_DELAY_FRAMES) { withFrameNanos { } }
+            fullChromeReady.value = true
+        } else {
+            fullChromeReady.value = false
+        }
+    }
     // 展开阶段与收起阶段都把目标页内容录进一张离屏纹理，后续帧只画纹理 + 遮罩变换，
     // 避免每个弹簧帧重绘整页列表/文字/玻璃；落地后和收起结束后 rememberGraphicsLayer
     // 离开组合自动释放纹理，避免常驻页面占用 GPU 内存。
     val closingNow = entry.closing
     val cacheActive by remember(entry) {
-        derivedStateOf { !settledReady.value || entry.closing }
+        derivedStateOf { !settledReady.value || entry.closing || entry.gesturing }
     }
     val contentLayer = if (cacheActive || closingNow) rememberGraphicsLayer() else null
     val recordedLayer = remember(entry) { arrayOfNulls<GraphicsLayer>(1) }
@@ -547,27 +717,27 @@ internal fun SeamlessPageFrame(
         // layout instead of racing the initial composition frame.
         withFrameNanos { }
         if (entry.closing) return@LaunchedEffect
-        btm.m.auraplayer.data.SeamlessAnimationBooster.boost(
+        entry.ensureBoost(
             view,
-            critical = true,
             durationMs = (1100f / entry.speed.coerceAtLeast(.5f)).toLong().coerceIn(350L, 1800L),
         )
         try {
             entry.progress.animateTo(1f, seamlessOpenSpec(entry.speed))
             if (!entry.closing) {
-                // 动画结束立刻释放高刷请求，再让页面挂载全量材质；不在尾段继续占着 120Hz。
-                btm.m.auraplayer.data.SeamlessAnimationBooster.release(view)
+                // 动画结束立刻释放本 entry 的高刷引用；还有并行转场时其它 entry 仍保有引用。
+                entry.releaseBoost(view)
+                // 一镜展开落位给一次轻微确认触感；遵守全局触感强度/系统触感总开关。
+                runCatching { landingHaptics.performAuraConfirm() }
                 entry.settled = true
             }
         } finally {
-            if (!entry.closing) btm.m.auraplayer.data.SeamlessAnimationBooster.release(view)
+            if (!entry.closing) entry.releaseBoost(view)
         }
     }
     LaunchedEffect(entry.closing) {
         if (entry.closing) {
-            btm.m.auraplayer.data.SeamlessAnimationBooster.boost(
+            entry.ensureBoost(
                 view,
-                critical = true,
                 durationMs = (900f / entry.speed.coerceAtLeast(.5f)).toLong().coerceIn(320L, 1600L),
             )
         }
@@ -586,12 +756,18 @@ internal fun SeamlessPageFrame(
         }
         // 背景压暗与迷你播放器展开/返回同款：不区分展开、返回或预测性返回手势，
         // 按 progress 在前 18% 内 smoothstep 淡入/淡出；压暗层保持在页面内容下层。
-        Box(Modifier.fillMaxSize().drawBehind {
-            val alpha = seamlessBackdropDimAlpha(entry.progress.value, entry.dim)
-            if (alpha > .002f) drawRect(color = Color.Black.copy(alpha = alpha))
-        })
+        // 多页并行时只让栈顶活动页压暗，避免多条 entry 的压暗层叠加导致屏幕忽明忽暗。
+        if (drawBackdrop) {
+            Box(Modifier.fillMaxSize().drawBehind {
+                // 压暗由栈顶帧统一绘制，覆盖率跨所有仍在展开/收起的 entry 连续计算：
+                // 新页接管时旧页的压暗不会瞬间消失，新页进度从 0 接上也不会闪亮一下。
+                val coverage = backdropCoverage?.invoke() ?: entry.progress.value
+                val alpha = seamlessBackdropDimAlpha(coverage, entry.dim)
+                if (alpha > .002f) drawRect(color = Color.Black.copy(alpha = alpha))
+            })
+        }
         // 3D 透视倾斜单独一层，关闭开关时完全不挂 graphicsLayer（零额外层开销）。
-        val tiltModifier = if (tilt && (!entry.settled || entry.closing)) {
+        val tiltModifier = if (tilt && !tiltSuppressed.value && (!entry.settled || entry.closing)) {
             Modifier.graphicsLayer {
                 val p = entry.progress.value.coerceIn(0f, 1f)
                 if (p <= .001f || p >= .999f) {
@@ -616,131 +792,215 @@ internal fun SeamlessPageFrame(
                 }
             }
         } else Modifier
-        Box(Modifier.fillMaxSize()
-            .onGloballyPositioned {
-                val position = it.positionInWindow()
-                frameOrigin[0] = position.x
-                frameOrigin[1] = position.y
-            }
-            .then(tiltModifier)
-            .drawWithContent {
-                val p = entry.progress.value.coerceIn(0f, 1f)
-                if (entry.closing && p < .004f) return@drawWithContent
-                // 落地后的两帧保持画已录制纹理（见 settledReady），之后才回到实时绘制。
-                if (p >= .999f && settledReady.value) { drawContent(); return@drawWithContent }
-                val source = currentSourceRect()
-                val rect = mix(source, localFull, p)
-                val minRadius = minCorner * (1f - p)
-                clipPath.seamlessMask(
-                    rect,
-                    SeamlessCorners(
-                        mix(sourceRadius, maxOf(screenCorners.topLeft, minRadius), p),
-                        mix(sourceRadius, maxOf(screenCorners.topRight, minRadius), p),
-                        mix(sourceRadius, maxOf(screenCorners.bottomRight, minRadius), p),
-                        mix(sourceRadius, maxOf(screenCorners.bottomLeft, minRadius), p),
-                    ),
-                    if (card?.squircle == true) 1f - p else 0f,
-                )
-                drawContext.canvas.save()
-                drawContext.canvas.clipPath(clipPath)
-                drawRect(color = containerColor, topLeft = rect.topLeft, size = rect.size)
-                // 歌单展开时等 hero 封面解码完成再淡入页面内容：封面就绪前进度停在源卡片快照，
-                // 就绪后用一个短窗口交叉淡入；若封面迟迟未到，34% 处兜底继续，避免卡住转场。
-                val heroOpen = heroTransition && !entry.closing
-                val heroStart = if (heroOpen && heroCoverReady.value) {
-                    heroReadyProgress.floatValue.coerceAtLeast(SEAMLESS_DETAIL_ALPHA_START)
-                } else .34f
-                val detailFadeStart = if (heroOpen) heroStart else SEAMLESS_DETAIL_ALPHA_START
-                val detailFadeEnd = if (heroOpen) heroStart + .14f else SEAMLESS_DETAIL_ALPHA_END
-                val contentAlpha = seamlessSmoothStep(detailFadeStart, detailFadeEnd, p)
-                val snapshotLimit = if (heroOpen) maxOf(SEAMLESS_SOURCE_FADE_END, detailFadeEnd + .02f) else SEAMLESS_SOURCE_FADE_END
-                // 源卡片快照只在前段淡出窗口绘制，随后由容器色覆盖。
-                if (p < snapshotLimit) {
-                    val layer = entry.source.layer
-                    if (!layer.isReleased && layer.size.width > 0 && layer.size.height > 0) {
-                        val s = maxOf(rect.width / layer.size.width, rect.height / layer.size.height)
-                        val drawnWidth = layer.size.width * s
-                        val drawnHeight = layer.size.height * s
-                        drawContext.canvas.save()
-                        drawContext.canvas.translate(
-                            rect.left + (rect.width - drawnWidth) * .5f,
-                            rect.top + (rect.height - drawnHeight) * .5f,
-                        )
-                        drawContext.canvas.scale(s, s)
-                        runCatching { drawLayer(layer) }
-                        drawContext.canvas.restore()
-                        val cover = if (heroOpen) {
-                            // 与页面内容的淡入同步淡出源卡片；正常路径在 hero 就绪后开始。
-                            seamlessSmoothStep(detailFadeStart, detailFadeEnd, p)
-                        } else {
-                            // 返回时沿用原曲线：随 p 降到 0，页面内容淡出、源卡片快照重新显现。
-                            seamlessSmoothStep(SEAMLESS_SOURCE_FADE_START, SEAMLESS_SOURCE_FADE_END, p)
+        // 触摸命中只覆盖当前动画矩形：展开/返回收缩阶段，矩形以外的触摸穿透到下层页面，
+        // 可以直接点击其余一镜展开项触发并行；矩形以内由上方拦截层吞掉，避免误触目标页内容。
+        // 注意：不能直接给页面加 offset/layout —— offset 只移动子节点，父节点上报的命中范围仍留在左上角。
+        // 这里用全屏 Layout 作为命中协调器：动画阶段把页面节点测量为动画矩形尺寸、真实放到矩形左上角，
+        // 页面内部仍以整屏原点绘制；矩形外没有任何 pointerInput 节点，触摸自然落到下层页面。
+        val transitionHitActive = !entry.settled || entry.closing || entry.gesturing
+        fun animatedRect(): Rect {
+            val p = entry.progress.value.coerceIn(0f, 1f)
+            return mix(currentSourceRect(), localFull, p)
+        }
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                Box(
+                    Modifier
+                        // 必须先裁剪再进 layout：clipToBounds 的层大小取下方 layout 上报的动画矩形尺寸，
+                        // 从而把触摸命中限制在矩形内；若放在 layout 内侧，层会是全屏尺寸，仍会吞掉矩形外点击。
+                        .clipToBounds()
+                        .layout { measurable, _ ->
+                            if (!transitionHitActive) {
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                            } else {
+                                val fullW = fullWidth.roundToInt().coerceAtLeast(1)
+                                val fullH = fullHeight.roundToInt().coerceAtLeast(1)
+                                val rect = animatedRect()
+                                val placeable = measurable.measure(Constraints.fixed(fullW, fullH))
+                                layout(
+                                    rect.width.roundToInt().coerceIn(1, fullW),
+                                    rect.height.roundToInt().coerceIn(1, fullH),
+                                ) {
+                                    placeable.place(-rect.left.roundToInt(), -rect.top.roundToInt())
+                                }
+                            }
                         }
-                        if (cover > .002f) {
-                            drawRect(
-                                color = containerColor.copy(alpha = containerColor.alpha * cover),
-                                topLeft = rect.topLeft,
-                                size = rect.size,
+                        .fillMaxSize()
+                        .onGloballyPositioned {
+                            val position = it.positionInWindow()
+                            frameOrigin[0] = position.x
+                            frameOrigin[1] = position.y
+                        }
+                        .then(tiltModifier)
+                        .drawWithContent {
+                            val p = entry.progress.value.coerceIn(0f, 1f)
+                            if (entry.closing && p < .004f) return@drawWithContent
+                            // 落地后的两帧保持画已录制纹理（见 settledReady），之后才回到实时绘制；
+                            // 预测返回手势期间已落地页面也改画整页离屏快照，避免拖拽每帧重绘整页玻璃/模糊。
+                            if (p >= .999f && settledReady.value && !entry.gesturing && !entry.closing) { drawContent(); return@drawWithContent }
+                            val source = currentSourceRect()
+                            val rect = mix(source, localFull, p)
+                            val minRadius = minCorner * (1f - p)
+                            clipPath.seamlessMask(
+                                rect = rect,
+                                topLeft = mix(sourceRadius, maxOf(screenCorners.topLeft, minRadius), p),
+                                topRight = mix(sourceRadius, maxOf(screenCorners.topRight, minRadius), p),
+                                bottomRight = mix(sourceRadius, maxOf(screenCorners.bottomRight, minRadius), p),
+                                bottomLeft = mix(sourceRadius, maxOf(screenCorners.bottomLeft, minRadius), p),
+                                squircle = if (card?.squircle == true) 1f - p else 0f,
+                            )
+                            drawContext.canvas.save()
+                            drawContext.canvas.clipPath(clipPath)
+                            drawRect(color = containerColor, topLeft = rect.topLeft, size = rect.size)
+                            // 歌单展开时等 hero 封面解码完成再淡入页面内容：封面就绪前进度停在源卡片快照，
+                            // 就绪后用一个短窗口交叉淡入；若封面迟迟未到，34% 处兜底继续，避免卡住转场。
+                            val heroOpen = heroTransition && !entry.closing
+                            val heroStart = if (heroOpen && heroCoverReady.value) {
+                                heroReadyProgress.floatValue.coerceAtLeast(SEAMLESS_DETAIL_ALPHA_START)
+                            } else .34f
+                            val detailFadeStart = if (heroOpen) heroStart else SEAMLESS_DETAIL_ALPHA_START
+                            val detailFadeEnd = if (heroOpen) heroStart + .14f else SEAMLESS_DETAIL_ALPHA_END
+                            val contentAlpha = seamlessSmoothStep(detailFadeStart, detailFadeEnd, p)
+                            val snapshotLimit = if (heroOpen) maxOf(SEAMLESS_SOURCE_FADE_END, detailFadeEnd + .02f) else SEAMLESS_SOURCE_FADE_END
+                            // 源卡片快照只在前段淡出窗口绘制，随后由容器色覆盖。
+                            if (p < snapshotLimit) {
+                                val layer = entry.source.layer
+                                if (!layer.isReleased && layer.size.width > 0 && layer.size.height > 0) {
+                                    val s = maxOf(rect.width / layer.size.width, rect.height / layer.size.height)
+                                    val drawnWidth = layer.size.width * s
+                                    val drawnHeight = layer.size.height * s
+                                    drawContext.canvas.save()
+                                    drawContext.canvas.translate(
+                                        rect.left + (rect.width - drawnWidth) * .5f,
+                                        rect.top + (rect.height - drawnHeight) * .5f,
+                                    )
+                                    drawContext.canvas.scale(s, s)
+                                    runCatching { drawLayer(layer) }
+                                    drawContext.canvas.restore()
+                                    val cover = if (heroOpen) {
+                                        // 与页面内容的淡入同步淡出源卡片；正常路径在 hero 就绪后开始。
+                                        seamlessSmoothStep(detailFadeStart, detailFadeEnd, p)
+                                    } else {
+                                        // 返回时沿用原曲线：随 p 降到 0，页面内容淡出、源卡片快照重新显现。
+                                        seamlessSmoothStep(SEAMLESS_SOURCE_FADE_START, SEAMLESS_SOURCE_FADE_END, p)
+                                    }
+                                    if (cover > .002f) {
+                                        drawRect(
+                                            color = containerColor.copy(alpha = containerColor.alpha * cover),
+                                            topLeft = rect.topLeft,
+                                            size = rect.size,
+                                        )
+                                    }
+                                }
+                            }
+                            // 内容铺满容器：用 Canvas 矩阵缩放/位移代替第二层 graphicsLayer，整页只保留一层 3D 层。
+                            // 展开阶段使用一次录制的离屏纹理做遮罩过渡，避免每个弹簧帧重绘整页内容。
+                            val contentScale = maxOf(rect.width / fullWidth, rect.height / fullHeight).coerceAtLeast(.01f)
+                            val destLeft = rect.left - (fullWidth * contentScale - rect.width) * .5f
+                            val cachedLayer = contentLayer
+                            val clampedAlpha = contentAlpha.coerceIn(0f, 1f)
+                            // 内容完全透明时不要先录一张占位纹理：hero 封面就绪后还要整页重录一次，
+                            // 会和展开首帧抢 GPU/主线程。等内容真正开始显现时再录，通常只录一次。
+                            if (entry.closing || clampedAlpha > .002f) {
+                                // 落地并挂载完整材质后只补录一次，随后直接释放离屏纹理切回实时绘制。
+                                val recordKey = contentRevision.intValue * 2 + if (contentFull) 1 else 0
+                                if (cachedLayer != null && (recordedLayer[0] !== cachedLayer || recordedKey[0] != recordKey)) {
+                                    // 首次录制 + 封面/主题/材质变化后的单次补录；普通帧继续直接画已录制纹理。
+                                    cachedLayer.alpha = 1f
+                                    runCatching {
+                                        cachedLayer.record { this@drawWithContent.drawContent() }
+                                        recordedLayer[0] = cachedLayer
+                                        recordedKey[0] = recordKey
+                                    }
+                                }
+                                val layerReady = cachedLayer != null && recordedLayer[0] === cachedLayer
+                                if (clampedAlpha < .998f && !layerReady) {
+                                    // 仅当离屏层录制失败时退回 saveLayer，正常路径直接画已录制的纹理并带 alpha。
+                                    contentFadePaint.alpha = clampedAlpha
+                                    drawContext.canvas.saveLayer(rect, contentFadePaint)
+                                    withTransform({
+                                        translate(destLeft, rect.top)
+                                        scale(contentScale, contentScale, pivot = Offset.Zero)
+                                    }) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawContext.canvas.restore()
+                                } else {
+                                    withTransform({
+                                        translate(destLeft, rect.top)
+                                        scale(contentScale, contentScale, pivot = Offset.Zero)
+                                    }) {
+                                        if (layerReady && cachedLayer != null) {
+                                            // 不能在这里画完立刻恢复 alpha=1：RenderNode 是在帧提交时才按最终属性绘制，
+                                            // 同帧复位会让淡入淡出失效，返回时页面内容会一直不透明直到最后一帧硬切。
+                                            cachedLayer.alpha = clampedAlpha
+                                            drawLayer(cachedLayer)
+                                        } else {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                    }
+                                }
+                            }
+                            drawContext.canvas.restore()
+                        },
+                ) {
+                    val seamlessAnimationActive = LocalSeamlessAnimationActive.current
+                    val freezeSettled = remember(freezeWhenCovered, entry) {
+                        derivedStateOf {
+                            seamlessSettledPageFreezeable(
+                                covered = freezeWhenCovered,
+                                settled = entry.settled,
+                                closing = entry.closing,
+                                gesturing = entry.gesturing,
                             )
                         }
                     }
-                }
-                // 内容铺满容器：用 Canvas 矩阵缩放/位移代替第二层 graphicsLayer，整页只保留一层 3D 层。
-                // 展开阶段使用一次录制的离屏纹理做遮罩过渡，避免每个弹簧帧重绘整页内容。
-                val contentScale = maxOf(rect.width / fullWidth, rect.height / fullHeight).coerceAtLeast(.01f)
-                val destLeft = rect.left - (fullWidth * contentScale - rect.width) * .5f
-                val cachedLayer = contentLayer
-                val clampedAlpha = contentAlpha.coerceIn(0f, 1f)
-                // 内容完全透明时不要先录一张占位纹理：hero 封面就绪后还要整页重录一次，
-                // 会和展开首帧抢 GPU/主线程。等内容真正开始显现时再录，通常只录一次。
-                if (entry.closing || clampedAlpha > .002f) {
-                    // 落地并挂载完整材质后只补录一次，随后直接释放离屏纹理切回实时绘制。
-                    val recordKey = contentRevision.intValue * 2 + if (contentFull) 1 else 0
-                    if (cachedLayer != null && (recordedLayer[0] !== cachedLayer || recordedKey[0] != recordKey)) {
-                        // 首次录制 + 封面/主题/材质变化后的单次补录；普通帧继续直接画已录制纹理。
-                        cachedLayer.alpha = 1f
-                        runCatching {
-                            cachedLayer.record { this@drawWithContent.drawContent() }
-                            recordedLayer[0] = cachedLayer
-                            recordedKey[0] = recordKey
-                        }
+                    CompositionLocalProvider(
+                        LocalSeamlessLiteChrome provides !fullChromeReady.value,
+                        LocalSeamlessSettled provides entry.settled,
+                        LocalSeamlessChromeReady provides fullChromeReady.value,
+                        LocalSeamlessContentInvalidator provides invalidateContent,
+                        LocalSeamlessHeroReady provides markHeroCoverReady,
+                    ) {
+                        // 并行/嵌套转场时，下层已落地页面不再每帧实时重绘整页（包含玻璃与模糊），
+                        // 复用 SeamlessFrozenPage 录成整页纹理；保留同一容器结构，避免冻结开关切换时
+                        // 重建页面子树导致滚动位置/remember 状态丢失。上层动画结束立即恢复实时绘制。
+                        SeamlessFrozenPage(seamlessAnimationActive, covered = freezeSettled.value) { content() }
                     }
-                    val layerReady = cachedLayer != null && recordedLayer[0] === cachedLayer
-                    if (clampedAlpha < .998f && !layerReady) {
-                        // 仅当离屏层录制失败时退回 saveLayer，正常路径直接画已录制的纹理并带 alpha。
-                        contentFadePaint.alpha = clampedAlpha
-                        drawContext.canvas.saveLayer(rect, contentFadePaint)
-                        withTransform({
-                            translate(destLeft, rect.top)
-                            scale(contentScale, contentScale, pivot = Offset.Zero)
-                        }) {
-                            this@drawWithContent.drawContent()
-                        }
-                        drawContext.canvas.restore()
-                    } else {
-                        withTransform({
-                            translate(destLeft, rect.top)
-                            scale(contentScale, contentScale, pivot = Offset.Zero)
-                        }) {
-                            if (layerReady && cachedLayer != null) {
-                                // 不能在这里画完立刻恢复 alpha=1：RenderNode 是在帧提交时才按最终属性绘制，
-                                // 同帧复位会让淡入淡出失效，返回时页面内容会一直不透明直到最后一帧硬切。
-                                cachedLayer.alpha = clampedAlpha
-                                drawLayer(cachedLayer)
-                            } else {
-                                this@drawWithContent.drawContent()
+                }
+                if (transitionHitActive) {
+                    Box(
+                        Modifier.pointerInput(entry) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                }
                             }
-                        }
-                    }
+                        },
+                    )
                 }
-                drawContext.canvas.restore()
-            }) {
-            CompositionLocalProvider(
-                LocalSeamlessLiteChrome provides (lightTransition && !contentFull),
-                LocalSeamlessSettled provides entry.settled,
-                LocalSeamlessContentInvalidator provides invalidateContent,
-                LocalSeamlessHeroReady provides markHeroCoverReady,
-            ) { content() }
+            },
+        ) { measurables, constraints ->
+            val fullW = constraints.maxWidth.coerceAtLeast(1)
+            val fullH = constraints.maxHeight.coerceAtLeast(1)
+            if (!transitionHitActive) {
+                val placeable = measurables.first().measure(Constraints.fixed(fullW, fullH))
+                layout(fullW, fullH) { placeable.place(0, 0) }
+            } else {
+                val rect = animatedRect()
+                val width = rect.width.roundToInt().coerceIn(1, fullW)
+                val height = rect.height.roundToInt().coerceIn(1, fullH)
+                val left = rect.left.roundToInt().coerceIn(0, (fullW - width).coerceAtLeast(0))
+                val top = rect.top.roundToInt().coerceIn(0, (fullH - height).coerceAtLeast(0))
+                val pagePlaceable = measurables.first().measure(Constraints.fixed(width, height))
+                val shield = measurables.getOrNull(1)?.measure(Constraints.fixed(width, height))
+                layout(fullW, fullH) {
+                    pagePlaceable.place(left, top)
+                    shield?.place(left, top)
+                }
+            }
         }
     }
 }
@@ -754,6 +1014,96 @@ private fun seamlessSmoothStep(start: Float, end: Float, value: Float): Float {
 internal fun seamlessBackdropDimAlpha(progress: Float, dim: Float): Float =
     dim.coerceIn(0f, .85f) * seamlessSmoothStep(0f, .18f, progress.coerceIn(0f, 1f))
 
+/**
+ * 任意数量并行转场的底栏/播放器收缩覆盖率：1 - Π(1 - p_i)。
+ * 两条、三条或更多页面同时展开/收缩时都保持连续，不再依赖 lastIndex-1 的固定两层假设。
+ */
+internal fun seamlessParallelCoverage(progresses: List<Float>): Float {
+    var uncovered = 1f
+    for (raw in progresses) {
+        uncovered *= (1f - raw.coerceIn(0f, 1f))
+    }
+    return (1f - uncovered).coerceIn(0f, 1f)
+}
+
+/**
+ * 跨任意数量并行 entry 的统一压暗覆盖率。
+ * 只合计仍在展开/收起/手势跟随的 entry；已落地且未关闭的页面不参与，
+ * 否则下层已落地页会一直把覆盖率钉在 1，顶层收起时背景无法渐亮。
+ * 没有任何活动 entry 时回退到栈顶进度（落地页为 1，压在它自身内容后方不可见）。
+ */
+internal inline fun seamlessBackdropCoverage(
+    count: Int,
+    progressAt: (Int) -> Float?,
+    activeAt: (Int) -> Boolean,
+    fallback: Float,
+): Float {
+    var uncovered = 1f
+    var active = false
+    for (i in 0 until count) {
+        if (!activeAt(i)) continue
+        val p = progressAt(i) ?: continue
+        if (p.isNaN()) continue
+        active = true
+        uncovered *= (1f - p.coerceIn(0f, 1f))
+    }
+    if (!active) return fallback.coerceIn(0f, 1f)
+    return (1f - uncovered).coerceIn(0f, 1f)
+}
+
+/** 该 entry 是否仍需由“最后点击优先”规则主动触发反向收起。 */
+internal fun seamlessEntryShouldRetract(settled: Boolean, closing: Boolean, gesturing: Boolean): Boolean =
+    !closing && (!settled || gesturing)
+
+/** 该 entry 是否属于正在展开/收起/手势跟随，应计入统一压暗覆盖率。 */
+internal fun seamlessEntryActiveForBackdrop(settled: Boolean, closing: Boolean, gesturing: Boolean): Boolean =
+    !settled || closing || gesturing
+
+/**
+ * 一镜展开期间底栏 / 迷你播放器的 dock 进度（1=收起为二级页 dock，0=首页形态）。
+ *
+ * 必须在绘制 / 布局阶段实时读取同一份页面栈和 entry 表：之前 lambda 同时读取实时的
+ * pages.size 与组合期捕获的 topEntry，关闭页从 pages 移除的那一帧会看到“pages=1 + 旧关闭页 entry(progress≈0)”，
+ * 导致整组底部 chrome 瞬移回首页形态一帧。这里通过 id 进行同帧查找，杜绝状态撕裂。
+ *
+ * 逐帧读取使用原始值访问器（progressAt 缺页返回 NaN），避免每帧为每个 entry 分配 Pair。
+ *
+ * @param pageCount 当前 pages 数量（实时快照）
+ * @param pageIdAt 按 index 读取 pageId（实时快照）
+ * @param progressAt 按 pageId 读取 entry progress；entry 不存在返回 NaN
+ * @param settledAt 按 pageId 读取 entry 的“已落地且未关闭”标记
+ */
+internal inline fun seamlessDockProgress(
+    pageCount: Int,
+    pageIdAt: (Int) -> Long?,
+    progressAt: (Long) -> Float,
+    settledAt: (Long) -> Boolean,
+    fallback: Float,
+): Float {
+    if (pageCount > 1) {
+        for (i in 0 until pageCount - 1) {
+            val underId = pageIdAt(i) ?: continue
+            val underProgress = progressAt(underId)
+            if (underProgress.isNaN() || settledAt(underId)) return 1f
+        }
+        var uncovered = 1f
+        for (i in 0 until pageCount) {
+            val id = pageIdAt(i) ?: continue
+            val progress = progressAt(id)
+            if (progress.isNaN()) continue
+            uncovered *= (1f - progress.coerceIn(0f, 1f))
+        }
+        return (1f - uncovered).coerceIn(0f, 1f)
+    }
+    if (pageCount == 1) {
+        val id = pageIdAt(0) ?: return fallback.coerceIn(0f, 1f)
+        val progress = progressAt(id)
+        if (progress.isNaN()) return fallback.coerceIn(0f, 1f)
+        return progress.coerceIn(0f, 1f)
+    }
+    return fallback.coerceIn(0f, 1f)
+}
+
 /** Commit removes the page only after close(); cancellation expands the same page again. */
 @Composable
 internal fun SeamlessPredictiveBack(entry: SeamlessEntry?, enabled: Boolean, maxProgress: Float, onBack: () -> Unit) {
@@ -764,26 +1114,54 @@ internal fun SeamlessPredictiveBack(entry: SeamlessEntry?, enabled: Boolean, max
         active.progress.stop()
         val startProgress = active.progress.value
         active.releaseVelocity = 0f
-        var lastProgress = startProgress
-        var lastTime = 0L
+        var latestTarget = startProgress
+        var appliedProgress = startProgress
+        var lastFrameTime = 0L
         active.source.bounds()?.let { active.returnBounds = it }
         active.gesturing = true
-        btm.m.auraplayer.data.SeamlessAnimationBooster.boost(view, critical = false, durationMs = 600L)
+        active.ensureBoost(view, durationMs = 600L)
         try {
-            events.collect { event ->
-                btm.m.auraplayer.data.SeamlessAnimationBooster.extend(view, durationMs = 450L)
-                // Use the entire gesture range, reserving the final collapse for commit.
-                // Clamping raw gesture progress to maxProgress made motion stop early.
-                val next = startProgress * (1f - .72f * maxProgress.coerceIn(.1f, 1f) * event.progress.coerceIn(0f, 1f))
-                val now = System.nanoTime()
-                if (lastTime != 0L) {
-                    val seconds = (now - lastTime) / 1_000_000_000f
-                    if (seconds > .001f) active.releaseVelocity =
-                        (active.releaseVelocity * .65f + (next - lastProgress) / seconds * .35f).coerceIn(-3f, 3f)
+            coroutineScope {
+                // 预测返回进度按 VSync 帧合并：同一帧内收到多个指针事件时只 snapTo 最新值，
+                // 避免 120/240Hz 触控采样把每一帧的布局/遮罩/模糊更新放大成多次。
+                val frameTicker = launch {
+                    while (true) {
+                        val next = withFrameNanos { now ->
+                            btm.m.auraplayer.data.SeamlessAnimationBooster.extend(view, durationMs = 450L)
+                            val target = latestTarget
+                            if (target != appliedProgress) {
+                                if (lastFrameTime != 0L) {
+                                    val seconds = (now - lastFrameTime) / 1_000_000_000f
+                                    if (seconds > .001f) {
+                                        val velocity = (target - appliedProgress) / seconds
+                                        active.releaseVelocity =
+                                            (active.releaseVelocity * .65f + velocity * .35f).coerceIn(-3f, 3f)
+                                    }
+                                }
+                                lastFrameTime = now
+                            }
+                            target
+                        }
+                        if (next != appliedProgress) {
+                            appliedProgress = next
+                            active.progress.snapTo(next)
+                        }
+                    }
                 }
-                lastTime = now
-                lastProgress = next
-                active.progress.snapTo(next)
+                try {
+                    events.collect { event ->
+                        // Use the entire gesture range, reserving the final collapse for commit.
+                        // Clamping raw gesture progress to maxProgress made motion stop early.
+                        latestTarget = startProgress * (1f - .72f * maxProgress.coerceIn(.1f, 1f) * event.progress.coerceIn(0f, 1f))
+                    }
+                    frameTicker.cancel()
+                    if (latestTarget != appliedProgress) {
+                        active.progress.snapTo(latestTarget)
+                    }
+                } catch (e: CancellationException) {
+                    frameTicker.cancel()
+                    throw e
+                }
             }
             currentBack()
         } catch (_: CancellationException) {
@@ -792,7 +1170,7 @@ internal fun SeamlessPredictiveBack(entry: SeamlessEntry?, enabled: Boolean, max
                 if (!active.closing) active.progress.animateTo(1f, seamlessRecoverSpec(active.speed),
                     initialVelocity = active.releaseVelocity)
             }
-            if (!active.closing) btm.m.auraplayer.data.SeamlessAnimationBooster.release(view)
+            if (!active.closing) active.releaseBoost(view)
         } finally {
             active.gesturing = false
         }
@@ -812,10 +1190,15 @@ internal class SeamlessTriggerSource internal constructor(
     fun arm() {
         if (!navigation.enabled) return
         captureRequest.intValue++
+        navigation.requestCapture()
         navigation.pendingSource = source
         navigation.onBoost?.invoke()
     }
-    fun clearIfPending() { if (navigation.pendingSource === source) navigation.pendingSource = null }
+    fun clearIfPending() {
+        if (navigation.pendingSource === source) {
+            navigation.pendingSource = null
+        }
+    }
 }
 
 internal fun SeamlessTriggerSource?.runClick(block: () -> Unit) {
@@ -866,6 +1249,7 @@ internal fun rememberSeamlessTrigger(
                     }.isSuccess
                     // 无论成功与否都只尝试这一次，避免失败后每帧重复录制。
                     capturedRequest[0] = request
+                    navigation.consumeCapture()
                 }
                 if (recorded && layer.size.width > 0 && layer.size.height > 0) {
                     if (runCatching { drawLayer(layer) }.isFailure) drawContent()
@@ -881,22 +1265,6 @@ internal fun rememberSeamlessTrigger(
         SeamlessTriggerSource(source, modifier, navigation, captureRequest)
     }
 }
-
-/** 设置/关于等设置族页面与歌单共用轻量展开：不做内容模糊，并让顶栏改用静态材质。 */
-internal fun seamlessLightRoute(route: String): Boolean {
-    val key = route.substringBefore(':')
-    return key == "collection" || key == "settings" || key.endsWith("_settings") || key in SEAMLESS_LIGHT_ROUTES
-}
-
-private val SEAMLESS_LIGHT_ROUTES = setOf(
-    "theme", "navigation_material", "alive_material", "kugou_login", "floating_lyrics",
-    "island_lyrics", "floating_lyrics_material", "cutout_ring", "rear_screen", "llm_translation",
-    "audio_effects", "effect_library", "effect_custom", "effect_online", "blocked_songs",
-    "downloads", "spatial_cover_downloads",
-    "spatial_cover_cache", "home_order", "switch_user", "qq_switch_user", "performance_monitor",
-    "diagnostics", "crash_logs",
-    "software_update", "update_log", "donate", "about", "login", "qq_login",
-)
 
 /** Record a clicked row without an asynchronous screenshot or any ROM capability gate. */
 @Composable

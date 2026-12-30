@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import ui.feice.mochi.effect.overscroll.ProvideMochiOverscroll
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.PaddingValues
@@ -129,11 +131,14 @@ internal fun HomeEdgeFadeLazyRow(
     content: LazyListScope.() -> Unit,
 ) {
     val fade = homeHorizontalEdgeFade(state)
-    LazyRow(
-        modifier = modifier.fillMaxWidth().then(fade),
-        state = state,
-        contentPadding = contentPadding,
-        horizontalArrangement = horizontalArrangement,
-        content = content,
-    )
+    // MochiOverscroll：横向滑到边界时橡皮筋式越界回弹，且默认不把越界手势透传给父级。
+    ProvideMochiOverscroll {
+        LazyRow(
+            modifier = modifier.fillMaxWidth().then(fade),
+            state = state,
+            contentPadding = contentPadding,
+            horizontalArrangement = horizontalArrangement,
+            content = content,
+        )
+    }
 }

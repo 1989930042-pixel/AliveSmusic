@@ -61,6 +61,51 @@ class CloudPlaylistPagingTest {
         assertEquals(0, offset)
     }
 
+    @Test fun everyProviderUsesReverseTailPagingWhenDefaultReversed() {
+        // 所有音源（含汽水/波点/酷我扩展源）在默认倒序下都从尾部整页边界起取页，不再特判扩展源。
+        val providers = listOf(
+            "", PROVIDER_NETEASE, PROVIDER_QQ, PROVIDER_KUGOU, PROVIDER_BILIBILI,
+            PROVIDER_SODA, PROVIDER_BODIAN, PROVIDER_KUWO,
+        )
+        for (provider in providers) {
+            val plan = playlistPagingPlan(wantReverse = true, provider = provider, total = 120)
+            assertTrue("provider=$provider should reverse page", plan.reversedPaging)
+            assertEquals(
+                "provider=$provider offset",
+                CloudPlaylistPaging.initialOffset(120, provider = provider, reversed = true),
+                plan.offset,
+            )
+        }
+    }
+
+    @Test fun unknownTotalWaitsForProbeInsteadOfLockingForwardPaging() {
+        val plan = playlistPagingPlan(wantReverse = true, provider = PROVIDER_KUGOU, total = 0)
+        assertFalse(plan.reversedPaging)
+        assertEquals(0, plan.offset)
+        // QQ 自定义端点一次返回全表，属于单页特例，仍直接按倒序展示整表。
+        val single = playlistPagingPlan(wantReverse = true, provider = PROVIDER_QQ, total = 0, singlePage = true)
+        assertTrue(single.reversedPaging)
+        assertEquals(0, single.offset)
+        // 用户选择正序时保持从头部取页。
+        val forward = playlistPagingPlan(wantReverse = false, provider = PROVIDER_NETEASE, total = 120)
+        assertFalse(forward.reversedPaging)
+        assertEquals(0, forward.offset)
+    }
+
+    @Test fun reverseTailAppendKeepsFirstDisplayedSongAndCoverStable() {
+        // 模拟首屏先取尾部页、后续页追加到末尾：默认倒序展示的第一首（封面依据）始终不变。
+        fun song(n: Int) = Song(n.toLong(), "t$n", "a", "b", uri = "cloud:$n")
+        val stored = mutableListOf(song(6), song(5), song(4))
+        val firstBefore = playlistDisplayTracks(stored, SongSort.DEFAULT, reversed = true, reversedPaging = true).first()
+        assertEquals(6L, firstBefore.id)
+        val added = CloudPlaylistPaging.pageItemsForDisplay(
+            listOf(song(1), song(2), song(3)), reversedPaging = true,
+        )
+        stored += added
+        val displayed = playlistDisplayTracks(stored, SongSort.DEFAULT, reversed = true, reversedPaging = true)
+        assertEquals(listOf(6L, 5L, 4L, 3L, 2L, 1L), displayed.map { it.id })
+    }
+
     @Test fun shiftedOffsetFollowsLikedStatusChanges() {
         assertEquals(201, CloudPlaylistPaging.shiftedOffset(200, hasMore = true, delta = 1))
         assertEquals(99, CloudPlaylistPaging.shiftedOffset(100, hasMore = true, delta = -1))

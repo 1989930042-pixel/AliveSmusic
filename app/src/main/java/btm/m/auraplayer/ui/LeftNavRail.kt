@@ -422,11 +422,13 @@ private fun RailMiniCapsule(
                 tr("play", "播放"),
                 scheme.onSurface, 19.dp * scale, 28.dp * scale, model::togglePlayback,
             )
-            PlayerButton(
-                R.drawable.ic_player_next,
-                tr("next_track", "下一首"),
-                scheme.onSurface, 17.dp * scale, 26.dp * scale, model::next,
-            )
+            if (!model.togetherGuestReadOnly) {
+                PlayerButton(
+                    R.drawable.ic_player_next,
+                    tr("next_track", "下一首"),
+                    scheme.onSurface, 17.dp * scale, 26.dp * scale, model::next,
+                )
+            }
         }
     }
 }
@@ -697,7 +699,7 @@ private fun RailTabStrip(
                         if (dragged) {
                             val settleY = releaseY.coerceIn(0f, lengthPx)
                             val targetCenter = centerOf(releaseIndex)
-                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                             // 手势 awaitEachGesture 作用域受限，动画放到 pointerInput 协程里：
                             // 先对齐手指，再退出拖拽态并弹向落点槽位。
                             railScope.launch {
@@ -761,7 +763,7 @@ private fun RailTabStrip(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                             onSelectTab(tabIds[index])
                         },
                     contentAlignment = Alignment.Center,
@@ -803,7 +805,7 @@ private fun RailCircleButton(
                 navigationBackdrop = navigationBackdrop,
             )
             .clickable {
-                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                 onClick()
             },
         contentAlignment = Alignment.Center,

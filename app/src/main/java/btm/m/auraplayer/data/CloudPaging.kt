@@ -87,6 +87,12 @@ class CloudPlaylistContent(playlist: CloudPlaylist, val source: String = "playli
     internal var pagingPrepared = false
     /** true 时 songs 按「官方顺序倒序」存储，分页从歌单尾部往前取页并继续追加到列表末尾。 */
     var reversedPaging by mutableStateOf(false); internal set
+    /** 歌单元数据没有给出总数时，先探测总数再决定尾部起点，避免首屏锁成正序后逐页 prepend。 */
+    internal var awaitingReverseProbe = false
+    /** 打开时排序设置希望使用默认倒序；探测到总数后据此初始化分页方向。 */
+    internal var reversePagingWanted = false
+    /** 接口无法获知总数时的兜底：正序分页并关闭展示层反转，保证只追加、不重排。 */
+    var forwardPagingFallback by mutableStateOf(false); internal set
     internal var loadedAt = 0L
     internal var job: Job? = null
     /** 转场期间预取的首屏页与预取任务；不参与 Compose 状态，落地后由首屏加载直接消费。 */
@@ -98,7 +104,29 @@ class CloudPlaylistContent(playlist: CloudPlaylist, val source: String = "playli
 data class PlaylistCoverTracks(
     val songs: List<Song>,
     val reversedPaging: Boolean = false,
+    val forwardOnly: Boolean = false,
 )
+
+/** 歌单分页方向计划：所有音源共用同一套默认倒序尾部起点规则。 */
+internal data class CloudPagingPlan(
+    val reversedPaging: Boolean,
+    val offset: Int,
+)
+
+internal fun playlistPagingPlan(
+    wantReverse: Boolean,
+    provider: String,
+    total: Int,
+    singlePage: Boolean = false,
+): CloudPagingPlan {
+    val reversed = wantReverse && (singlePage || total > 0)
+    return CloudPagingPlan(
+        reversedPaging = reversed,
+        offset = if (reversed) {
+            CloudPlaylistPaging.initialOffset(total, provider, reversed = true, singlePage = singlePage)
+        } else 0,
+    )
+}
 
 data class CatalogAlbum(
     val id: Long,

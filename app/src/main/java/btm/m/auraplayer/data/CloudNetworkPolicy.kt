@@ -24,6 +24,14 @@ object NetworkTrafficPolicy {
     }.getOrDefault(false)
 }
 
+/** 汽水音乐/抖音 CDN 需要独立 Referer 与浏览器 UA，不能复用网易云请求头。 */
+internal fun isDouyinMediaHost(host: String): Boolean {
+    val h = host.lowercase()
+    return h.contains("douyinvod.com") || h.contains("douyin.com") || h.contains("douyincdn") ||
+        h.contains("douyinpic.com") || h.contains("qishui") || h.contains("snssdk.com") ||
+        h.contains("bytecdn") || h.contains("ibytedtos.com")
+}
+
 object CloudHttpClient {
     private val pool = ConnectionPool(8, 5, TimeUnit.MINUTES)
 
@@ -70,7 +78,21 @@ object CloudHttpClient {
                 val bilibiliApiHost = host == "api.bilibili.com" || host == "passport.bilibili.com" ||
                     host == "api.biliapi.net" || host == "passport.biliapi.net" ||
                     host == "app.bilibili.com"
+                val douyinFamily = isDouyinMediaHost(host)
                 when {
+                    douyinFamily -> {
+                        // 汽水/抖音 CDN 会校验 Referer；沿用网易云 Referer 会被 403 导致播放一直卡 0。
+                        chain.proceed(
+                            request.newBuilder()
+                                .header("Referer", "https://music.douyin.com/")
+                                .header("Origin", "https://music.douyin.com")
+                                .header(
+                                    "User-Agent",
+                                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+                                )
+                                .build(),
+                        )
+                    }
                     bilibiliFamily && bilibiliApiHost -> chain.proceed(request)
                     bilibiliFamily -> {
                         // CDN 媒体/封面需要防盗链头；API/Passport 请求已经由 BilibiliApi 设置精确的 UA 与 Cookie，不能覆盖。

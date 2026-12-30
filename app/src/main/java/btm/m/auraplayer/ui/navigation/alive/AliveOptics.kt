@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -70,16 +72,22 @@ internal fun Modifier.aliveOptics(
         press.animateTo(if (pressed) 1f else 0f, aliveSpring(0.18f, 0.20f))
     }
 
-    val glowPaint = remember(glowWidthPx) {
-        android.graphics.Paint().apply {
-            color = android.graphics.Color.WHITE
-            style = android.graphics.Paint.Style.STROKE
-            strokeWidth = glowWidthPx * 2f
-            isAntiAlias = true
-            maskFilter = BlurMaskFilter(glowWidthPx * 0.7f, BlurMaskFilter.Blur.NORMAL)
-        }
+    fun newGlowPaint() = android.graphics.Paint().apply {
+        color = android.graphics.Color.WHITE
+        style = android.graphics.Paint.Style.STROKE
+        strokeWidth = glowWidthPx * 2f
+        isAntiAlias = true
+        maskFilter = BlurMaskFilter(glowWidthPx * 0.7f, BlurMaskFilter.Blur.NORMAL)
     }
+    val glowPaint = remember(glowWidthPx) { newGlowPaint() }
+    // 录制层使用独立的 Paint / Path，避免按下态复用并修改同一对象污染已录制的显示列表。
+    val staticGlowPaint = remember(glowWidthPx) { newGlowPaint() }
     val opticsPath = remember { Path() }
+    val staticPath = remember { Path() }
+    // 常驻内晕 + 内缘高光只在首次绘制时录进离屏层，之后每帧直接复用纹理；
+    // 只有按压态才重新绘制跟手光和增亮内晕，静息底栏/按钮不再每帧跑 BlurMaskFilter。
+    val staticLayer = rememberGraphicsLayer()
+    val staticKey = remember { intArrayOf(0) }
 
     return this
         .pointerInput(rubberBand, maxStretchPx) {
@@ -122,50 +130,100 @@ internal fun Modifier.aliveOptics(
         .drawWithContent {
             drawContent()
             val corner = CornerRadius(radiusPx, radiusPx)
-            opticsPath.rewind()
-            opticsPath.addRoundRect(RoundRect(0f, 0f, size.width, size.height, corner))
-            clipPath(opticsPath) {
-                val pressedAmount = press.value
-                val base = material.glowAlpha +
-                    (material.glowPressedAlpha - material.glowAlpha) * pressedAmount
-                // 浅色玻璃本身就是白的，白内晕要更高的比例才读得出来。
-                val glowAlpha = (base * if (dark) 1.2f else 1.6f).coerceIn(0f, 0.55f)
-                glowPaint.alpha = (glowAlpha * 255f).toInt().coerceIn(0, 255)
-                drawIntoCanvas { canvas ->
-                    canvas.nativeCanvas.drawRoundRect(
-                        0f,
-                        0f,
-                        size.width,
-                        size.height,
-                        radiusPx,
-                        radiusPx,
-                        glowPaint,
+            var key = 17
+            key = key * 31 + size.width.toBits()
+            key = key * 31 + size.height.toBits()
+            key = key * 31 + radiusPx.toBits()
+            key = key * 31 + glowWidthPx.toBits()
+            key = key * 31 + rimWidthPx.toBits()
+            key = key * 31 + dark.hashCode()
+            key = key * 31 + material.glowAlpha.toBits()
+            key = key * 31 + material.rimAlpha.toBits()
+            val staticGlowAlpha = (material.glowAlpha * if (dark) 1.2f else 1.6f).coerceIn(0f, 0.55f)
+            if (staticKey[0] != key) {
+                val layerWidth = size.width
+                val layerHeight = size.height
+                runCatching {
+                    staticLayer.record {
+                        staticPath.rewind()
+                        staticPath.addRoundRect(RoundRect(0f, 0f, layerWidth, layerHeight, corner))
+                        clipPath(staticPath) {
+                            staticGlowPaint.alpha = (staticGlowAlpha * 255f).toInt().coerceIn(0, 255)
+                            drawIntoCanvas { canvas ->
+                                canvas.nativeCanvas.drawRoundRect(
+                                    0f,
+                                    0f,
+                                    layerWidth,
+                                    layerHeight,
+                                    radiusPx,
+                                    radiusPx,
+                                    staticGlowPaint,
+                                )
+                            }
+                            // 内缘高光：一根贴边的细白线，把材质边界定住。
+                            drawRoundRect(
+                                color = Color.White.copy(
+                                    alpha = (material.rimAlpha * (if (dark) 0.75f else 0.9f)).coerceIn(0f, 1f),
+                                ),
+                                size = androidx.compose.ui.geometry.Size(layerWidth, layerHeight),
+                                cornerRadius = corner,
+                                style = Stroke(width = rimWidthPx * 2f),
+                            )
+                        }
+                    }
+                    staticKey[0] = key
+                }.onFailure { staticKey[0] = 0 }
+            }
+            if (staticKey[0] == key) {
+                drawLayer(staticLayer)
+            } else {
+                opticsPath.rewind()
+                opticsPath.addRoundRect(RoundRect(0f, 0f, size.width, size.height, corner))
+                clipPath(opticsPath) {
+                    glowPaint.alpha = (staticGlowAlpha * 255f).toInt().coerceIn(0, 255)
+                    drawIntoCanvas { canvas ->
+                        canvas.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, radiusPx, radiusPx, glowPaint)
+                    }
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = (material.rimAlpha * (if (dark) 0.75f else 0.9f)).coerceIn(0f, 1f)),
+                        size = size,
+                        cornerRadius = corner,
+                        style = Stroke(width = rimWidthPx * 2f),
                     )
                 }
-                // 内缘高光：一根贴边的细白线，把材质边界定住。
-                drawRoundRect(
-                    color = Color.White.copy(
-                        alpha = (material.rimAlpha * (if (dark) 0.75f else 0.9f)).coerceIn(0f, 1f),
-                    ),
-                    size = size,
-                    cornerRadius = corner,
-                    style = Stroke(width = rimWidthPx * 2f),
-                )
-                // 跟手光：按住才有，跟着手指走。
-                val lightAlpha = 0.14f * pressedAmount * (material.lightIntensity / 0.45f)
-                if (lightAlpha > 0.002f) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = lightAlpha.coerceIn(0f, 0.5f)),
-                                Color.Transparent,
+            }
+            val pressedAmount = press.value
+            // 掉帧降级窗口内不再逐帧重绘按压跟手光，常驻内晕/内缘高光仍走上面的缓存层。
+            if (pressedAmount > 0.002f && !AlivePerformanceGovernor.degraded) {
+                opticsPath.rewind()
+                opticsPath.addRoundRect(RoundRect(0f, 0f, size.width, size.height, corner))
+                clipPath(opticsPath) {
+                    // 按下时只额外叠加增亮部分 + 跟手光，静息内晕继续由缓存层承担。
+                    val delta = (material.glowPressedAlpha - material.glowAlpha).coerceAtLeast(0f)
+                    val dynamicGlow = (delta * pressedAmount * if (dark) 1.2f else 1.6f).coerceIn(0f, 0.55f)
+                    if (dynamicGlow > 0.002f) {
+                        glowPaint.alpha = (dynamicGlow * 255f).toInt().coerceIn(0, 255)
+                        drawIntoCanvas { canvas ->
+                            canvas.nativeCanvas.drawRoundRect(
+                                0f, 0f, size.width, size.height, radiusPx, radiusPx, glowPaint,
+                            )
+                        }
+                    }
+                    val lightAlpha = 0.14f * pressedAmount * (material.lightIntensity / 0.45f)
+                    if (lightAlpha > 0.002f) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = lightAlpha.coerceIn(0f, 0.5f)),
+                                    Color.Transparent,
+                                ),
+                                center = pressPosition,
+                                radius = lightRadiusPx,
                             ),
-                            center = pressPosition,
                             radius = lightRadiusPx,
-                        ),
-                        radius = lightRadiusPx,
-                        center = pressPosition,
-                    )
+                            center = pressPosition,
+                        )
+                    }
                 }
             }
         }

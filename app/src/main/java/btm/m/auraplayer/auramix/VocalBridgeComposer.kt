@@ -67,6 +67,9 @@ internal object VocalBridgeComposer {
         aBeatOffsetMs: Double = 0.0,
         bBeatMs: Double = 0.0,
         bBeatOffsetMs: Double = Double.NaN,
+        /** 四拍强拍小节锚点（相对各自 bridge 起点）；NaN/未提供时回退到 beat 相位。 */
+        aBarOffsetMs: Double = Double.NaN,
+        bBarOffsetMs: Double = Double.NaN,
         /** v101: optional WSOLA-aligned B stem (same length/timeline as the bridge). */
         bStemBuffer: AuraMixHeadBuffer? = null,
         /**
@@ -148,7 +151,13 @@ internal object VocalBridgeComposer {
         val bBeatOk = bGridMs > 0.0
         val anyBeatOk = aBeatOk || bBeatOk
         val barGridMs = if (bBeatOk) bGridMs else aGridMs
-        val barGridOffset = if (bBeatOk) bGridOffset else aGridOffset
+        val aBarOffset = if (aBeatOk && aBarOffsetMs.isFinite()) {
+            positiveMod(aBarOffsetMs, aGridMs * 4.0)
+        } else aGridOffset
+        val bBarOffset = if (bBeatOk && bBarOffsetMs.isFinite()) {
+            positiveMod(bBarOffsetMs, bGridMs * 4.0)
+        } else bGridOffset
+        val barGridOffset = if (bBeatOk) bBarOffset else aBarOffset
         val barMs = if (anyBeatOk) barGridMs * 4.0 else 0.0
 
         // Low-end hand-over: a single short overlap centred on a real bar line. A's low is
@@ -313,7 +322,12 @@ internal object VocalBridgeComposer {
             if (anyBeatOk && barMs > 0.0) {
                 // Bar-by-bar dialogue: even bars lead with A, odd bars lead with B. The weights
                 // are mean-preserving (crA + crB == 2) and fade out before the hand-over.
-                val barPhase = (tMs - barGridOffset) / barMs
+                val useABar = aBeatOk && (!bBeatOk || p < 0.56)
+                val barPhase = if (useABar) {
+                    (tMs - aBarOffset) / (aGridMs * 4.0)
+                } else {
+                    (tMs - barGridOffset) / barMs
+                }
                 val barFrac = barPhase - floor(barPhase)
                 val barIdx = floor(barPhase).toInt()
                 val edge = smooth01((barFrac - 0.86) / 0.14)

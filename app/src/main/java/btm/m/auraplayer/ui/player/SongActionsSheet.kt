@@ -1,4 +1,5 @@
 package btm.m.auraplayer.ui.player
+import btm.m.auraplayer.ui.auraRoundedShape
 
 import btm.m.auraplayer.ui.AuraMotion
 
@@ -15,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -119,7 +121,7 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(auraRoundedShape(24.dp))
                         .background(expressive.surfaceContainerHigh)
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -157,7 +159,7 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
             Column(groupModifier, verticalArrangement = Arrangement.spacedBy(if (expressive != null) 2.dp else 0.dp)) {
                 if (song.netease) SongDownloadPreference(model, song, show, request.backdrop, expressive = expressive, position = SheetItemPosition.TOP)
                 action(MiuixIcons.Symbol.Layers.toImageVector(), tr("play_next", "下一首播放"),
-                    position = if (song.netease) SheetItemPosition.MIDDLE else SheetItemPosition.TOP) { model.enqueueNext(song); dismiss() }
+                    position = if (song.netease) SheetItemPosition.MIDDLE else SheetItemPosition.TOP) { model.requestPlayNext(song); dismiss() }
                 action(MiuixIcons.Symbol.Playlist.toImageVector(), tr("add_to_queue", "添加到播放队列"), position = SheetItemPosition.MIDDLE) { model.enqueue(song); dismiss() }
                 action(MiuixIcons.Symbol.AddFolder.toImageVector(), tr("add_to_playlist", "收藏到歌单"),
                     position = if (showCloudUpload || request.remove != null) SheetItemPosition.MIDDLE else SheetItemPosition.BOTTOM) { playlistMounted = true; playlistOpen = true }
@@ -269,7 +271,27 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
 @Composable
 internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean, backdrop: Backdrop?,
                                dismiss: () -> Unit, onDismissFinished: () -> Unit) {
-    val foreground = sheetForeground()
+    // 与播放器「更多」面板同款白色半透明毛玻璃，前景固定深色保证深色主题可读。
+    val foreground = Color(0xFF17161C)
+    val pickerTitleColors = BasicComponentColors(foreground, foreground.copy(alpha = .35f))
+    val pickerSummaryColors = BasicComponentColors(foreground.copy(alpha = .68f), foreground.copy(alpha = .3f))
+    @Composable fun PickerRow(
+        title: String,
+        summary: String? = null,
+        enabled: Boolean = true,
+        startAction: (@Composable () -> Unit)? = null,
+        onClick: () -> Unit,
+    ) {
+        BasicComponent(
+            title = title,
+            summary = summary,
+            titleColor = pickerTitleColors,
+            summaryColor = pickerSummaryColors,
+            enabled = enabled,
+            startAction = startAction,
+            onClick = onClick,
+        )
+    }
     val revision = model.history.revision
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -294,7 +316,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
     val neteaseOwn = model.cloudPlaylists.filter { it.creatorId == model.account?.userId && it.specialType != 5 }
     val qqOwn = model.qqPlaylists.filter { it.specialType != 5 }
     OverlayBottomSheet(show, title = tr("add_to_playlist", "收藏到歌单"), onDismissRequest = { if (!busy) dismiss() },
-        onDismissFinished = onDismissFinished, modifier = Modifier.neutralSheetMaterial(backdrop),
+        onDismissFinished = onDismissFinished, modifier = Modifier.sharedAliveGlass(backdrop, androidx.compose.foundation.shape.RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)),
         backgroundColor = androidx.compose.ui.graphics.Color.Transparent, insideMargin = DpSize(0.dp, 0.dp), allowDismiss = !busy,
         dragHandleColor = foreground.copy(alpha = .45f)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
@@ -305,7 +327,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                 color = foreground.copy(alpha = .68f),
             )
             aggregatePlaylists.forEach { playlist ->
-                BasicComponent(
+                PickerRow(
                     title = playlist.name,
                     summary = tr("aggregate_local_playlist_summary", "本地自建歌单 · %d 首").format(playlist.songs.size),
                     onClick = {
@@ -314,7 +336,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                     },
                 )
             }
-            BasicComponent(
+            PickerRow(
                 title = tr("aggregate_new_local_playlist", "新建聚合页本地歌单"),
                 onClick = { aggregateCreateOpen = true },
             )
@@ -322,13 +344,13 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
             when {
                 !song.cloud -> {
                     model.history.playlists().forEach { playlist ->
-                        BasicComponent(title = playlist.name, summary = tr("local_playlist", "本地歌单"), onClick = {
+                        PickerRow(title = playlist.name, summary = tr("local_playlist", "本地歌单"), onClick = {
                             model.history.savePlaylists(model.history.playlists().map {
                                 if (it.id == playlist.id) it.copy(songKeys = (it.songKeys + song.key).distinct()) else it
                             }); dismiss()
                         })
                     }
-                    BasicComponent(title = tr("new_playlist", "新建歌单"), onClick = { createOpen = true })
+                    PickerRow(title = tr("new_playlist", "新建歌单"), onClick = { createOpen = true })
                 }
                 targetSource == "kugou" -> {
                     if (!model.kugouLoggedIn) {
@@ -342,7 +364,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                         )
                     }
                     kugouOwn.forEach { playlist ->
-                        BasicComponent(title = playlist.name, summary = tr("kugou_playlist", "酷狗歌单"),
+                        PickerRow(title = playlist.name, summary = tr("kugou_playlist", "酷狗歌单"),
                             enabled = !busy && song.isKugou,
                             startAction = { Artwork(rememberPlaylistCover(model, playlist), Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
                             onClick = {
@@ -355,7 +377,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                     if (model.kugouLoggedIn && kugouOwn.isEmpty() && !model.kugouLoading) {
                         Text(tr("no_playlists", "暂无可用歌单"), Modifier.padding(20.dp), color = foreground.copy(alpha = .68f))
                     }
-                    BasicComponent(title = tr("new_playlist", "新建歌单"), enabled = song.isKugou, onClick = { createOpen = true })
+                    PickerRow(title = tr("new_playlist", "新建歌单"), enabled = song.isKugou, onClick = { createOpen = true })
                 }
                 targetSource == "qq" -> {
                     if (model.qqAccount == null && model.app.qqUin.isBlank()) {
@@ -367,7 +389,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                         color = foreground.copy(alpha = .68f),
                     )
                     qqOwn.forEach { playlist ->
-                        BasicComponent(title = playlist.name, summary = tr("qq_playlist", "QQ音乐歌单"), enabled = false,
+                        PickerRow(title = playlist.name, summary = tr("qq_playlist", "QQ音乐歌单"), enabled = false,
                             startAction = { Artwork(rememberPlaylistCover(model, playlist), Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
                             onClick = {})
                     }
@@ -384,7 +406,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                         )
                     }
                     neteaseOwn.forEach { playlist ->
-                        BasicComponent(title = playlist.name, summary = tr("cloud_playlist", "云端歌单"),
+                        PickerRow(title = playlist.name, summary = tr("cloud_playlist", "云端歌单"),
                             enabled = !busy && song.netease,
                             startAction = { Artwork(rememberPlaylistCover(model, playlist), Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
                             onClick = { busy = true; failed = false; model.addSongToCloudPlaylist(playlist, song) { success ->
@@ -395,7 +417,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                         CloudPagingFooter(model.cloudPlaylistsLoading, model.cloudPlaylistsFailed, model::loadMoreCloudPlaylists)
                     if (model.account != null && neteaseOwn.isEmpty() && !model.cloudPlaylistsLoading)
                         Text(tr("no_playlists", "暂无可用歌单"), Modifier.padding(20.dp), color = foreground.copy(alpha = .68f))
-                    BasicComponent(title = tr("new_playlist", "新建歌单"), enabled = song.netease, onClick = { createOpen = true })
+                    PickerRow(title = tr("new_playlist", "新建歌单"), enabled = song.netease, onClick = { createOpen = true })
                 }
             }
             if (busy) Text(tr("saving", "正在保存…"), Modifier.padding(20.dp), color = foreground)

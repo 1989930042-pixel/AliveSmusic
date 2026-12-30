@@ -222,6 +222,16 @@ private fun SourceHeartbeatPage(
             loadMore()
         }
     }
+    val pageMargin = LocalAuraLayout.current.pageMargin
+    val railBleed = LocalRailContentInset.current
+    val fmHorizontalPadding = pageMargin + railBleed
+    // 列表自身只保留上下安全区，把横向内距交给各区块自己处理：
+    // FM 舞台需要和首页一样占满整屏计算玻璃宽度，否则会被父容器再扣掉左右 pageMargin，
+    // 出现玻璃变窄、左边距比首页大一倍的问题。
+    val listPadding = PaddingValues(
+        top = padding.calculateTopPadding(),
+        bottom = padding.calculateBottomPadding(),
+    )
     AuraBlurRevealHost(
         state = veil,
         modifier = Modifier.fillMaxSize(),
@@ -232,14 +242,16 @@ private fun SourceHeartbeatPage(
         modifier = Modifier
             .fillMaxSize()
             .then(if (pageScroll != null) Modifier.nestedScroll(pageScroll.nestedScrollConnection) else Modifier),
-        contentPadding = padding,
+        contentPadding = listPadding,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         item("heartbeat_personal_fm_$source") {
             PersonalFmHomeCardSection(
                 model = model,
-                horizontalPadding = 0.dp,
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp),
+                horizontalPadding = fmHorizontalPadding,
+                endPadding = pageMargin,
+                edgeFadeEnabled = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 16.dp),
                 onLoginNeeded = onLogin,
             )
         }
@@ -247,7 +259,7 @@ private fun SourceHeartbeatPage(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp)
+                    .padding(horizontal = pageMargin)
                     .padding(bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
@@ -272,7 +284,7 @@ private fun SourceHeartbeatPage(
                             modifier = Modifier.clickable(onClick = onLogin),
                         )
                     }
-                    state.loading -> SongListSkeleton(rows = 6, horizontalPadding = 18.dp)
+                    state.loading -> SongListSkeleton(rows = 6, horizontalPadding = pageMargin)
                     else -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(
                             if (state.failed) tr("heartbeat_failed", "获取心动推荐失败，点「换一批」重试") else tr("heartbeat_empty", "暂无心动推荐"),
@@ -284,15 +296,17 @@ private fun SourceHeartbeatPage(
             }
         } else {
             itemsIndexed(songs, key = { index, song -> "heartbeat-$source-$index-${song.key}" }) { index, song ->
-                SongRow(
-                    song = song,
-                    model = model,
-                    onClick = { model.playFromListTap(songs, index) },
-                )
+                Box(Modifier.fillMaxWidth().padding(horizontal = pageMargin)) {
+                    SongRow(
+                        song = song,
+                        model = model,
+                        onClick = { model.playFromListTap(songs, index) },
+                    )
+                }
             }
             item("heartbeat_more_$source") {
                 when {
-                    state.loadingMore -> SongListSkeleton(rows = 2, horizontalPadding = 18.dp)
+                    state.loadingMore -> SongListSkeleton(rows = 2, horizontalPadding = pageMargin)
                     state.moreFailed -> Box(
                         Modifier.fillMaxWidth().padding(vertical = 16.dp),
                         contentAlignment = Alignment.Center,

@@ -167,3 +167,37 @@ class RoamingSessionStore(context: Context) {
         )
     }.getOrNull()
 }
+
+/** 私人FM 恢复目标：要定位到的队列下标与起始进度。 */
+internal data class RoamingRestoreTarget(val index: Int, val positionMs: Long)
+
+/**
+ * 解析 FM 存档的恢复目标：
+ * - 未指定 [startKey]：恢复到上次离开时的当前曲与进度；
+ * - 指定 [startKey] 且存档队列包含它：同曲保留上次进度，其它曲从 0 秒开始；
+ * - 指定 [startKey] 但存档不含（常见于首页舞台仍停留在旧的预览曲）：仍恢复上次会话的当前曲与进度，
+ *   不能因此把整段私人 FM 记录清空并从第一首重建。
+ */
+internal fun resolveRoamingRestoreTarget(
+    saved: RoamingSessionStore.Snapshot,
+    startKey: String?,
+): RoamingRestoreTarget? {
+    if (saved.songs.isEmpty()) return null
+    val currentIndex = saved.index.coerceIn(0, saved.songs.lastIndex)
+    val targetIndex = if (startKey == null) {
+        currentIndex
+    } else {
+        saved.songs.indexOfFirst { it.key == startKey }.takeIf { it >= 0 } ?: currentIndex
+    }
+    val duration = saved.songs[targetIndex].duration
+    val positionMs = if (targetIndex == currentIndex) {
+        if (duration > 0L) {
+            saved.positionMs.coerceIn(0L, (duration - 800L).coerceAtLeast(0L))
+        } else {
+            saved.positionMs.coerceAtLeast(0L)
+        }
+    } else {
+        0L
+    }
+    return RoamingRestoreTarget(targetIndex, positionMs)
+}

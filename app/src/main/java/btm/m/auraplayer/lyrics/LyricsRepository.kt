@@ -14,6 +14,7 @@ import btm.m.auraplayer.playback.LyricTranslationSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import java.io.File
@@ -37,6 +38,20 @@ data class ResolvedLyrics(
     }
 }
 
+/**
+ * A lyric may outlast its recording's metadata slightly (fade-out / trailing marker), but a real
+ * timestamp beyond that is bad data. Int.MAX_VALUE is lyrics-core's open-ended-line marker for a
+ * final LRC line without an explicit end, not a timestamp to compare against the song's length.
+ */
+internal fun fitsLyricDuration(durationMs: Long, lines: List<LyricLine>): Boolean {
+    if (durationMs <= 0L || lines.isEmpty()) return true
+    val last = lines.maxOf { line ->
+        val end = if (line.end == Int.MAX_VALUE) line.start else line.end
+        maxOf(line.start, end)
+    }
+    return last <= durationMs + 45_000L
+}
+
 /** Aura's lifecycle adapter around HyperChanger/HyperMusicCover's original providers and parser. */
 class LyricsRepository(
     private val context: Context,
@@ -47,6 +62,7 @@ class LyricsRepository(
     private val preferLyricLibraryProvider: () -> Boolean = { true },
     private val bilibiliLyricsProvider: (Song) -> List<LyricLine> = { emptyList() },
     private val extraLyricsProvider: (Song) -> List<LyricLine> = { emptyList() },
+    private val aiWordLyricsProvider: () -> Boolean = { false },
 ) {
     private val cache = object : LinkedHashMap<String, ResolvedLyrics>(24, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ResolvedLyrics>) = size > 24
@@ -59,6 +75,7 @@ class LyricsRepository(
     private val diskIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val matchPrefs by lazy { context.getSharedPreferences("aura_lyrics_match", Context.MODE_PRIVATE) }
     private val diskLock = Any()
+    private val aiWordEngine by lazy { AiWordLyricEngine(context) }
     private val pendingInvalidations = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val invalidationSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private val pendingClearTasks = java.util.concurrent.atomic.AtomicInteger(0)
@@ -153,7 +170,37 @@ class LyricsRepository(
 
     fun lyrics(song: Song): Flow<List<LyricLine>> = resolveLyrics(song).map { it.select(LyricTranslationSource.LLM) }
 
-    fun resolveLyrics(song: Song): Flow<ResolvedLyrics> = flow {
+    /**
+     * 先立即发出原始逐字/逐行歌词；开启 AI 逐字歌词时，后台异步补齐真实逐字时间轴后再二次发出。
+     * 切歌会取消收集，后台对齐/网络补轴随之取消；失败静默回退到原歌词。
+     */
+    fun resolveLyrics(song: Song): Flow<ResolvedLyrics> = channelFlow {
+        val latest = java.util.concurrent.atomic.AtomicReference<ResolvedLyrics?>(null)
+        var aiStarted = false
+        fun startAiIfNeeded() {
+            if (aiStarted) return
+            val resolved = latest.get() ?: return
+            if (!aiWordLyricsProvider() || resolved.primaryLines.isEmpty()) return
+            if (AiWordLyrics.hasNativeWordTiming(resolved.primaryLines)) return
+            if (!AiWordLyrics.supports(resolved.primaryLines)) return
+            aiStarted = true
+            launch(Dispatchers.IO) {
+                val enhanced = runCatching { aiWordEngine.enhance(song, resolved.primaryLines) }
+                    .getOrNull() ?: return@launch
+                if (enhanced === resolved.primaryLines || !AiWordLyrics.hasNativeWordTiming(enhanced)) return@launch
+                val base = latest.get() ?: resolved
+                val updated = aiWordEngine.enhanceResolved(base, enhanced)
+                if (AiWordLyrics.hasNativeWordTiming(updated.primaryLines)) send(updated)
+            }
+        }
+        baseResolveLyrics(song).collect { resolved ->
+            latest.set(resolved)
+            send(resolved)
+            startAiIfNeeded()
+        }
+    }
+
+    private fun baseResolveLyrics(song: Song): Flow<ResolvedLyrics> = flow {
         synchronized(cache) { cache[song.key] }?.let { emit(it); return@flow }
         // Bilibili 音源只使用视频自带字幕（原字幕优先、AI 字幕兜底），无字幕留空，不匹配第三方歌词。
         if (song.isBilibili) {
@@ -452,7 +499,7 @@ class LyricsRepository(
             Xp.log("[MCLyric] rejected a lyric whose [ti] header is not \"${song.title}\" (ti=\"${LyricText.titleTag(body).orEmpty()}\")")
             return emptyList()
         }
-        val lines = sanitizeLyricLines(LyricParse.parse(body, translation, roma))
+        val lines = sanitizeLyricLines(LyricParse.parse(body, translation, roma, song.duration))
         if (lines.isEmpty()) return emptyList()
         if (!fitsDuration(song, lines)) {
             Xp.log("[MCLyric] rejected a lyric timed past ${song.duration}ms for \"${song.title}\"")
@@ -474,11 +521,8 @@ class LyricsRepository(
         return validated
     }
 
-    private fun fitsDuration(song: Song, lines: List<LyricLine>): Boolean {
-        if (song.duration <= 0L || lines.isEmpty()) return true
-        val last = lines.maxOf { maxOf(it.start, it.end) }
-        return last <= song.duration + DURATION_SLACK_MS
-    }
+    private fun fitsDuration(song: Song, lines: List<LyricLine>): Boolean =
+        fitsLyricDuration(song.duration, lines)
 
     private fun diskCacheFile(songKey: String): File {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
@@ -613,7 +657,9 @@ class LyricsRepository(
             Xp.log("[MCLyric] rejected a local lyric whose [ti] header is not \"${song.title}\"")
             return emptyList()
         }
-        val parsed = sanitizeLyricLines(LyricParse.splitInlineTranslations(LyricParse.parse(raw)))
+        val parsed = sanitizeLyricLines(
+            LyricParse.splitInlineTranslations(LyricParse.parse(raw, null, null, song.duration))
+        )
         if (parsed.isEmpty() || !fitsDuration(song, parsed)) return emptyList()
         return parsed
     }
@@ -645,8 +691,7 @@ class LyricsRepository(
     }
 
     private companion object {
-        const val CACHE_SCHEMA = 2
-        /** A lyric may outlast its recording's metadata slightly (fade-out / trailing marker). */
-        const val DURATION_SLACK_MS = 45_000L
+        // v3: bounded open-ended LRC lines by the recording duration before caching them.
+        const val CACHE_SCHEMA = 3
     }
 }

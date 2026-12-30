@@ -78,6 +78,7 @@ import btm.m.auraplayer.data.HomeSidebarConfig
 import btm.m.auraplayer.data.ListenTimeSlot
 import btm.m.auraplayer.data.ListeningArchiveSnapshot
 import btm.m.auraplayer.data.ListeningMbtiResult
+import btm.m.auraplayer.data.highResArtworkUrl
 import btm.m.auraplayer.ui.player.neutralSheetMaterial
 import btm.m.auraplayer.ui.player.sheetForeground
 import coil3.SingletonImageLoader
@@ -278,9 +279,10 @@ internal fun ListeningPosterSheet(
             val resultMap = LinkedHashMap<String, ImageBitmap>(artworkUrls.size)
             for (url in artworkUrls) {
                 val bmp = runCatching {
+                    // 海报按导出分辨率原生绘制，预览/导出共用 1024px 高清封面，避免 4K 导出时缩略图发糊。
                     val req = ImageRequest.Builder(context)
-                        .data(url)
-                        .size(320)
+                        .data(highResArtworkUrl(url, 1024))
+                        .size(1024)
                         .allowHardware(false)
                         .build()
                     (loader.execute(req) as? SuccessResult)?.image?.toBitmap()?.asImageBitmap()
@@ -410,22 +412,21 @@ internal fun ListeningPosterSheet(
             ) {
                 PosterVirtualPreviewHost(
                     posterLayer = posterLayer,
+                    renderWidthPx = selectedQuality.width,
+                    renderHeightPx = selectedQuality.height,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    val canvasDensity = LocalDensity.current
-                    CompositionLocalProvider(LocalDensity provides Density(canvasDensity.density, fontScale = 1f)) {
-                        ListeningArchivePosterCanvas(
-                            snapshot = snapshot,
-                            config = config,
-                            selectedSections = selectedSections,
-                            periodLabel = periodLabel,
-                            sourcesSummary = sourcesSummary,
-                            mbti = mbti,
-                            avatarBitmap = loadedImages[avatarUri],
-                            displayName = safeDisplayName,
-                            artworkMap = loadedImages,
-                        )
-                    }
+                    ListeningArchivePosterCanvas(
+                        snapshot = snapshot,
+                        config = config,
+                        selectedSections = selectedSections,
+                        periodLabel = periodLabel,
+                        sourcesSummary = sourcesSummary,
+                        mbti = mbti,
+                        avatarBitmap = loadedImages[avatarUri],
+                        displayName = safeDisplayName,
+                        artworkMap = loadedImages,
+                    )
                 }
             }
 
@@ -530,33 +531,42 @@ internal fun ListeningPosterSheet(
 }
 
 /**
- * Measures the poster content at a fixed 9:16 virtual canvas (360dp x 640dp), records it at full
- * native resolution into [posterLayer], and scales it visually to fit the sheet preview container.
+ * Measures the poster content on a fixed 9:16 virtual canvas (360dp x 640dp), but lays it out
+ * with a render density that maps 360dp to the chosen export width. This makes
+ * [GraphicsLayer.record] capture vector text, borders and artwork at native export resolution
+ * instead of recording at device density and upscaling the bitmap afterwards.
  */
 @Composable
 internal fun PosterVirtualPreviewHost(
     posterLayer: GraphicsLayer,
     modifier: Modifier = Modifier,
+    renderWidthPx: Int = with(LocalDensity.current) { POSTER_VIRTUAL_WIDTH_DP.dp.roundToPx() }.coerceAtLeast(1),
+    renderHeightPx: Int = with(LocalDensity.current) { POSTER_VIRTUAL_HEIGHT_DP.dp.roundToPx() }.coerceAtLeast(1),
     content: @Composable () -> Unit,
 ) {
-    val density = LocalDensity.current
-    val virtualWidthPx = with(density) { POSTER_VIRTUAL_WIDTH_DP.dp.roundToPx() }.coerceAtLeast(1)
-    val virtualHeightPx = with(density) { POSTER_VIRTUAL_HEIGHT_DP.dp.roundToPx() }.coerceAtLeast(1)
+    val virtualWidthPx = renderWidthPx.coerceAtLeast(1)
+    val virtualHeightPx = renderHeightPx.coerceAtLeast(1)
+    val renderDensity = Density(
+        density = virtualWidthPx.toFloat() / POSTER_VIRTUAL_WIDTH_DP,
+        fontScale = 1f,
+    )
 
     Layout(
         modifier = modifier,
         content = {
-            Box(
-                modifier = Modifier
-                    .size(POSTER_VIRTUAL_WIDTH_DP.dp, POSTER_VIRTUAL_HEIGHT_DP.dp)
-                    .drawWithContent {
-                        posterLayer.record {
-                            this@drawWithContent.drawContent()
-                        }
-                        drawLayer(posterLayer)
-                    },
-            ) {
-                content()
+            CompositionLocalProvider(LocalDensity provides renderDensity) {
+                Box(
+                    modifier = Modifier
+                        .size(POSTER_VIRTUAL_WIDTH_DP.dp, POSTER_VIRTUAL_HEIGHT_DP.dp)
+                        .drawWithContent {
+                            posterLayer.record {
+                                this@drawWithContent.drawContent()
+                            }
+                            drawLayer(posterLayer)
+                        },
+                ) {
+                    content()
+                }
             }
         },
     ) { measurables, constraints ->
@@ -762,7 +772,14 @@ private fun Modifier.posterCardSurface(palette: SidebarPosterPalette): Modifier 
     val shape = RoundedCornerShape(palette.cardCorner)
     val base = this
         .clip(shape)
-        .background(palette.cardBg, shape)
+        .background(
+            Brush.verticalGradient(
+                0f to palette.cardBgElevated.copy(alpha = palette.cardBgElevated.alpha * 0.92f),
+                0.55f to palette.cardBg,
+                1f to palette.cardBg.copy(alpha = palette.cardBg.alpha * 0.82f),
+            ),
+            shape,
+        )
     return if (palette.showBorder) {
         if (palette.advancedMaterial) {
             base.border(

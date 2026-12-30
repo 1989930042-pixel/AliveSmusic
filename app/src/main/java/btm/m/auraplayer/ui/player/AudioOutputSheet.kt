@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.highlight.Highlight
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.runtime.SideEffect
+import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.DialogLayout
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -11,17 +18,32 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,21 +54,47 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import btm.m.auraplayer.playback.AudioOutputRouting
+import btm.m.auraplayer.ui.AppUiStyle
+import btm.m.auraplayer.ui.AuraMotion
+import btm.m.auraplayer.ui.LocalAppUiStyle
+import btm.m.auraplayer.ui.LocalAdvancedMaterialEnabled
+import btm.m.auraplayer.ui.LocalReduceMotion
+import btm.m.auraplayer.ui.LocalSeamlessLiteChrome
+import btm.m.auraplayer.ui.drawLiquidGlassBackdrop
+import btm.m.auraplayer.ui.usesSolidGlass
+import btm.m.auraplayer.ui.aliveCornerRadiusPx
+import btm.m.auraplayer.ui.navigation.alive.aliveSurface
+import btm.m.auraplayer.ui.navigation.alive.rememberAliveMaterial
 import btm.m.auraplayer.ui.performAuraConfirm
+import btm.m.auraplayer.ui.rememberActiveExpressiveScheme
+import btm.m.auraplayer.ui.rememberActiveOneUiPalette
+import btm.m.auraplayer.ui.seamlessBackdropDimAlpha
+import btm.m.auraplayer.ui.sharedAliveGlass
 import btm.m.auraplayer.ui.tr
 import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -214,9 +262,10 @@ internal fun rememberActiveAudioOutputName(refreshKey: Any?): String {
 }
 
 @Composable
-internal fun AudioOutputSheet(show: Boolean, backdrop: Backdrop?, dismiss: () -> Unit) {
+internal fun AudioOutputSheet(show: Boolean, backdrop: Backdrop?, anchorBounds: Rect? = null, dismiss: () -> Unit) {
     val context = LocalContext.current
-    val foreground = sheetForeground()
+    // 面板固定为白色半透明毛玻璃，前景统一用深色，避免深色主题下白字落在白玻璃上。
+    val foreground = Color(0xFF17161C)
     val haptics = LocalHapticFeedback.current
     var refreshTick by remember { mutableIntStateOf(0) }
     val devices = rememberAudioOutputDevices(active = show, refreshKey = refreshTick)
@@ -252,14 +301,13 @@ internal fun AudioOutputSheet(show: Boolean, backdrop: Backdrop?, dismiss: () ->
             Toast.LENGTH_SHORT,
         ).show()
     }
-    OverlayBottomSheet(
+    AudioOutputMorphPopup(
         show = show,
+        anchorBounds = anchorBounds,
+        backdrop = backdrop,
         title = tr("audio_output", "音频输出"),
-        onDismissRequest = dismiss,
-        modifier = Modifier.neutralSheetMaterial(backdrop),
-        backgroundColor = Color.Transparent,
-        insideMargin = DpSize(0.dp, 0.dp),
-        dragHandleColor = foreground.copy(alpha = .45f),
+        foreground = foreground,
+        onDismiss = dismiss,
     ) {
         Column(
             Modifier
@@ -370,3 +418,202 @@ internal fun AudioOutputSheet(show: Boolean, backdrop: Backdrop?, dismiss: () ->
         }
     }
 }
+
+/**
+ * 音频输出面板：从“音频输出”操作项窗口位置原地展开 / 收回，而不是整屏底部弹层。
+ * 锚点缺失（如外部调用）时从屏幕中下部自然放大出现；弹层圆角 28dp，内部贴近边缘做同心圆角。
+ * 通过根 Scaffold 同树 DialogLayout 承载，使面板能够像其它浮层一样实时采样播放页背景接入 Alive 材质。
+ */
+@Composable
+internal fun AudioOutputMorphPopup(
+    show: Boolean,
+    anchorBounds: Rect?,
+    backdrop: Backdrop?,
+    title: String,
+    foreground: Color,
+    onDismiss: () -> Unit,
+    seamlessEnabled: Boolean = false,
+    seamlessSpeed: Float = 1f,
+    seamlessDim: Float = 0.32f,
+    seamlessTilt: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    var rendered by remember { mutableStateOf(show) }
+    var surfacePlaced by remember { mutableStateOf(false) }
+    var sheetSize by remember { mutableStateOf(IntSize.Zero) }
+    val progress = remember { Animatable(0f) }
+    val reduced = LocalReduceMotion.current || AuraMotion.reduced
+    val landingHaptics = LocalHapticFeedback.current
+    val speed = seamlessSpeed.coerceIn(0.5f, 2f)
+    val useSeamless = seamlessEnabled && !reduced
+    LaunchedEffect(show) {
+        if (show) {
+            rendered = true
+            // 收起动画还没结束就再次打开时，面板仍在树上，直接重新播放；
+            // 否则等新的面板完成首次布局。
+            surfacePlaced = sheetSize.height > 0
+            progress.snapTo(0f)
+        } else if (rendered) {
+            if (reduced) {
+                progress.snapTo(0f)
+                rendered = false
+                surfacePlaced = false
+                sheetSize = IntSize.Zero
+            } else {
+                val closeSpec = if (useSeamless) {
+                    AuraMotion.seamlessClose(speed)
+                } else {
+                    tween(180, easing = FastOutSlowInEasing)
+                }
+                progress.animateTo(0f, closeSpec)
+                rendered = false
+                surfacePlaced = false
+                sheetSize = IntSize.Zero
+            }
+        }
+    }
+    // 同样等毛玻璃面板完成首次布局再启动从锚点展开的 morph，
+    // 避免首次材质初始化吃掉整段动画，看起来像「直接出现」。
+    LaunchedEffect(show, surfacePlaced) {
+        if (show && surfacePlaced && rendered) {
+            if (reduced) {
+                progress.snapTo(1f)
+            } else {
+                progress.snapTo(0f)
+                if (useSeamless) {
+                    // 一起听胶囊到弹窗：复用一镜展开的 0.94/340 弹簧，落地给一次轻微确认触感。
+                    progress.animateTo(1f, AuraMotion.seamlessOpen(speed))
+                    landingHaptics.performAuraConfirm()
+                } else {
+                    progress.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 430f))
+                }
+            }
+        }
+    }
+    if (!rendered) return
+
+    val surfaceColor = when (LocalAppUiStyle.current) {
+        AppUiStyle.ONE -> Color(rememberActiveOneUiPalette().card)
+        AppUiStyle.MATERIAL -> rememberActiveExpressiveScheme().surfaceContainerHigh
+        AppUiStyle.HYPER -> MiuixTheme.colorScheme.surfaceContainer
+    }
+    val borderColor = foreground.copy(alpha = 0.10f)
+    val visibleState = remember { mutableStateOf(false) }
+    SideEffect { visibleState.value = rendered }
+    BackHandler { onDismiss() }
+    val liteChrome = LocalSeamlessLiteChrome.current
+    val seamlessAnimating = useSeamless && progress.value < 0.999f
+
+    CompositionLocalProvider(LocalSeamlessLiteChrome provides (liteChrome || seamlessAnimating)) {
+    DialogLayout(
+        visible = visibleState,
+        enableWindowDim = false,
+        enterTransition = EnterTransition.None,
+        exitTransition = ExitTransition.None,
+        enableAutoLargeScreen = false,
+        renderInRootScaffold = true,
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val density = LocalDensity.current
+            val screenW = constraints.maxWidth.toFloat()
+            val screenH = constraints.maxHeight.toFloat()
+            val margin = with(density) { 16.dp.toPx() }
+            val surfaceWidth = (screenW - margin * 2f).coerceAtMost(with(density) { 460.dp.toPx() })
+            val maxSheetHeight = with(density) { (screenH - 72.dp.toPx()).coerceAtLeast(240.dp.toPx()).toDp() }
+            val finalLeft = (screenW - surfaceWidth) / 2f
+            val finalTop = with(density) { ((screenH - sheetSize.height) / 2f - 12.dp.toPx()).coerceAtLeast(24.dp.toPx()) }
+            val anchor = anchorBounds?.takeIf { it.width > 1f && it.height > 1f }
+                ?: Rect(screenW / 2f, screenH * 0.62f, screenW / 2f, screenH * 0.62f + 1f)
+            val p = progress.value.coerceIn(0f, 1f)
+            val finalCx = finalLeft + surfaceWidth / 2f
+            val finalCy = finalTop + sheetSize.height / 2f
+            val anchorCx = anchor.left + anchor.width / 2f
+            val anchorCy = anchor.top + anchor.height / 2f
+            val scaleX = if (sheetSize.width > 0) {
+                lerpFloat(anchor.width / sheetSize.width.toFloat(), 1f, p).coerceIn(0.08f, 1f)
+            } else 1f
+            val scaleY = if (sheetSize.height > 0) {
+                lerpFloat(anchor.height / sheetSize.height.toFloat(), 1f, p).coerceIn(0.06f, 1f)
+            } else 1f
+            val cornerPx = lerpFloat(
+                minOf(anchor.height / 2f, with(density) { 24.dp.toPx() }),
+                with(density) { 28.dp.toPx() },
+                p,
+            )
+            val cornerDp = with(density) { cornerPx.toDp() }
+            val shape = RoundedCornerShape(cornerDp)
+            // 音频输出面板与「更多」面板同款：共享白色半透明毛玻璃，
+            // 模糊/高光/白底不透明度/阴影跟随设置-Alive 材质自定义。
+            val isAlive = backdrop != null && LocalAdvancedMaterialEnabled.current &&
+                isRuntimeShaderSupported() && !liteChrome && !seamlessAnimating
+            val materialModifier = Modifier.sharedAliveGlass(backdrop, shape)
+            val backdropAlpha = if (useSeamless) {
+                seamlessBackdropDimAlpha(p, seamlessDim)
+            } else {
+                p * 0.34f
+            }
+
+            // 背景遮罩跟随进度渐暗，点击空白处收起。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = backdropAlpha }
+                    .background(Color.Black)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    ),
+            )
+            Box(
+                Modifier
+                    .offset { IntOffset(finalLeft.roundToInt(), finalTop.roundToInt()) }
+                    .width(with(density) { surfaceWidth.toDp() })
+                    .heightIn(max = maxSheetHeight)
+                    .graphicsLayer {
+                        alpha = (p * 2.2f).coerceIn(0f, 1f)
+                        translationX = (anchorCx - finalCx) * (1f - p)
+                        translationY = (anchorCy - finalCy) * (1f - p)
+                        this.scaleX = scaleX
+                        this.scaleY = scaleY
+                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                        if (useSeamless && seamlessTilt && p > 0.001f && p < 0.999f) {
+                            val envelope = kotlin.math.sin(kotlin.math.PI * p).toFloat().coerceIn(0f, 1f)
+                            rotationX = ((if (anchorCy < finalCy) 1f else -1f) * 3.2f * envelope).coerceIn(-5f, 5f)
+                            rotationY = ((if (anchorCx < finalCx) -1f else 1f) * 4.2f * envelope).coerceIn(-7.5f, 7.5f)
+                            cameraDistance = 8.5f * density.density
+                        }
+                        if (!isAlive) {
+                            this.shape = shape
+                            shadowElevation = 20.dp.toPx() * p
+                        }
+                    },
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(materialModifier)
+                        .onSizeChanged {
+                            sheetSize = it
+                            if (it.height > 0 && !surfacePlaced) surfacePlaced = true
+                        },
+                ) {
+                    Column(Modifier.fillMaxWidth().clip(shape)) {
+                        Text(
+                            text = title,
+                            color = foreground,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp),
+                        )
+                        content()
+                    }
+                }
+            }
+        }
+    }
+    }
+}
+
+private fun lerpFloat(start: Float, end: Float, fraction: Float): Float =
+    start + (end - start) * fraction.coerceIn(0f, 1f)

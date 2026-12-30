@@ -187,6 +187,9 @@ internal fun Modifier.hyperGlassSurface(
     alpha: Float = 1f,
 ): Modifier {
     aliveAwareGlassSurface(backdrop, shape, fill, this)?.let { return it }
+    // 一镜展开期间目标页内的玻璃统一用静态表面，落地后再错峰恢复实时采样；
+    // 底栏不在 SeamlessPageFrame 的 CompositionLocal 范围内，仍保持实时玻璃采样。
+    if (LocalSeamlessLiteChrome.current) return background(fill, shape)
     val source = if (backdrop != null && LocalAdvancedMaterialEnabled.current && isRuntimeShaderSupported()) {
         remember(backdrop) { MiuixBackdropSource(backdrop) }
     } else null
@@ -213,6 +216,7 @@ internal fun Modifier.miuixHyperGlassSurface(
         }
     }
     if (usesSolidGlass()) return background(fill.copy(alpha = 1f), shape)
+    if (LocalSeamlessLiteChrome.current) return background(fill.copy(alpha = 1f), shape)
     if (!LocalAdvancedMaterialEnabled.current || backdrop == null || !isRuntimeShaderSupported()) {
         return background(fill.copy(alpha = alpha), shape)
     }
@@ -240,6 +244,14 @@ internal fun Modifier.drawAppGlassBackdrop(
     onDrawSurface: (DrawScope.() -> Unit)? = null,
 ): Modifier {
     val aliveSettings = rememberAliveMaterialSettings()
+    // 一镜展开期间目标页内的 Alive 表面改画静态表面：页面本身已经在离屏纹理里，
+    // 再叠实时 backdrop 采样只会重复消耗，落地后由 LocalSeamlessLiteChrome 解除恢复。
+    if (LocalSeamlessLiteChrome.current) {
+        val staticOutline = shape()
+        return background(MiuixTheme.colorScheme.surfaceContainer, staticOutline)
+            .clip(staticOutline)
+            .drawBehind { onDrawSurface?.invoke(this) }
+    }
     if (usesAliveGlass()) {
         val aliveOutline = shape()
         val density = androidx.compose.ui.platform.LocalDensity.current
@@ -287,6 +299,12 @@ internal fun Modifier.drawAppGlassPlainBackdrop(
     onDrawSurface: DrawScope.() -> Unit,
 ): Modifier {
     val aliveSettings = rememberAliveMaterialSettings()
+    if (LocalSeamlessLiteChrome.current) {
+        val staticOutline = shape()
+        return background(MiuixTheme.colorScheme.surfaceContainer, staticOutline)
+            .clip(staticOutline)
+            .drawBehind(onDrawSurface)
+    }
     if (usesAliveGlass()) {
         val aliveOutline = shape()
         val density = androidx.compose.ui.platform.LocalDensity.current

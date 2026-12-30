@@ -45,7 +45,7 @@ internal val UI_SCALE_PERCENT_HUNDREDTHS_RANGE = 4_000..20_000
 internal val SEAMLESS_SPEED_RANGE = 0.5f..2.0f
 internal val SEAMLESS_DIM_RANGE = 0f..0.6f
 internal const val DEFAULT_SEAMLESS_DIM = 0.32f
-internal val SEAMLESS_BACKDROP_BLUR_RANGE = 0f..1f
+internal val SEAMLESS_BACKDROP_BLUR_RANGE = 0f..2f
 internal const val DEFAULT_SEAMLESS_BACKDROP_BLUR = 1f
 internal const val DEFAULT_UI_SCALE_PERCENT = 100
 internal val LOCAL_BANNER_HEIGHT_DP_RANGE = 80..360
@@ -123,18 +123,25 @@ data class SearchSettingsConfig(
     internal val fullScreenBlurScale: Float get() = 1f + fullScreenBlurPercent / 100f
 
     internal fun categories(scope: SearchContentScope, cloudSource: String): List<SearchCategory> {
-        val aggregate = scope == SearchContentScope.CLOUD && cloudSource == CLOUD_SEARCH_SOURCE_ALL
-        val bilibili = cloudSource == PROVIDER_BILIBILI
-        val netease = scope == SearchContentScope.CLOUD && cloudSource != PROVIDER_QQ &&
-            cloudSource != PROVIDER_KUGOU && !bilibili && !aggregate
+        val cloud = scope == SearchContentScope.CLOUD
+        val aggregate = cloud && cloudSource == CLOUD_SEARCH_SOURCE_ALL
+        val bilibili = cloud && cloudSource == PROVIDER_BILIBILI
+        // 汽水 / 波点 / 酷我搜索当前只提供单曲命中；不能再把它们当网易云展示专辑/歌手/歌词/声音/播客，
+        // 否则用户切到这些筛选后必然空列表。
+        val songOnly = cloud && (aggregate || cloudSource == PROVIDER_SODA ||
+            cloudSource == PROVIDER_BODIAN || cloudSource == PROVIDER_KUWO)
+        val netease = cloud && cloudSource != PROVIDER_QQ && cloudSource != PROVIDER_KUGOU &&
+            cloudSource != PROVIDER_BILIBILI && cloudSource != CLOUD_SEARCH_SOURCE_ALL &&
+            cloudSource != PROVIDER_SODA && cloudSource != PROVIDER_BODIAN && cloudSource != PROVIDER_KUWO
         return SearchCategory.entries.filter { category ->
-            if (aggregate) {
-                category == SearchCategory.ALL || category == SearchCategory.SONG
-            } else when (category) {
-                SearchCategory.LYRICS -> searchLyrics && !bilibili
-                SearchCategory.VOICE, SearchCategory.BLOG -> netease
-                SearchCategory.ALBUM, SearchCategory.ARTIST -> !bilibili
-                else -> true
+            when (category) {
+                SearchCategory.ALL, SearchCategory.SONG -> true
+                else -> if (songOnly) false else when (category) {
+                    SearchCategory.LYRICS -> searchLyrics && !bilibili
+                    SearchCategory.VOICE, SearchCategory.BLOG -> netease
+                    SearchCategory.ALBUM, SearchCategory.ARTIST -> !bilibili
+                    else -> true
+                }
             }
         }
     }
@@ -284,7 +291,7 @@ enum class HomeBannerTarget(val imagePrefix: String) {
     KUWO("kuwo-banner");
 }
 
-/** 首页音源对应的用户卡/横幅目标；B 站与扩展音源只支持「彻底隐藏首页用户卡」。 */
+/** 首页音源对应的用户卡/横幅目标；扩展音源与酷狗等一样支持独立横幅与隐藏用户卡。 */
 internal fun homeBannerTargetFor(provider: String?): HomeBannerTarget = when (provider) {
     "netease" -> HomeBannerTarget.NETEASE
     PROVIDER_QQ -> HomeBannerTarget.QQ
@@ -300,6 +307,26 @@ enum class HomeSectionTarget {
     NETEASE,
     QQ,
     KUGOU,
+    SODA,
+    BODIAN,
+    KUWO;
+
+    val isExtra: Boolean get() = this == SODA || this == BODIAN || this == KUWO
+}
+
+/** 扩展音源的首页分区 ID：`song:<sectionId>` 与 `playlist:<sectionId>`，标题由首页数据实时提供。 */
+internal fun homeSectionTargetForProvider(provider: String): HomeSectionTarget = when (provider) {
+    PROVIDER_SODA -> HomeSectionTarget.SODA
+    PROVIDER_BODIAN -> HomeSectionTarget.BODIAN
+    PROVIDER_KUWO -> HomeSectionTarget.KUWO
+    else -> HomeSectionTarget.KUGOU
+}
+
+internal fun homeSectionProvider(target: HomeSectionTarget): String = when (target) {
+    HomeSectionTarget.SODA -> PROVIDER_SODA
+    HomeSectionTarget.BODIAN -> PROVIDER_BODIAN
+    HomeSectionTarget.KUWO -> PROVIDER_KUWO
+    else -> ""
 }
 
 /** 媒体通知左右两个自定义按钮可执行的动作。 */
@@ -356,6 +383,7 @@ internal fun defaultHomeSectionOrder(target: HomeSectionTarget): List<String> = 
     HomeSectionTarget.NETEASE -> NETEASE_HOME_SECTION_IDS
     HomeSectionTarget.QQ -> QQ_HOME_SECTION_IDS
     HomeSectionTarget.KUGOU -> KUGOU_HOME_SECTION_IDS
+    HomeSectionTarget.SODA, HomeSectionTarget.BODIAN, HomeSectionTarget.KUWO -> emptyList()
 }
 
 /** 首页 3D CoverFlow 按分区独立开关；只给真正以横滑卡片展示歌曲/歌单的分区提供开关。 */
@@ -363,6 +391,8 @@ internal fun homeSectionSupportsCoverflow(target: HomeSectionTarget, sectionId: 
     HomeSectionTarget.NETEASE -> sectionId == "singles" || sectionId == "recommend"
     HomeSectionTarget.QQ -> sectionId == "singles" || sectionId == "playlists"
     HomeSectionTarget.KUGOU -> sectionId == "daily_radar" || sectionId == "singles" || sectionId == "playlists"
+    HomeSectionTarget.SODA, HomeSectionTarget.BODIAN, HomeSectionTarget.KUWO ->
+        sectionId.startsWith("song:") || sectionId.startsWith("playlist:")
 }
 
 internal fun homeCoverflowKey(target: HomeSectionTarget, sectionId: String): String =
@@ -378,6 +408,7 @@ internal val DEFAULT_HOME_COVERFLOW_SECTIONS: Set<String> = buildSet {
                 add(homeCoverflowKey(target, "singles"))
                 add(homeCoverflowKey(target, "playlists"))
             }
+            HomeSectionTarget.SODA, HomeSectionTarget.BODIAN, HomeSectionTarget.KUWO -> Unit
         }
     }
 }
@@ -386,8 +417,21 @@ data class HomeSectionLayoutConfig(
     val order: List<String> = emptyList(),
     val hidden: Set<String> = emptySet(),
 ) {
-    fun normalized(target: HomeSectionTarget): HomeSectionLayoutConfig {
-        val defaults = defaultHomeSectionOrder(target)
+    /**
+     * 三家首页有固定分区表；扩展音源的分区由首页接口动态返回，调用方需传入当前可用分区 ID。
+     * 扩展音源在首页尚未加载（未提供 availableIds）时原样保留已存的顺序和隐藏集合，避免刷新前被清空。
+     */
+    fun normalized(
+        target: HomeSectionTarget,
+        availableIds: List<String>? = null,
+    ): HomeSectionLayoutConfig {
+        val defaults = availableIds ?: defaultHomeSectionOrder(target)
+        if (target.isExtra && availableIds == null && defaults.isEmpty()) {
+            return HomeSectionLayoutConfig(
+                order = order.distinct(),
+                hidden = hidden.toSet(),
+            )
+        }
         val valid = defaults.toSet()
         val seen = LinkedHashSet<String>(defaults.size)
         if (target == HomeSectionTarget.QQ && "daily_radar" !in order) seen.add("daily_radar")
@@ -546,12 +590,24 @@ data class Appearance(
     val seamlessDim: Float = DEFAULT_SEAMLESS_DIM,
     /** 一镜展开 3D 透视倾斜。 */
     val seamlessTilt: Boolean = true,
-    /** 一镜展开/收起与迷你播放器展开时的背景模糊程度（0=关闭，1=100%）。 */
+    /** 一镜展开并行接管：第二条触发时第一条从当前进度反向收回、第二条优先展开，允许并行收尾。 */
+    val seamlessParallelTakeover: Boolean = true,
+    /** 私人 FM 玻璃舞台样式（Sonify 风格）；关闭恢复旧版渐变卡片。 */
+    val personalFmGlassStage: Boolean = true,
+    /** 一镜展开/收起与迷你播放器展开时的背景模糊程度（0=关闭，1=100%，2=200%）。 */
     val seamlessBackdropBlur: Float = DEFAULT_SEAMLESS_BACKDROP_BLUR,
     /** 仅一镜转场期间使用高刷，其余时间把窗口刷新率限制为 60Hz（省电）。 */
     val limitIdleRefresh60: Boolean = false,
+    /** 解除应用内所有帧率限制：关闭其余限帧开关，页面/转场/播放器跟随屏幕最高刷新率运行。 */
+    val unlockAllFrameRateLimits: Boolean = false,
     /** 应用内「减少动效」：关闭或简化非必要转场、列表揭示与视差。 */
     val reduceMotion: Boolean = false,
+    /** 全局触感强度档位；DEFAULT 透传平台，OFF 静默。 */
+    val hapticStrength: HapticStrength = HapticStrength.DEFAULT,
+    /** 自定义触感强度（十倍率，1..30 = 0.1x..3x）。 */
+    val customHapticStrengthTenths: Int = DEFAULT_HAPTIC_STRENGTH_TENTHS,
+    /** 普通卡片/封面使用 60% 连续平滑圆角；关闭恢复标准圆角。 */
+    val smoothCornerCards: Boolean = true,
     val theme: String = "system",
     val uiStyle: String = "hyper",
     val colorExtractionMode: ColorExtractionMode = ColorExtractionMode.OFF,
@@ -568,6 +624,8 @@ data class Appearance(
     val homeContent: String = "kugou",
     /** 首页 3D CoverFlow 按分区独立开关（值为 homeCoverflowKey(target, sectionId)）；关闭的分区恢复普通横滑。 */
     val homeCoverflowSections: Set<String> = DEFAULT_HOME_COVERFLOW_SECTIONS,
+    /** 扩展音源动态分区的 CoverFlow 默认开启；这里记录用户主动关闭的 key。 */
+    val homeCoverflowDisabledSections: Set<String> = emptySet(),
     val whitelist: Boolean = false,
     val durationFilter: Boolean = false,
     val minimumSeconds: Int = 0,
@@ -591,6 +649,9 @@ data class Appearance(
     /** 只展示酷狗概念版，隐藏网易云与 QQ 音乐入口。 */
     val kugouOnly: Boolean = false,
     val kugouShowVipBadge: Boolean = false,
+    val sodaShowVipBadge: Boolean = false,
+    val bodianShowVipBadge: Boolean = false,
+    val kuwoShowVipBadge: Boolean = false,
     val cloudShowVipLevel: Boolean = false,
     val localAvatarPath: String = "",
     val localUserName: String = "",
@@ -608,11 +669,17 @@ data class Appearance(
     val neteaseBannerConfig: HomeBannerConfig = HomeBannerConfig(),
     val qqBannerConfig: HomeBannerConfig = HomeBannerConfig(),
     val kugouBannerConfig: HomeBannerConfig = HomeBannerConfig(),
+    val sodaBannerConfig: HomeBannerConfig = HomeBannerConfig(),
+    val bodianBannerConfig: HomeBannerConfig = HomeBannerConfig(),
+    val kuwoBannerConfig: HomeBannerConfig = HomeBannerConfig(),
     /** 开启「彻底隐藏首页用户卡」的目标：隐藏对应首页的头像/用户名/签名/横幅并让排序分区顺位上移。 */
     val hiddenHomeUserCardTargets: Set<HomeBannerTarget> = emptySet(),
     val neteaseHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig().normalized(HomeSectionTarget.NETEASE),
     val qqHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig().normalized(HomeSectionTarget.QQ),
     val kugouHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig().normalized(HomeSectionTarget.KUGOU),
+    val sodaHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig(),
+    val bodianHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig(),
+    val kuwoHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig(),
     val homeSidebar: HomeSidebarConfig = HomeSidebarConfig(),
     val search: SearchSettingsConfig = SearchSettingsConfig(),
     val bottomNavigationTabs: Set<BottomNavigationTab> = BottomNavigationTab.defaults,
@@ -682,7 +749,10 @@ data class Appearance(
         HomeBannerTarget.NETEASE -> neteaseBannerConfig
         HomeBannerTarget.QQ -> qqBannerConfig
         HomeBannerTarget.KUGOU -> kugouBannerConfig
-        else -> HomeBannerConfig()
+        HomeBannerTarget.SODA -> sodaBannerConfig
+        HomeBannerTarget.BODIAN -> bodianBannerConfig
+        HomeBannerTarget.KUWO -> kuwoBannerConfig
+        HomeBannerTarget.BILIBILI -> HomeBannerConfig()
     }
 
     fun withBannerConfig(
@@ -710,7 +780,19 @@ data class Appearance(
             val next = transform(kugouBannerConfig)
             copy(kugouBannerConfig = next.copy(styleConfigs = next.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() }))
         }
-        else -> this
+        HomeBannerTarget.SODA -> {
+            val next = transform(sodaBannerConfig)
+            copy(sodaBannerConfig = next.copy(styleConfigs = next.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() }))
+        }
+        HomeBannerTarget.BODIAN -> {
+            val next = transform(bodianBannerConfig)
+            copy(bodianBannerConfig = next.copy(styleConfigs = next.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() }))
+        }
+        HomeBannerTarget.KUWO -> {
+            val next = transform(kuwoBannerConfig)
+            copy(kuwoBannerConfig = next.copy(styleConfigs = next.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() }))
+        }
+        HomeBannerTarget.BILIBILI -> this
     }
 
     fun hidesHomeUserCard(target: HomeBannerTarget): Boolean = target in hiddenHomeUserCardTargets
@@ -719,6 +801,9 @@ data class Appearance(
         HomeSectionTarget.NETEASE -> neteaseHomeLayout.normalized(HomeSectionTarget.NETEASE)
         HomeSectionTarget.QQ -> qqHomeLayout.normalized(HomeSectionTarget.QQ)
         HomeSectionTarget.KUGOU -> kugouHomeLayout.normalized(HomeSectionTarget.KUGOU)
+        HomeSectionTarget.SODA -> sodaHomeLayout.normalized(HomeSectionTarget.SODA)
+        HomeSectionTarget.BODIAN -> bodianHomeLayout.normalized(HomeSectionTarget.BODIAN)
+        HomeSectionTarget.KUWO -> kuwoHomeLayout.normalized(HomeSectionTarget.KUWO)
     }
 
     fun withHomeLayout(
@@ -734,6 +819,14 @@ data class Appearance(
         HomeSectionTarget.KUGOU -> copy(
             kugouHomeLayout = transform(homeLayout(HomeSectionTarget.KUGOU)).normalized(HomeSectionTarget.KUGOU),
         )
+        HomeSectionTarget.SODA -> copy(sodaHomeLayout = transform(homeLayout(HomeSectionTarget.SODA)).normalized(HomeSectionTarget.SODA))
+        HomeSectionTarget.BODIAN -> copy(bodianHomeLayout = transform(homeLayout(HomeSectionTarget.BODIAN)).normalized(HomeSectionTarget.BODIAN))
+        HomeSectionTarget.KUWO -> copy(kuwoHomeLayout = transform(homeLayout(HomeSectionTarget.KUWO)).normalized(HomeSectionTarget.KUWO))
+    }
+
+    fun isHomeCoverflowEnabled(target: HomeSectionTarget, sectionId: String): Boolean {
+        val key = homeCoverflowKey(target, sectionId)
+        return if (target.isExtra) key !in homeCoverflowDisabledSections else key in homeCoverflowSections
     }
 }
 
@@ -785,6 +878,8 @@ class AuraSettings(context: Context) {
             seamlessSpeed = prefs.getFloat("seamlessSpeed", 1f).coerceIn(SEAMLESS_SPEED_RANGE),
             seamlessDim = prefs.getFloat("seamlessDim", DEFAULT_SEAMLESS_DIM).coerceIn(SEAMLESS_DIM_RANGE),
             seamlessTilt = prefs.getBoolean("seamlessTilt", true),
+            seamlessParallelTakeover = prefs.getBoolean("seamlessParallelTakeover", true),
+            personalFmGlassStage = prefs.getBoolean("personalFmGlassStage", true),
             seamlessBackdropBlur = run {
                 val legacy = prefs.getBoolean("seamlessBackdropBlur", true)
                 val scale = if (prefs.contains("seamlessBackdropBlurScale")) {
@@ -793,7 +888,14 @@ class AuraSettings(context: Context) {
                 scale.coerceIn(SEAMLESS_BACKDROP_BLUR_RANGE)
             },
             limitIdleRefresh60 = prefs.getBoolean("limitIdleRefresh60", false),
+            unlockAllFrameRateLimits = prefs.getBoolean("unlockAllFrameRateLimits", false),
             reduceMotion = prefs.getBoolean("reduceMotion", false),
+            hapticStrength = HapticStrength.fromPreference(prefs.getString("hapticStrength", null)),
+            customHapticStrengthTenths = prefs.getInt(
+                "customHapticStrengthTenths",
+                DEFAULT_HAPTIC_STRENGTH_TENTHS,
+            ).coerceIn(CUSTOM_HAPTIC_STRENGTH_TENTHS_RANGE),
+            smoothCornerCards = prefs.getBoolean("smoothCornerCards", true),
             theme = prefs.getString("theme", "system")!!,
             uiStyle = normalizeUiStyle(prefs.getString("uiStyle", "hyper")),
             colorExtractionMode = ColorExtractionMode.fromPref(
@@ -810,6 +912,7 @@ class AuraSettings(context: Context) {
             homeContent = normalizeHomeContent(prefs.getString("homeContent", null)),
             homeCoverflowSections = prefs.getStringSet("homeCoverflowSections", null)?.toSet()
                 ?: if (prefs.getBoolean("homeCoverflowEnabled", true)) DEFAULT_HOME_COVERFLOW_SECTIONS else emptySet(),
+            homeCoverflowDisabledSections = prefs.getStringSet("homeCoverflowDisabledSections", emptySet()).orEmpty().toSet(),
             whitelist = prefs.getBoolean("whitelist", false),
             durationFilter = prefs.getBoolean("durationFilter", false),
             minimumSeconds = prefs.getInt("minimumSeconds", 0).coerceIn(SCAN_MINIMUM_SECONDS_RANGE),
@@ -835,6 +938,9 @@ class AuraSettings(context: Context) {
             qqShowVipBadge = prefs.getBoolean("qqShowVipBadge", false),
             kugouOnly = prefs.getBoolean("kugouOnly", true),
             kugouShowVipBadge = prefs.getBoolean("kugouShowVipBadge", false),
+            sodaShowVipBadge = prefs.getBoolean("sodaShowVipBadge", false),
+            bodianShowVipBadge = prefs.getBoolean("bodianShowVipBadge", false),
+            kuwoShowVipBadge = prefs.getBoolean("kuwoShowVipBadge", false),
             cloudShowVipLevel = prefs.getBoolean("cloudShowVipLevel", false),
             localAvatarPath = prefs.getString("localAvatarPath", "").orEmpty(),
             localUserName = prefs.getString("localUserName", "").orEmpty(),
@@ -855,11 +961,17 @@ class AuraSettings(context: Context) {
             neteaseBannerConfig = decodeHomeBannerConfig(prefs.getString("neteaseBannerConfig", null)),
             qqBannerConfig = decodeHomeBannerConfig(prefs.getString("qqBannerConfig", null)),
             kugouBannerConfig = decodeHomeBannerConfig(prefs.getString("kugouBannerConfig", null)),
+            sodaBannerConfig = decodeHomeBannerConfig(prefs.getString("sodaBannerConfig", null)),
+            bodianBannerConfig = decodeHomeBannerConfig(prefs.getString("bodianBannerConfig", null)),
+            kuwoBannerConfig = decodeHomeBannerConfig(prefs.getString("kuwoBannerConfig", null)),
             hiddenHomeUserCardTargets = prefs.getStringSet("hiddenHomeUserCardTargets", null)
                 .orEmpty().mapNotNull { name -> HomeBannerTarget.entries.firstOrNull { it.name == name } }.toSet(),
             neteaseHomeLayout = decodeHomeSectionLayout(prefs.getString("neteaseHomeLayout", null), HomeSectionTarget.NETEASE),
             qqHomeLayout = decodeHomeSectionLayout(prefs.getString("qqHomeLayout", null), HomeSectionTarget.QQ),
             kugouHomeLayout = decodeHomeSectionLayout(prefs.getString("kugouHomeLayout", null), HomeSectionTarget.KUGOU),
+            sodaHomeLayout = decodeHomeSectionLayout(prefs.getString("sodaHomeLayout", null), HomeSectionTarget.SODA),
+            bodianHomeLayout = decodeHomeSectionLayout(prefs.getString("bodianHomeLayout", null), HomeSectionTarget.BODIAN),
+            kuwoHomeLayout = decodeHomeSectionLayout(prefs.getString("kuwoHomeLayout", null), HomeSectionTarget.KUWO),
             homeSidebar = decodeHomeSidebarConfig(prefs.getString("homeSidebarConfig", null)),
             search = decodeSearchSettingsConfig(prefs.getString("searchSettingsConfig", null)),
             bottomNavigationOrder = prefs.getString("bottomNavigationOrder", null).orEmpty()
@@ -957,11 +1069,25 @@ class AuraSettings(context: Context) {
                 kugouBannerConfig = it.kugouBannerConfig.copy(
                     styleConfigs = it.kugouBannerConfig.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() },
                 ),
+                sodaBannerConfig = it.sodaBannerConfig.copy(
+                    styleConfigs = it.sodaBannerConfig.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() },
+                ),
+                bodianBannerConfig = it.bodianBannerConfig.copy(
+                    styleConfigs = it.bodianBannerConfig.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() },
+                ),
+                kuwoBannerConfig = it.kuwoBannerConfig.copy(
+                    styleConfigs = it.kuwoBannerConfig.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() },
+                ),
                 neteaseHomeLayout = it.neteaseHomeLayout.normalized(HomeSectionTarget.NETEASE),
                 qqHomeLayout = it.qqHomeLayout.normalized(HomeSectionTarget.QQ),
                 kugouHomeLayout = it.kugouHomeLayout.normalized(HomeSectionTarget.KUGOU),
+                sodaHomeLayout = it.sodaHomeLayout.normalized(HomeSectionTarget.SODA),
+                bodianHomeLayout = it.bodianHomeLayout.normalized(HomeSectionTarget.BODIAN),
+                kuwoHomeLayout = it.kuwoHomeLayout.normalized(HomeSectionTarget.KUWO),
                 homeSidebar = it.homeSidebar.normalized(),
-                search = it.search.normalized())
+                search = it.search.normalized(),
+                customHapticStrengthTenths = it.customHapticStrengthTenths
+                    .coerceIn(CUSTOM_HAPTIC_STRENGTH_TENTHS_RANGE))
         }
         prefs.edit().putString("navigation", v.navigation).putString("labels", v.labels)
             .putInt("liquidGlassVersion", v.liquidGlassVersion.number)
@@ -980,10 +1106,16 @@ class AuraSettings(context: Context) {
             .putBoolean("seamlessAnimationEnabled", v.seamlessAnimationEnabled)
             .putFloat("seamlessSpeed", v.seamlessSpeed).putFloat("seamlessDim", v.seamlessDim)
             .putBoolean("seamlessTilt", v.seamlessTilt)
+            .putBoolean("seamlessParallelTakeover", v.seamlessParallelTakeover)
+            .putBoolean("personalFmGlassStage", v.personalFmGlassStage)
             .putFloat("seamlessBackdropBlurScale", v.seamlessBackdropBlur)
             .remove("seamlessBackdropBlur")
             .putBoolean("limitIdleRefresh60", v.limitIdleRefresh60)
+            .putBoolean("unlockAllFrameRateLimits", v.unlockAllFrameRateLimits)
             .putBoolean("reduceMotion", v.reduceMotion)
+            .putString("hapticStrength", v.hapticStrength.preferenceValue)
+            .putInt("customHapticStrengthTenths", v.customHapticStrengthTenths)
+            .putBoolean("smoothCornerCards", v.smoothCornerCards)
             .putString("theme", v.theme).putString("uiStyle", v.uiStyle)
             .putString("colorExtractionMode", v.colorExtractionMode.prefValue)
             .putBoolean("monet", v.colorExtractionMode == ColorExtractionMode.MONET)
@@ -995,6 +1127,7 @@ class AuraSettings(context: Context) {
             .putString("language", v.language).putBoolean("whitelist", v.whitelist)
             .putString("homeContent", v.homeContent)
             .putStringSet("homeCoverflowSections", v.homeCoverflowSections.toMutableSet())
+            .putStringSet("homeCoverflowDisabledSections", v.homeCoverflowDisabledSections.toMutableSet())
             .putBoolean("homeCoverflowEnabled", v.homeCoverflowSections.isNotEmpty())
             .putBoolean("durationFilter", v.durationFilter).putInt("minimumSeconds", v.minimumSeconds)
             .putStringSet("blacklist", v.blacklist)
@@ -1027,12 +1160,21 @@ class AuraSettings(context: Context) {
             .putString("neteaseBannerConfig", encodeHomeBannerConfig(v.neteaseBannerConfig))
             .putString("qqBannerConfig", encodeHomeBannerConfig(v.qqBannerConfig))
             .putString("kugouBannerConfig", encodeHomeBannerConfig(v.kugouBannerConfig))
+            .putString("sodaBannerConfig", encodeHomeBannerConfig(v.sodaBannerConfig))
+            .putString("bodianBannerConfig", encodeHomeBannerConfig(v.bodianBannerConfig))
+            .putString("kuwoBannerConfig", encodeHomeBannerConfig(v.kuwoBannerConfig))
             .putStringSet("hiddenHomeUserCardTargets", v.hiddenHomeUserCardTargets.mapTo(mutableSetOf()) { it.name })
             .putString("neteaseHomeLayout", encodeHomeSectionLayout(v.neteaseHomeLayout, HomeSectionTarget.NETEASE))
             .putString("qqHomeLayout", encodeHomeSectionLayout(v.qqHomeLayout, HomeSectionTarget.QQ))
             .putString("kugouHomeLayout", encodeHomeSectionLayout(v.kugouHomeLayout, HomeSectionTarget.KUGOU))
+            .putString("sodaHomeLayout", encodeHomeSectionLayout(v.sodaHomeLayout, HomeSectionTarget.SODA))
+            .putString("bodianHomeLayout", encodeHomeSectionLayout(v.bodianHomeLayout, HomeSectionTarget.BODIAN))
+            .putString("kuwoHomeLayout", encodeHomeSectionLayout(v.kuwoHomeLayout, HomeSectionTarget.KUWO))
             .putBoolean("kugouOnly", v.kugouOnly)
             .putBoolean("kugouShowVipBadge", v.kugouShowVipBadge)
+            .putBoolean("sodaShowVipBadge", v.sodaShowVipBadge)
+            .putBoolean("bodianShowVipBadge", v.bodianShowVipBadge)
+            .putBoolean("kuwoShowVipBadge", v.kuwoShowVipBadge)
             .putString("homeSidebarConfig", encodeHomeSidebarConfig(v.homeSidebar))
             .putString("searchSettingsConfig", encodeSearchSettingsConfig(v.search))
             .putString("notificationLeftButton", v.notificationLeftButton.prefValue)

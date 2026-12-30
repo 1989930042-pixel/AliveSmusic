@@ -44,6 +44,7 @@ import btm.m.auraplayer.data.AppGlassMaterial
 import btm.m.auraplayer.data.DEFAULT_SEAMLESS_BACKDROP_BLUR
 import btm.m.auraplayer.data.DEFAULT_SEAMLESS_DIM
 import btm.m.auraplayer.data.DEFAULT_UI_SCALE_PERCENT
+import btm.m.auraplayer.data.HapticStrength
 import btm.m.auraplayer.data.NotificationButtonAction
 import btm.m.auraplayer.data.SEAMLESS_BACKDROP_BLUR_RANGE
 import btm.m.auraplayer.data.SEAMLESS_DIM_RANGE
@@ -81,9 +82,10 @@ fun AppearanceSettingsPage(
             "bottom_navigation_content", "navigation_labels", "nav_vertical_offset",
             "alive_material", "alive_material_nav",
             -> 2
-            "predictive_back", "back_maximum", "adapt_irregular_covers", "select_language", "ui_scale" -> 3
-            "reduce_motion", "seamless_animation_enabled", "seamless_backdrop_blur", "seamless_tilt", "seamless_speed", "seamless_dim", "limit_idle_refresh60" -> 4
-            "notification_button_left", "notification_button_right" -> 5
+            "predictive_back", "back_maximum", "adapt_irregular_covers", "select_language", "ui_scale", "unlock_all_frame_rate_limits" -> 3
+            "reduce_motion", "seamless_animation_enabled", "seamless_parallel_takeover", "seamless_backdrop_blur", "seamless_tilt", "seamless_speed", "seamless_dim", "limit_idle_refresh60" -> 4
+            "haptic_strength", "custom_haptic_strength", "smooth_corners" -> 5
+            "notification_button_left", "notification_button_right" -> 6
             else -> null
         }
     }
@@ -165,6 +167,14 @@ fun AppearanceSettingsPage(
         }
         item(key = "appearance_gestures_and_display") {
             Group(tr("appearance_gestures_and_display", "手势与显示")) {
+                SettingsHighlightItem("unlock_all_frame_rate_limits") {
+                    SwitchPreference(
+                        title = tr("unlock_all_frame_rate_limits", "解除所有帧率限制"),
+                        summary = tr("unlock_all_frame_rate_limits_summary", "开启后自动关闭其余限帧开关，页面滑动、一镜转场、播放器与歌词跟随屏幕最高刷新率运行；关闭后恢复跟随系统，更耗电"),
+                        checked = value.unlockAllFrameRateLimits,
+                        onCheckedChange = { checked -> model.setUnlockAllFrameRateLimits(checked) },
+                    )
+                }
                 InlineSettingControl(InlineSettingKey.PREDICTIVE_BACK, model)
                 InlineSettingControl(InlineSettingKey.BACK_MAXIMUM, model)
                 InlineSettingControl(InlineSettingKey.ADAPT_IRREGULAR_COVERS, model)
@@ -181,6 +191,43 @@ fun AppearanceSettingsPage(
                     onCheckedChange = { checked -> model.updateSettings { it.copy(reduceMotion = checked) } },
                 )
                 SeamlessAnimationControls(model)
+            }
+        }
+        item(key = "appearance_haptics_and_corners") {
+            Group(tr("haptics_and_corners", "触感与圆角")) {
+                val strengths = HapticStrength.entries
+                val hapticLabels = listOf("关闭", "极轻", "轻", "默认", "强", "很强", "自定义")
+                SettingsHighlightItem("haptic_strength") {
+                    GlassDropdownPreference(
+                        title = tr("haptic_strength", "触感强度"),
+                        items = hapticLabels,
+                        selectedIndex = strengths.indexOf(value.hapticStrength).coerceAtLeast(0),
+                        backdrop = LocalToolbarBackdrop.current,
+                    ) { index ->
+                        val picked = strengths.getOrNull(index) ?: return@GlassDropdownPreference
+                        model.updateSettings { it.copy(hapticStrength = picked) }
+                    }
+                }
+                if (value.hapticStrength == HapticStrength.CUSTOM) {
+                    SettingsHighlightItem("custom_haptic_strength") {
+                        GlassDropdownPreference(
+                            title = tr("custom_haptic_strength", "自定义触感强度"),
+                            items = (1..30).map { String.format(Locale.ROOT, "%.1fx", it / 10f) },
+                            selectedIndex = (value.customHapticStrengthTenths - 1).coerceIn(0, 29),
+                            backdrop = LocalToolbarBackdrop.current,
+                        ) { index ->
+                            model.updateSettings { it.copy(customHapticStrengthTenths = index + 1) }
+                        }
+                    }
+                }
+                SettingsHighlightItem("smooth_corners") {
+                    SwitchPreference(
+                        title = tr("smooth_corner_cards", "平滑圆角"),
+                        summary = tr("smooth_corner_cards_summary", "普通卡片与封面采用 60% 连续圆角；胶囊、圆形与一镜展开遮罩保持原有几何"),
+                        checked = value.smoothCornerCards,
+                        onCheckedChange = { checked -> model.updateSettings { it.copy(smoothCornerCards = checked) } },
+                    )
+                }
             }
         }
         item(key = "appearance_notification_buttons") {
@@ -247,6 +294,22 @@ private fun SeamlessAnimationControls(model: AuraViewModel) {
             )
         }
     }
+    SettingsHighlightItem("seamless_parallel_takeover") {
+        SeamlessCard(
+            Modifier.fillMaxWidth(),
+            cornerRadius = 22.5.dp,
+            insideMargin = PaddingValues(0.dp),
+        ) {
+            SwitchPreference(
+                title = tr("seamless_parallel_takeover", "并行展开与第二条优先"),
+                summary = tr("seamless_parallel_takeover_summary", "开启后第二条一镜展开触发时，第一条自动从当前进度反向收缩，第二条优先展开并可并行收尾；关闭则恢复原来的串行逻辑"),
+                checked = settings.seamlessParallelTakeover,
+                onCheckedChange = { checked ->
+                    model.updateSettings { it.copy(seamlessParallelTakeover = checked) }
+                },
+            )
+        }
+    }
     SettingsHighlightItem("seamless_backdrop_blur") {
         var draftBlur by remember(settings.seamlessBackdropBlur) { mutableFloatStateOf(settings.seamlessBackdropBlur) }
         EditableSliderPreference(
@@ -274,7 +337,14 @@ private fun SeamlessAnimationControls(model: AuraViewModel) {
                 title = tr("limit_idle_refresh60", "静止时限制 60Hz"),
                 summary = tr("limit_idle_refresh60_summary", "仅一镜转场期间使用高刷，转场结束立即释放；开启后其余时间限制为 60Hz 省电，关闭则跟随系统"),
                 checked = settings.limitIdleRefresh60,
-                onCheckedChange = { checked -> model.updateSettings { it.copy(limitIdleRefresh60 = checked) } },
+                onCheckedChange = { checked ->
+                    model.updateSettings {
+                        it.copy(
+                            limitIdleRefresh60 = checked,
+                            unlockAllFrameRateLimits = if (checked) false else it.unlockAllFrameRateLimits,
+                        )
+                    }
+                },
             )
         }
     }

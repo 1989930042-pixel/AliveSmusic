@@ -500,6 +500,8 @@ internal data class FavoriteGridEntry(
     val onClick: () -> Unit,
     val onLongClick: (() -> Unit)? = null,
     val seamless: Boolean = false,
+    /** 可选统一封面解析器：聚合页用它让卡片与详情共用“当前排序/正倒序第一首带封面歌曲”规则。 */
+    val cover: (@Composable () -> String)? = null,
 )
 
 /**
@@ -1135,6 +1137,7 @@ private fun FavoriteGridTile(
 ) {
     val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
     val cardContext = LocalContext.current
+    val resolvedArtwork = entry.cover?.invoke() ?: entry.artwork
     val interaction = remember { MutableInteractionSource() }
     val pressScale = rememberPressBounce(interaction)
     val source = rememberSeamlessCardSource(
@@ -1142,7 +1145,7 @@ private fun FavoriteGridTile(
         containerColor = surfaceColor,
         enabled = entry.seamless,
         // 按下就预取封面主色，展开落地时直接命中缓存。
-        onPress = { prefetchHomeBannerTheme(cardContext, entry.artwork) },
+        onPress = { prefetchHomeBannerTheme(cardContext, resolvedArtwork) },
     )
     Column(
         modifier = modifier
@@ -1180,7 +1183,7 @@ private fun FavoriteGridTile(
     ) {
         // 与歌单详情页头图共用 512px 请求尺寸：点开时共享元素/同步直出直接复用同一张位图，不二次解码也不发糊。
         Artwork(
-            entry.artwork,
+            resolvedArtwork,
             Modifier.fillMaxWidth().aspectRatio(1f),
             cornerRadius = 16.dp,
             requestSizePx = PlaylistCoverRequestPx,

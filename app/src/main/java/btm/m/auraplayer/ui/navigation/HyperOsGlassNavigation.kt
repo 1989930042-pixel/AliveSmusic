@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.navigation
 
+import btm.m.auraplayer.ui.performAuraHapticFeedback
+
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -137,6 +139,8 @@ internal fun HyperOsGlassNavigation(
      * 露出旋转坐标系里错位的采样结果。
      */
     transparentSurface: Boolean = false,
+    /** 外层已经叠加 aliveOptics（自带常驻内晕+内缘高光）时跳过重复的 24 层本地描边。 */
+    aliveOpticsOverlay: Boolean = false,
     onSelect: (Int) -> Unit,
 ) {
     if (tabIds.isEmpty()) return
@@ -288,7 +292,7 @@ internal fun HyperOsGlassNavigation(
             items = items,
             selectedIndex = selectedIndex,
             onSelect = {
-                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                 onSelect(it)
             },
             backdrop = backdrop,
@@ -304,13 +308,16 @@ internal fun HyperOsGlassNavigation(
         )
 
         // 内晕光是静态层：不读取触摸/滑块动画状态，按压时不会被反复重绘 24 层描边。
-        Canvas(Modifier.matchParentSize().clearAndSetSemantics {}) {
-            drawMaterialInnerGlow(
-                path = barPath,
-                scale = recipe.innerGlowScale(),
-                dark = dark,
-                rangeScale = recipe.innerGlowRangeScale(),
-            )
+        // Alive 模式下由外层 aliveOptics 绘制内晕与内缘高光，这里跳过重复的一整屏多层描边。
+        if (!aliveOpticsOverlay) {
+            Canvas(Modifier.matchParentSize().clearAndSetSemantics {}) {
+                drawMaterialInnerGlow(
+                    path = barPath,
+                    scale = recipe.innerGlowScale(),
+                    dark = dark,
+                    rangeScale = recipe.innerGlowRangeScale(),
+                )
+            }
         }
 
         // 只有跟手光随按压重绘，且复用同一个 Path 对象，避免每帧分配。
@@ -428,7 +435,7 @@ internal fun HyperOsGlassSearchButton(
     GlassIconButton(
         onClick = {
             if (enabled) {
-                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                view.performAuraHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                 onClick()
             }
         },

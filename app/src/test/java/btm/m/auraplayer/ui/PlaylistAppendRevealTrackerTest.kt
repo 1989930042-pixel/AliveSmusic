@@ -76,4 +76,16 @@ class PlaylistAppendRevealTrackerTest {
         assertEquals(0, tracker.consumeOrder(song(4).key))
         assertEquals(1, tracker.consumeOrder(song(5).key))
     }
+    @Test fun appendAfterRemovalRebuildsBaselineThenNextAppendReveals() {
+        val tracker = PlaylistAppendRevealTracker { 0L }
+        tracker.onTracks(listOf(song(1), song(2), song(3)))
+        // 同一长度但替换了 1 -> 4：不能把 4 当追加揭示，重建基线。
+        tracker.onTracks(listOf(song(2), song(3), song(4)))
+        assertEquals(-1, tracker.consumeOrder(song(4).key))
+        // 下一次纯追加 5，只需要揭示 5。
+        tracker.onTracks(listOf(song(2), song(3), song(4), song(5)))
+        assertEquals(0, tracker.consumeOrder(song(5).key))
+        assertEquals(-1, tracker.consumeOrder(song(4).key))
+    }
+
 }
